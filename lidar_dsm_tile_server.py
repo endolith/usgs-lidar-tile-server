@@ -632,7 +632,6 @@ def get_3dep_data(zoom, x, y, grid_method):
         print(f"{zoom}/{x}/{y}: No data available for this region")
         return None
 
-
     # add intersecting 3DEP polygon(s) to the map
     usgs_3dep_datasets = []
     number_pts_est = []
@@ -656,9 +655,8 @@ def get_3dep_data(zoom, x, y, grid_method):
     print(f'{zoom}/{x}/{y}: Using full resolution with approximately '
           f'{int(math.ceil(num_pts_est/1e6)*1e6):,} points.')
 
-
-
     pc_filename = f"pointclouds/pointcloud_{zoom}_{x}_{y}.laz"
+    dsm_filename = f"dsms/{grid_method}/dsm_{zoom}_{x}_{y}.tif"
 
     if os.path.exists(pc_filename):
         print(f"{zoom}/{x}/{y}: Using existing point cloud data: {pc_filename}")
@@ -678,20 +676,18 @@ def get_3dep_data(zoom, x, y, grid_method):
             filterNoise=True, reclassify=reclassify, savePointCloud=True,
             outCRS=3857, pc_outName=pc_filename[:-4], pc_outType='laz')
 
-    pc_pipeline = pdal.Pipeline(json.dumps(pc_pipeline))
-
+    # SMRF reclassification needs every point in memory, so those runs use
+    # execute(); otherwise execute_streaming() keeps memory use bounded.
     print(f"{zoom}/{x}/{y}: Executing pointcloud pipeline")
     if not os.path.exists(pc_filename):
         if reclassify:
-            pc_pipeline.execute()
+            pdal.Pipeline(json.dumps(pc_pipeline)).execute()
         else:
-            pc_pipeline.execute_streaming(chunk_size=1000000)
+            pdal.Pipeline(json.dumps(pc_pipeline)).execute_streaming(chunk_size=1000000)
     print(f"{zoom}/{x}/{y}: Done with point cloud pipeline")
 
-
-
-    dsm_resolution = 0.5  # TODO: Vary with pointcloud resolution?
-    dsm_filename = f"dsms/{grid_method}/dsm_{zoom}_{x}_{y}.tif"
+    # Create DSM pipeline
+    dsm_resolution = 0.5  # TODO: Vary with point cloud resolution?
     dsm_pipeline = make_DEM_pipeline(
         AOI_EPSG3857_wkt, usgs_3dep_datasets, pointcloud_resolution,
         dsm_resolution, filterNoise=True, reclassify=reclassify, savePointCloud=False,
@@ -699,21 +695,15 @@ def get_3dep_data(zoom, x, y, grid_method):
         demType='dsm', gridMethod=grid_method,
         dem_outName=dsm_filename[:-4], dem_outExt='tif', driver="GTiff")
 
-
-    dsm_pipeline = pdal.Pipeline(json.dumps(dsm_pipeline))
-
     print(f"{zoom}/{x}/{y}: Executing DSM pipeline")
     if reclassify:
-        dsm_pipeline.execute()
+        pdal.Pipeline(json.dumps(dsm_pipeline)).execute()
     else:
-        dsm_pipeline.execute_streaming(chunk_size=1000000)
+        pdal.Pipeline(json.dumps(dsm_pipeline)).execute_streaming(chunk_size=1000000)
     print(f"{zoom}/{x}/{y}: Done with DSM pipeline")
 
-
+    # Read the DSM data
     dsm = rio.open_rasterio(dsm_filename, masked=True).squeeze()
-
-
-
     return dsm
 
 
