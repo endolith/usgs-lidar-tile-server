@@ -616,6 +616,7 @@ def get_3dep_data(zoom, x, y, grid_method):
     reclassify = False
 
     AOI_EPSG3857 = tile_to_aoi(zoom, x, y)
+    print(f"{zoom}/{x}/{y}: AOI bounds: {AOI_EPSG3857.bounds}")
 
     intersecting_polys = []
     for i, geom in enumerate(geometries_EPSG3857):
@@ -623,6 +624,7 @@ def get_3dep_data(zoom, x, y, grid_method):
             intersecting_polys.append(
                 (names[i], geometries_GCS[i], geometries_EPSG3857[i], urls[i],
                  num_points[i]))
+            print(f"{zoom}/{x}/{y}: Found intersecting dataset: {names[i]} with {num_points[i]:,} points")
 
     print(f"{zoom}/{x}/{y}: {len(intersecting_polys)} intersecting polys in "
           "this region")
@@ -639,8 +641,9 @@ def get_3dep_data(zoom, x, y, grid_method):
         usgs_3dep_datasets.append(poly[0])
 
         # estimate total points using ratio of area and point count
-        number_pts_est.append(
-            (int((AOI_EPSG3857.area/poly[2].area)*(poly[4]))))
+        est_points = int((AOI_EPSG3857.area/poly[2].area)*(poly[4]))
+        number_pts_est.append(est_points)
+        print(f"{zoom}/{x}/{y}: Dataset {poly[0]} estimated points: {est_points:,}")
 
     AOI_EPSG3857_wkt = AOI_EPSG3857.wkt
 
@@ -812,15 +815,19 @@ def serve_tile(grid_method, zoom, x, y):
         return "Zoom level too low", 400
 
     tile_filename = get_tile_filename(grid_method, zoom, x, y)
+    print(f"{zoom}/{x}/{y}: Checking for existing tile: {tile_filename}")
 
     if os.path.exists(tile_filename):
+        print(f"{zoom}/{x}/{y}: Using existing tile")
         return send_file(tile_filename, mimetype='image/png')
 
     # Process tile directly
+    print(f"{zoom}/{x}/{y}: No existing tile, fetching LIDAR data")
     dsm = get_3dep_data(zoom, x, y, grid_method)
 
     # Check if we got any data
     if dsm is None or dsm.size == 0:
+        print(f"{zoom}/{x}/{y}: No data available for this tile")
         return "No data available for this tile", 404
 
     print(f"{zoom}/{x}/{y}: Processing image")
