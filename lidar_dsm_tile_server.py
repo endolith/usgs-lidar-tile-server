@@ -659,6 +659,7 @@ def get_3dep_data(zoom, x, y, grid_method):
           f'{int(math.ceil(num_pts_est/1e6)*1e6):,} points.')
 
     pc_filename = f"pointclouds/pointcloud_{zoom}_{x}_{y}.laz"
+    dsm_filename = f"dsms/{grid_method}/dsm_{zoom}_{x}_{y}.tif"
 
     if os.path.exists(pc_filename):
         print(f"{zoom}/{x}/{y}: Using existing point cloud data: {pc_filename}")
@@ -691,8 +692,7 @@ def get_3dep_data(zoom, x, y, grid_method):
     print(f"{zoom}/{x}/{y}: Done with point cloud pipeline")
 
     # Create DSM pipeline
-    dsm_resolution = 0.5  # TODO: Vary with pointcloud resolution?
-    dsm_filename = f"dsms/{grid_method}/dsm_{zoom}_{x}_{y}.tif"
+    dsm_resolution = 0.5  # TODO: Vary with point cloud resolution?
     dsm_pipeline = make_DEM_pipeline(
         AOI_EPSG3857_wkt, usgs_3dep_datasets, pointcloud_resolution,
         dsm_resolution, filterNoise=True, reclassify=reclassify, savePointCloud=False,
