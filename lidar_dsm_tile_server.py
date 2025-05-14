@@ -679,16 +679,14 @@ def get_3dep_data(zoom, x, y, grid_method):
             filterNoise=True, reclassify=reclassify, savePointCloud=True,
             outCRS=3857, pc_outName=pc_filename[:-4], pc_outType='laz')
 
-    pc_pipeline = pdal.Pipeline(json.dumps(pc_pipeline))
-
     # SMRF reclassification needs every point in memory, so those runs use
     # execute(); otherwise execute_streaming() keeps memory use bounded.
     print(f"{zoom}/{x}/{y}: Executing pointcloud pipeline")
     if not os.path.exists(pc_filename):
         if reclassify:
-            pc_pipeline.execute()
+            pdal.Pipeline(json.dumps(pc_pipeline)).execute()
         else:
-            pc_pipeline.execute_streaming(chunk_size=1000000)
+            pdal.Pipeline(json.dumps(pc_pipeline)).execute_streaming(chunk_size=1000000)
     print(f"{zoom}/{x}/{y}: Done with point cloud pipeline")
 
     # Create DSM pipeline
@@ -700,13 +698,11 @@ def get_3dep_data(zoom, x, y, grid_method):
         demType='dsm', gridMethod=grid_method,
         dem_outName=dsm_filename[:-4], dem_outExt='tif', driver="GTiff")
 
-    dsm_pipeline = pdal.Pipeline(json.dumps(dsm_pipeline))
-
     print(f"{zoom}/{x}/{y}: Executing DSM pipeline")
     if reclassify:
-        dsm_pipeline.execute()
+        pdal.Pipeline(json.dumps(dsm_pipeline)).execute()
     else:
-        dsm_pipeline.execute_streaming(chunk_size=1000000)
+        pdal.Pipeline(json.dumps(dsm_pipeline)).execute_streaming(chunk_size=1000000)
     print(f"{zoom}/{x}/{y}: Done with DSM pipeline")
 
     # Read the DSM data
