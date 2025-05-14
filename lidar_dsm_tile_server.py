@@ -624,7 +624,6 @@ def get_3dep_data(zoom, x, y, grid_method):
                 (names[i], geometries_GCS[i], geometries_EPSG3857[i], urls[i],
                  num_points[i]))
 
-    # print(intersecting_polys)
     print(f"{zoom}/{x}/{y}: {len(intersecting_polys)} intersecting polys in "
           "this region")
 
@@ -632,33 +631,6 @@ def get_3dep_data(zoom, x, y, grid_method):
     if not intersecting_polys:
         print(f"{zoom}/{x}/{y}: No data available for this region")
         return None
-
-    """
-    Specify Point Cloud Resolution
-
-    Executing the next cell will show the AOI, the relevant 3DEP dataset(s) on
-    another interactive map, and the option to specify point cloud resolution.
-
-    Importantly, after the map is rendered, the user must define the desired
-    'point cloud resolution' using the radio buttons below the map. An
-    estimation of the total number of lidar points within the bounding box is
-    provided based on the area of the AOI and the total number of lidar points
-    in the 3DEP dataset(s). Selecting the "Full" option will return all points
-    in the quad (this number can be quite large, depending on the size of the
-    AOI). Selecting any of the other options for resolution will return the
-    appropriate number of points to ensure at least one lidar point per Nth
-    meter (where N is the chosen resolution). The Entwine Point Tile (EPT) file
-    format utilizes an octree structure for the point cloud, and the chosen
-    resolution defines how deep in the octree to request points to obtain the
-    specified resolution. This depth, and total number points varies
-    drastically based on a number of parameters including local topography and
-    vegetation. Therefore, the 'resolution' paramater and the total point count
-    do not scale linearly. In other words, specifying a resolution of 2m will
-    likely return far less than half of the number of points returned with
-    'full' resolution. The estimate of the full poin total provided is not
-    exact, but should give the user some idea of how many points to expect the
-    resultant point cloud to contain.
-    """
 
     # add intersecting 3DEP polygon(s) to the map
     usgs_3dep_datasets = []
@@ -674,61 +646,14 @@ def get_3dep_data(zoom, x, y, grid_method):
 
     # sum the estimates of the number of points from each 3DEP dataset within the AOI
     num_pts_est = sum(number_pts_est)
+    # EPT stores the point cloud as an octree: `resolution` is the minimum voxel
+    # edge length in CRS units (metres here). Larger values descend less deeply
+    # and return fewer points. Point count does not scale linearly with
+    # resolution because local topography and vegetation change the octree
+    # depth. 0 requests the finest level.
     pointcloud_resolution = 0.0  # This should get all points?
     print(f'{zoom}/{x}/{y}: Using full resolution with approximately '
           f'{int(math.ceil(num_pts_est/1e6)*1e6):,} points.')
-
-    """
-    **Note**: Lidar point clouds can get *very* large, *very* fast, and the
-    point counts provided above are an estimate. Selecting the `Full` or `High`
-    option when using Google Colaboratory (12GB RAM allocation) may cause the
-    runtime to fail when attempting to access data exceeding ~50-100 million
-    points. If full resolution is desired, we recommend running this notebook
-    locally on hardware with more RAM. Keep this in mind when deciding the AOI
-    size and point cloud resolution above!</font>
-
-    The AOI bounding box, the relevant 3DEP dataset name(s), and the desired
-    point cloud resolution are now defined. We can proceed with the API request
-    to the AWS EPT bucket, processing, visualizing, and saving the data.
-
-    Construct and Exectute PDAL Pipeline for Point Cloud Data
-
-    The Point Data Abstraction Library (PDAL) is an open-source tool for
-    translating and manipulating point cloud data. PDAL pipelines are useful
-    ways of processing and manipulating point cloud data and creating
-    derivative products. Pipelines comprise one or more stages that are read
-    and executed in order on the point cloud dataset(s).
-
-    The PDAL pipeline is constructed using the ```build_pdal_pipeline()```
-    function, and will construct the appropriate pipeline for the user's
-    specifications (defined as function arguments). Executing this pipeline
-    will make the API request, perform processing on the point cloud data
-    (chosen by user) and provide the final result on the user's file system of
-    Google Drive (Google Colab).
-
-    Parameters (for more detailed descriptions of parameters, see the function
-    definitions, above:
-
-    ```AOI_EPSG3857_wkt```: the user-defined area of interest (AOI)
-    ```usgs_3dep_datasets```: the intersecting 3DEP dataset names
-    ```pointcloud_resolution```: point cloud resolution (1m, 2m, 5m, 10m)
-    ```filterNoise```: remove the points of Class 7 (low noise) and Class 18 (high noise);
-    ```reclassify```: remove USGS classes and run an SMRF to classify ground points only
-    ```savePointCloud```: specify if point cloud data should be saved to local file system
-    ```outCRS```: specify the coordinate reference system (CRS, in EPSG) of the output dataset.
-    ```pc_outName```: name of point cloud on local file system
-    ```pc_outType```: file type, las or laz (laszip compression). Options are 'las' or 'laz'
-
-    **Important Note 1: The ```AOI_EPSG3857_wkt```, ```usgs_3dep_datasets```,
-    and ```pointcloud_resolution``` arguments are already defined. These should
-    not be modified.**
-    """
-
-    # Do not modify AOI_EPSG3857_wkt, usgs_3dep_datasets, or pointcloud_resolution
-    # Modify the optional arguments to fit user need.
-    # Change outCRS to EPSG code of desired coordinate reference system
-    # (Default is EPSG:3857 - Web Mercator Projection)
-    # Change pc_outname to descriptive name and pc_outType to 'las' or 'laz'.
 
     pc_filename = f"pointclouds/pointcloud_{zoom}_{x}_{y}.laz"
 
@@ -750,34 +675,10 @@ def get_3dep_data(zoom, x, y, grid_method):
             filterNoise=True, reclassify=reclassify, savePointCloud=True,
             outCRS=3857, pc_outName=pc_filename[:-4], pc_outType='laz')
 
-    """
-    The PDAL pipeline is now constructed. Running the the PDAL Python bindings
-    function ```pdal.Pipeline()``` creates the pdal.Pipeline object from a
-    json-ized version of the pointcloud pipeline we created.
-    """
     pc_pipeline = pdal.Pipeline(json.dumps(pc_pipeline))
 
-    """
-    The cell below will execute the pc_pipeline object, which will make the API
-    request, performing processing, and save the point cloud (if
-    `savePointCloud == True`) at the specified location, name, and extension.
-
-    Executing the pipeline in streaming mode will speed up the process and cuts
-    down on the required RAM. The `%%time` magic command will return the total
-    computation time. The final output is the total number of points returned.
-
-    **Note**: If `reclassify == True` in the pipeline constructed above, a step
-    is added for removing assigned USGS classifications and running a SMRF
-    filter to classify ground points only. When `reclassify == True`, the PDAL
-    pipeline cannot be executed in streaming mode, as reclassification requires
-    all points to be present in memory. **<font color='red'>Be aware that this
-    will be slower than executing in streaming mode and may not be possible for
-    very large point clouds due to RAM limitations.</font>** Commands for
-    executing the pipeline in streaming and non-streaming mode are included
-    below. Comment/uncomment the appropriate command below (depending on
-    whether `reclassify == True` or `reclassify == False` in the pipeline
-    constructed above).
-    """
+    # SMRF reclassification needs every point in memory, so those runs use
+    # execute(); otherwise execute_streaming() keeps memory use bounded.
     print(f"{zoom}/{x}/{y}: Executing pointcloud pipeline")
     if not os.path.exists(pc_filename):
         if reclassify:
@@ -786,67 +687,7 @@ def get_3dep_data(zoom, x, y, grid_method):
             pc_pipeline.execute_streaming(chunk_size=1000000)
     print(f"{zoom}/{x}/{y}: Done with point cloud pipeline")
 
-    """
-    If the user only desires point cloud data, they may stop here. Following is
-    an overview on how a DSM and DTM may be created.
-
-    Digital Elevation Model (DEM) Generation
-
-    The following cells may be run to produce a DSM and DTM of the user-defined
-    AOI. The DTM is produced using only points classified as 'Ground' (USGS
-    Class 2), and therefore, represents the surface of the ground beneath any
-    vegetation. Alternatively, a DSM uses all points to produce a
-    representation of the surface including vegetation and other structures.
-
-    The DTM/DSM is produced using an analogous approach to point cloud request
-    and processing. Namely, a PDAL pipeline is constructed using the function
-    `make_DEM_pipeline()`. This function first constructs a pipeline using
-    `build_pdal_pipeline()` to create stages related to point cloud access and
-    processing. The function then appends PDAL stages specific to the creation
-    of gridded products that fit the specification of the user (defined as
-    function arguments), namely dem resolution and dem type.
-
-    Parameters (for more detailed descriptions of parameters, see the
-    function definitions, above:
-
-    `AOI_EPSG3857_wkt`: the user-defined area of interest (AOI)
-    `usgs_3dep_dataset`: the corresponding 3DEP dataset name
-    `pointcloud_resolution`: point cloud resolution (1m, 2m, 5m, 10m)
-    `dem_generation`: grid size for dem product (specified in meters)
-    `filterNoise`: remove the points of Class 7 (noise); optional
-    `reclassify`: remove USGS classes and run an SMRF to classify ground points only
-    `savePointCloud`: specify if point cloud data should be saved to local file system
-    `pc_outName`: name of point cloud on local file system
-    `pc_outType`: file type, las or laz (laszip compression). Options are 'las' or 'laz'
-    `demType`: specifies to create digital surface model (DSM) or digital terrain model (DTM)
-    `gridMethod`: gridding method to use; options: (min, mean, max, idw)
-    `dem_outName`: name of dem on local file system
-    `dem_outExt`: extension of file on local file system (must correspond to what is chosen for ```driver```
-    `driver`: gdal code of the driver (default is "GTiff"; other options can be found at https://gdal.org/drivers/raster/index.html
-
-    **Important note 1: The `make_DEM_pipeline()` function is used for the
-    making of both DSM and DTM products. The type of DEM (DSM/DTM) is specified
-    in the `demType` argument (e.g., `demType = 'dsm'`)**
-
-    **Important Note 2: The `AOI_EPSG3857_wkt`, `usgs_3dep_datasets`, and
-    `pointcloud_resolution` arguments are already defined after running the
-    above cells. These should not be modified.**
-
-    Make Digital Surface Model (DSM)
-
-    The following cells will produce a Digital Surface Model (DSM) using all of
-    the lidar returns in the point cloud. Do not modify the `AOI_EPSG3857_wkt`,
-    `usgs_3dep_datasets`, or `pointcloud_resolution` arguments. Specify the
-    desired dsm resolution (in meters), the appropriate point cloud processing
-    steps, and the file names/extensions.
-    """
-
-    # Do not modify AOI_EPSG3857_wkt, usgs_3dep_datasets, or pointcloud_resolution
-    # Modify the optional arguments to fit user need.
-    # Change outCRS to EPSG code of desired coordinate reference system
-    # (Default is EPSG:3857 - Web Mercator Projection)
-    # Change dem_outName to descriptive name; dem_outExt can be any extension supported by gdal.
-
+    # Create DSM pipeline
     dsm_resolution = 0.5  # TODO: Vary with pointcloud resolution?
     dsm_filename = f"dsms/{grid_method}/dsm_{zoom}_{x}_{y}.tif"
     dsm_pipeline = make_DEM_pipeline(
@@ -856,37 +697,8 @@ def get_3dep_data(zoom, x, y, grid_method):
         demType='dsm', gridMethod=grid_method,
         dem_outName=dsm_filename[:-4], dem_outExt='tif', driver="GTiff")
 
-    """
-    The PDAL pipeline is now constructed for making the DSM. Running the the
-    PDAL Python bindings function ```pdal.Pipeline()``` creates the
-    pdal.Pipeline object from a json-ized version of the pointcloud pipeline we
-    created.
-    """
-
     dsm_pipeline = pdal.Pipeline(json.dumps(dsm_pipeline))
 
-    """
-    The cell below will execute the dsm_pipeline object, which will make the
-    API request, performing processing, and save the point cloud (if
-    `savePointCloud == True`) and create and save the DSM at the specified
-    location, name, and extension.
-
-    Executing the pipeline in streaming mode will speed up the process and cuts
-    down on the required RAM. The `%%time` magic command will return the total
-    computation time. The final output is the total number of points returned.
-
-    **Note**: If `reclassify == True` in the pipeline constructed above, a step
-    is added for removing assigned USGS classifications and running a SMRF
-    filter to classify ground points only. When `reclassify == True`, the PDAL
-    pipeline cannot be executed in streaming mode, as reclassification requires
-    all points to be present in memory. **<font color='red'>Be aware that this
-    will be slower than executing in streaming mode and may not be possible for
-    very large point clouds due to RAM limitations.</font>** Commands for
-    executing the pipeline in streaming and non-streaming mode are included
-    below. Comment/uncomment the appropriate command below (depending on
-    whether `reclassify == True` or `reclassify == False` in the pipeline
-    constructed above).
-    """
     print(f"{zoom}/{x}/{y}: Executing DSM pipeline")
     if reclassify:
         dsm_pipeline.execute()
@@ -894,30 +706,8 @@ def get_3dep_data(zoom, x, y, grid_method):
         dsm_pipeline.execute_streaming(chunk_size=1000000)
     print(f"{zoom}/{x}/{y}: Done with DSM pipeline")
 
-    """
-    Visualize the DEM (DSM/DTM)
-
-    We can now visualize the DSM or DTM products in the Jupyter Notebook. We
-    use the <a href="https://corteva.github.io/rioxarray/stable/"> rioxarray
-    </a> and <a href="https://matplotlib.org/stable/users/index.html">
-    matplotlib </a> Python libraries for simple plotting. We import `rioxarray`
-    and `matplotlib.pyplot` here.
-    """
-
-    """
-    Now we must define the file name we would like to plot. This could be a
-    file path (e.g., `/path/to/my/dtm/dtm.tif`). Then we open the dtm as an
-    `xarray` object.
-    """
+    # Read the DSM data
     dsm = rio.open_rasterio(dsm_filename, masked=True).squeeze()
-
-    """
-    DEMs can be very large and require significant RAM to plot. Here, we apply
-    a downsampling technique for more efficient visualization.
-    """
-
-    # dsm = downsample_dem(dsm)
-
     return dsm
 
 
@@ -935,7 +725,7 @@ All OpenTopography USGS 3DEP scientific workflows in this collection:<br>
 
 1. [Generate and visualize DEMs (DTM and DSM) from USGS 3D Elevation Program (3DEP) lidar data for user-defined area of interest](https://github.com/OpenTopography/OT_3DEP_Workflows/blob/main/notebooks/01_3DEP_Generate_DEM_User_AOI.ipynb)[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/OpenTopography/OT_3DEP_Workflows/blob/main/notebooks/01_3DEP_Generate_DEM_User_AOI.ipynb) <br>
 
-2. [Generate and visualize DEMs (DTM and DSM) from USGS 3D Elevation Program (3DEP) lidar data for USGS 7.5’ Quadrangles](https://github.com/OpenTopography/OT_3DEP_Workflows/blob/main/notebooks/02_3DEP_Generate_DEM_USGS_7.5_Quadrangles.ipynb)[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/OpenTopography/OT_3DEP_Workflows/blob/main/notebooks/02_3DEP_Generate_DEM_USGS_7.5_Quadrangles.ipynb) <br>
+2. [Generate and visualize DEMs (DTM and DSM) from USGS 3D Elevation Program (3DEP) lidar data for USGS 7.5' Quadrangles](https://github.com/OpenTopography/OT_3DEP_Workflows/blob/main/notebooks/02_3DEP_Generate_DEM_USGS_7.5_Quadrangles.ipynb)[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/OpenTopography/OT_3DEP_Workflows/blob/main/notebooks/02_3DEP_Generate_DEM_USGS_7.5_Quadrangles.ipynb) <br>
 
 3. [Generate and visualize DEMs (DTM and DSM) from USGS 3D Elevation Program (3DEP) lidar data for USGS Hydrologic Units](https://github.com/OpenTopography/OT_3DEP_Workflows/blob/main/notebooks/03_3DEP_Generate_DEM_USGS_HUCs.ipynb)[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/OpenTopography/OT_3DEP_Workflows/blob/main/notebooks/03_3DEP_Generate_DEM_USGS_HUCs.ipynb) <br>
 
@@ -1057,6 +847,6 @@ if __name__ == '__main__':
                 os.makedirs(subdir)
                 print(f"Created directory: {subdir}")
 
-    # Run HTTPS server
+    # Run HTTPS server with mkcert certificates
     app.run(host='0.0.0.0', port=5000, debug=True,
             ssl_context=('cert.pem', 'key.pem'))
