@@ -766,12 +766,31 @@ To cite this notebook:  Speed, C., Beckley, M., Crosby, C., & Nandigam, V. (2022
 def process_dsm(dsm):
     # Handle NaN or masked values in DSM
     dsm_filled = np.nan_to_num(dsm, nan=np.nanmean(dsm))
+
     # Apply a Gaussian filter to smooth the DSM
     sigma = 5  # Adjust sigma to control the degree of smoothing
     smoothed_dsm = gaussian_filter(dsm_filled, sigma=sigma)
+
     # Subtract the smoothed DSM from the original DSM to apply a high-pass filter
     high_pass_dsm = dsm_filled - smoothed_dsm
-    return high_pass_dsm
+
+    # Calculate statistics for scaling
+    median = np.median(high_pass_dsm)
+    min_val = np.min(high_pass_dsm)
+    max_val = np.max(high_pass_dsm)
+
+    # Calculate the maximum deviation from median
+    max_deviation = max(abs(max_val - median), abs(median - min_val))
+
+    # Scale the values so median is 0.5 and max deviation maps to 0 or 1
+    scaled_dsm = 0.5 + (high_pass_dsm - median) / (2 * max_deviation)
+
+    # Clip values to ensure they stay in [0,1] range
+    scaled_dsm = np.clip(scaled_dsm, 0, 1)
+
+    print(f"DSM stats - Min: {min_val:.2f}, Median: {median:.2f}, Max: {max_val:.2f}, Max deviation: {max_deviation:.2f}")
+
+    return scaled_dsm
 
 
 def get_tile_filename(grid_method, zoom, x, y):
