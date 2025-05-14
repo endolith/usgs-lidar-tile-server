@@ -676,7 +676,7 @@ def get_3dep_data(zoom, x, y, grid_method):
               f"as: {pc_filename}")
         pc_pipeline = build_pdal_pipeline(
             AOI_EPSG3857_wkt, usgs_3dep_datasets, pointcloud_resolution,
-            filterNoise=True, reclassify=reclassify, savePointCloud=True,
+            filterNoise=False, reclassify=reclassify, savePointCloud=True,
             outCRS=3857, pc_outName=pc_filename[:-4], pc_outType='laz')
 
     # SMRF reclassification needs every point in memory, so those runs use
@@ -693,7 +693,7 @@ def get_3dep_data(zoom, x, y, grid_method):
     dsm_resolution = 0.5  # TODO: Vary with point cloud resolution?
     dsm_pipeline = make_DEM_pipeline(
         AOI_EPSG3857_wkt, usgs_3dep_datasets, pointcloud_resolution,
-        dsm_resolution, filterNoise=True, reclassify=reclassify, savePointCloud=False,
+        dsm_resolution, filterNoise=False, reclassify=reclassify, savePointCloud=False,
         outCRS=3857, pc_outName=pc_filename[:-4], pc_outType='laz',
         demType='dsm', gridMethod=grid_method,
         dem_outName=dsm_filename[:-4], dem_outExt='tif', driver="GTiff")
