@@ -67,6 +67,7 @@ For ease-of-use, it is suggested to launch and execute these notebooks on <a hre
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/OpenTopography/OT_3DEP_Workflows/blob/main/notebooks/01_3DEP_Generate_DEM_User_AOI.ipynb)
 """
 
+import io
 import json
 import math
 import os
@@ -834,17 +835,21 @@ def save_tile_png(high_pass_dsm, zoom, x, y, grid_method, tile_size=512):
 app = Flask(__name__)
 
 
-@app.route('/tiles/<string:grid_method>/<int:zoom>/<int:x>/<int:y>.png')
-def serve_tile(grid_method, zoom, x, y):
+def generate_tile(grid_method, zoom, x, y):
+    """
+    Generate a tile for the given parameters.
+    Returns the tile data as bytes or None if no data available.
+    """
     if zoom != 18:
-        return "Zoom level too low", 400
+        return None, "Zoom level too low", 400
 
     tile_filename = get_tile_filename(grid_method, zoom, x, y)
     print(f"{zoom}/{x}/{y}: Checking for existing tile: {tile_filename}")
 
     if os.path.exists(tile_filename):
         print(f"{zoom}/{x}/{y}: Using existing tile")
-        return send_file(tile_filename, mimetype='image/png')
+        with open(tile_filename, 'rb') as f:
+            return f.read(), 'image/png', 200
 
     # Process tile directly
     print(f"{zoom}/{x}/{y}: No existing tile, fetching LIDAR data")
@@ -853,13 +858,82 @@ def serve_tile(grid_method, zoom, x, y):
     # Check if we got any data
     if dsm is None or dsm.size == 0:
         print(f"{zoom}/{x}/{y}: No data available for this tile")
-        return "No data available for this tile", 404
+        return None, "No data available for this tile", 404
 
     print(f"{zoom}/{x}/{y}: Processing image")
     high_pass_dsm = process_dsm(dsm)
     save_tile_png(high_pass_dsm, zoom, x, y, grid_method)
 
-    return send_file(tile_filename, mimetype='image/png')
+    # Read the generated tile
+    with open(tile_filename, 'rb') as f:
+        return f.read(), 'image/png', 200
+
+
+@app.route('/tiles/<string:grid_method>/<int:zoom>/<int:x>/<int:y>.png')
+def serve_tile(grid_method, zoom, x, y):
+    tile_data, content_type, status_code = generate_tile(
+        grid_method, zoom, x, y)
+
+    if tile_data is None:
+        return content_type, status_code
+
+    return send_file(
+        io.BytesIO(tile_data),
+        mimetype=content_type
+    )
+
+
+def lambda_handler(event, context):
+    """
+    AWS Lambda handler for tile generation.
+    Expects event with pathParameters containing grid_method, zoom, x, y
+    """
+    import base64
+    import json
+
+    try:
+        # Extract parameters from API Gateway event
+        path_params = event.get('pathParameters', {})
+        grid_method = path_params.get('grid_method')
+        zoom = int(path_params.get('zoom'))
+        x = int(path_params.get('x'))
+        y = int(path_params.get('y'))
+
+        print(f"Lambda: Generating tile {grid_method}/{zoom}/{x}/{y}")
+
+        # Generate the tile
+        tile_data, content_type, status_code = generate_tile(
+            grid_method, zoom, x, y)
+
+        if tile_data is None:
+            return {
+                'statusCode': status_code,
+                'body': content_type,
+                'headers': {
+                    'Content-Type': 'text/plain'
+                }
+            }
+
+        # Return the tile as base64 encoded data
+        return {
+            'statusCode': 200,
+            'body': base64.b64encode(tile_data).decode('utf-8'),
+            'headers': {
+                'Content-Type': content_type,
+                'Content-Encoding': 'base64'
+            },
+            'isBase64Encoded': True
+        }
+
+    except Exception as e:
+        print(f"Lambda error: {str(e)}")
+        return {
+            'statusCode': 500,
+            'body': f'Internal server error: {str(e)}',
+            'headers': {
+                'Content-Type': 'text/plain'
+            }
+        }
 
 
 if __name__ == '__main__':
