@@ -658,8 +658,8 @@ def get_3dep_data(zoom, x, y, grid_method):
     print(f'{zoom}/{x}/{y}: Using full resolution with approximately '
           f'{int(math.ceil(num_pts_est/1e6)*1e6):,} points.')
 
-    pc_filename = f"pointclouds/pointcloud_{zoom}_{x}_{y}.laz"
-    dsm_filename = f"dsms/{grid_method}/dsm_{zoom}_{x}_{y}.tif"
+    pc_filename = f"pointclouds/{zoom}/{x}/{y}.laz"
+    dsm_filename = f"dsms/{grid_method}/{zoom}/{x}/{y}.tif"
 
     if os.path.exists(pc_filename):
         print(f"{zoom}/{x}/{y}: Using existing point cloud data: {pc_filename}")
@@ -674,6 +674,8 @@ def get_3dep_data(zoom, x, y, grid_method):
     else:
         print(f"{zoom}/{x}/{y}: Fetching point cloud data from AWS and saving "
               f"as: {pc_filename}")
+        # Ensure directory exists before saving
+        os.makedirs(os.path.dirname(pc_filename), exist_ok=True)
         pc_pipeline = build_pdal_pipeline(
             AOI_EPSG3857_wkt, usgs_3dep_datasets, pointcloud_resolution,
             filterNoise=False, reclassify=reclassify, savePointCloud=True,
@@ -699,6 +701,8 @@ def get_3dep_data(zoom, x, y, grid_method):
         dem_outName=dsm_filename[:-4], dem_outExt='tif', driver="GTiff")
 
     print(f"{zoom}/{x}/{y}: Executing DSM pipeline")
+    # Ensure directory exists before writing DSM
+    os.makedirs(os.path.dirname(dsm_filename), exist_ok=True)
     if reclassify:
         pdal.Pipeline(json.dumps(dsm_pipeline)).execute()
     else:
@@ -799,7 +803,9 @@ def get_tile_filename(grid_method, zoom, x, y):
     center_lat = (bounds.north + bounds.south) / 2
     center_lon = (bounds.east + bounds.west) / 2
     print(f"Tile {zoom}/{x}/{y} center: {center_lat:.6f}, {center_lon:.6f}")
-    return f'tiles/{grid_method}/tile_{zoom}_{x}_{y}.png'
+    # Use folder structure that matches URL:
+    # http://server/tiles/{grid_method}/{zoom}/{x}/{y}.png
+    return f'tiles/{grid_method}/{zoom}/{x}/{y}.png'
 
 
 def save_tile_png(high_pass_dsm, zoom, x, y, grid_method, tile_size=512):
@@ -815,6 +821,10 @@ def save_tile_png(high_pass_dsm, zoom, x, y, grid_method, tile_size=512):
     fig.subplots_adjust(left=0, right=1, top=1, bottom=0, wspace=0, hspace=0)
 
     tile_filename = get_tile_filename(grid_method, zoom, x, y)
+
+    # Ensure the directory structure exists
+    os.makedirs(os.path.dirname(tile_filename), exist_ok=True)
+
     canvas.print_figure(tile_filename, dpi=100,
                         pad_inches=0, bbox_inches='tight')
     print(f"{zoom}/{x}/{y}: Tile saved as {tile_filename}")
@@ -863,11 +873,17 @@ if __name__ == '__main__':
     # Create subdirectories for each grid method
     grid_methods = ['min', 'max', 'mean', 'idw']
     for method in grid_methods:
-        for dir in ['tiles', 'dsms']:
-            subdir = f'{dir}/{method}'
-            if not os.path.exists(subdir):
-                os.makedirs(subdir)
-                print(f"Created directory: {subdir}")
+        # Create tiles/{method} directory
+        tiles_subdir = f'tiles/{method}'
+        if not os.path.exists(tiles_subdir):
+            os.makedirs(tiles_subdir)
+            print(f"Created directory: {tiles_subdir}")
+
+        # Create dsms/{method} directory
+        dsms_subdir = f'dsms/{method}'
+        if not os.path.exists(dsms_subdir):
+            os.makedirs(dsms_subdir)
+            print(f"Created directory: {dsms_subdir}")
 
     # Run HTTPS server with mkcert certificates
     app.run(host='0.0.0.0', port=5000, debug=True,
