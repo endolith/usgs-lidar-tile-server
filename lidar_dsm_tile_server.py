@@ -828,8 +828,9 @@ def save_tile_jpg(high_pass_dsm, zoom, x, y, grid_method, tile_size=256):
     # Ensure the directory structure exists
     os.makedirs(os.path.dirname(tile_filename), exist_ok=True)
 
-    canvas.print_figure(tile_filename, dpi=100,
-                        pad_inches=0, bbox_inches='tight', format='jpg', quality=85)
+    # Use matplotlib's built-in JPG output with quality control via pil_kwargs
+    canvas.print_jpg(tile_filename, pil_kwargs={'quality': 95, 'optimize': True})
+
     print(f"{zoom}/{x}/{y}: Tile saved as {tile_filename}")
     return tile_filename
 
