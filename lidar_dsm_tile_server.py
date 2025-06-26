@@ -80,7 +80,7 @@ import pdal
 import pyproj
 import requests
 import rioxarray as rio
-from flask import Flask, send_file
+from flask import Flask, Response, send_file
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
 from rasterio.enums import Resampling
@@ -810,8 +810,8 @@ def get_tile_filename(grid_method, zoom, x, y):
 
 
 def save_tile_jpg(high_pass_dsm, zoom, x, y, grid_method, tile_size=256):
-	# TODO: These are not always square for some reason, but iD seems to
-	# stretch them to square on its own
+    # TODO: These are not always square for some reason, but iD seems to
+    # stretch them to square on its own
 
     # Standard web mapping tiles are 256x256 pixels
     print(f"{zoom}/{x}/{y}: DSM data shape: {high_pass_dsm.shape}")
@@ -835,6 +835,24 @@ def save_tile_jpg(high_pass_dsm, zoom, x, y, grid_method, tile_size=256):
 
 
 app = Flask(__name__)
+
+# Common headers for tile responses
+# Cache for 24 hours during development
+# TODO: change to 'public, max-age=31536000' (1 year) for production
+# since LIDAR data is static and won't change
+TILE_HEADERS = {
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Methods': 'GET, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type',
+    'Cache-Control': 'public, max-age=86400'  # Cache for 24 hours
+}
+
+# Basic headers for error responses (no caching, just CORS)
+ERROR_HEADERS = {
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Methods': 'GET, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type'
+}
 
 
 def generate_tile(grid_method, zoom, x, y):
@@ -878,12 +896,18 @@ def serve_tile(grid_method, zoom, x, y):
         grid_method, zoom, x, y)
 
     if tile_data is None:
-        return content_type, status_code
+        # Return error response with proper headers
+        return Response(content_type, status=status_code, headers=ERROR_HEADERS)
 
-    return send_file(
+    response = send_file(
         io.BytesIO(tile_data),
         mimetype=content_type
     )
+
+    # Add CORS headers for web mapping applications
+    response.headers.update(TILE_HEADERS)
+
+    return response
 
 
 def lambda_handler(event, context):
@@ -913,7 +937,8 @@ def lambda_handler(event, context):
                 'statusCode': status_code,
                 'body': content_type,
                 'headers': {
-                    'Content-Type': 'text/plain'
+                    'Content-Type': 'text/plain',
+                    **ERROR_HEADERS
                 }
             }
 
@@ -923,7 +948,8 @@ def lambda_handler(event, context):
             'body': base64.b64encode(tile_data).decode('utf-8'),
             'headers': {
                 'Content-Type': content_type,
-                'Content-Encoding': 'base64'
+                'Content-Encoding': 'base64',
+                **TILE_HEADERS
             },
             'isBase64Encoded': True
         }
@@ -934,7 +960,8 @@ def lambda_handler(event, context):
             'statusCode': 500,
             'body': f'Internal server error: {str(e)}',
             'headers': {
-                'Content-Type': 'text/plain'
+                'Content-Type': 'text/plain',
+                **ERROR_HEADERS
             }
         }
 
