@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>LIDAR DSM Tile Server</title>
+    <style>
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            line-height: 1.6;
+            max-width: 800px;
+            margin: 0 auto;
+            padding: 20px;
+            background-color: #f5f5f5;
+        }
+        .container {
+            background: white;
+            padding: 30px;
+            border-radius: 8px;
+            box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+        }
+        h1 {
+            color: #2c3e50;
+            border-bottom: 3px solid #3498db;
+            padding-bottom: 10px;
+        }
+        h2 {
+            color: #34495e;
+            margin-top: 30px;
+        }
+        code {
+            background-color: #f8f9fa;
+            padding: 2px 6px;
+            border-radius: 4px;
+            font-family: 'Monaco', 'Menlo', 'Ubuntu Mono', monospace;
+            font-size: 0.9em;
+        }
+        pre {
+            background-color: #f8f9fa;
+            padding: 15px;
+            border-radius: 6px;
+            overflow-x: auto;
+            border-left: 4px solid #3498db;
+        }
+        .example {
+            background-color: #e8f4fd;
+            padding: 15px;
+            border-radius: 6px;
+            margin: 15px 0;
+        }
+        .warning {
+            background-color: #fff3cd;
+            border: 1px solid #ffeaa7;
+            padding: 15px;
+            border-radius: 6px;
+            margin: 15px 0;
+        }
+        .info {
+            background-color: #d1ecf1;
+            border: 1px solid #bee5eb;
+            padding: 15px;
+            border-radius: 6px;
+            margin: 15px 0;
+        }
+        .demo-map {
+            background-color: #e8f4fd;
+            padding: 20px;
+            border-radius: 6px;
+            margin: 20px 0;
+            text-align: center;
+        }
+        .demo-map iframe {
+            width: 100%;
+            height: 400px;
+            border: none;
+            border-radius: 4px;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1>🌍 LIDAR DSM Tile Server</h1>
+
+        <p>This server provides elevation data tiles generated from USGS 3DEP LIDAR data.
+        Tiles are processed using high-pass filtering to highlight terrain features.</p>
+
+        <h2>📋 Usage</h2>
+
+        <h3>Tile URL Format</h3>
+        <pre><code>https://dwd5050r2ul4y.cloudfront.net/{grid_method}/{zoom}/{x}/{y}.jpg</code></pre>
+
+        <h3>Parameters</h3>
+        <ul>
+            <li><strong>grid_method</strong>: One of <code>min</code>, <code>max</code>, <code>mean</code>, or <code>idw</code></li>
+            <li><strong>zoom</strong>: Zoom level (currently supports 18-19)</li>
+            <li><strong>x, y</strong>: Tile coordinates in the slippy map format</li>
+        </ul>
+
+        <h3>Grid Methods</h3>
+        <ul>
+            <li><code>min</code>: Minimum elevation in each cell</li>
+            <li><code>max</code>: Maximum elevation in each cell</li>
+            <li><code>mean</code>: Average elevation in each cell</li>
+            <li><code>idw</code>: Inverse Distance Weighted interpolation</li>
+        </ul>
+
+        <h2>🔗 Example URLs</h2>
+
+        <div class="example">
+            <strong>Minimum elevation at zoom 18:</strong><br>
+            <code>https://dwd5050r2ul4y.cloudfront.net/min/18/77030/97566.jpg</code>
+        </div>
+
+        <div class="example">
+            <strong>IDW interpolation at zoom 19:</strong><br>
+            <code>https://dwd5050r2ul4y.cloudfront.net/idw/19/154060/195133.jpg</code>
+        </div>
+
+        <h2>🗺️ Integration with Web Maps</h2>
+
+        <p>This tile server follows the standard slippy map tile format and can be used with:</p>
+        <ul>
+            <li>Leaflet.js</li>
+            <li>OpenLayers</li>
+            <li>Mapbox GL JS</li>
+            <li>Any other web mapping library that supports XYZ tile layers</li>
+        </ul>
+
+        <h3>Leaflet.js Example</h3>
+        <pre><code>L.tileLayer('https://dwd5050r2ul4y.cloudfront.net/idw/{z}/{x}/{y}.jpg', {
+    attribution: 'LIDAR Data: USGS 3DEP',
+    maxZoom: 19,
+    minZoom: 18
+}).addTo(map);</code></pre>
+
+        <h3>OpenLayers Example</h3>
+        <pre><code>new ol.layer.Tile({
+    source: new ol.source.XYZ({
+        url: 'https://dwd5050r2ul4y.cloudfront.net/idw/{z}/{x}/{y}.jpg',
+        attributions: 'LIDAR Data: USGS 3DEP'
+    })
+})</code></pre>
+
+        <h2>📊 Data Source</h2>
+
+        <p>Tiles are generated from USGS 3DEP (3D Elevation Program) LIDAR point cloud data.
+        The data is processed using:</p>
+        <ul>
+            <li>PDAL for point cloud processing</li>
+            <li>High-pass filtering to enhance terrain features</li>
+        </ul>
+
+        <div class="warning">
+            <strong>⚠️ Coverage:</strong> Data availability depends on USGS 3DEP coverage.
+            Not all areas have LIDAR data available.
+        </div>
+
+        <h2>🔧 Technical Details</h2>
+
+        <ul>
+            <li><strong>Tile Size:</strong> 256x256 pixels (standard web mapping format)</li>
+            <li><strong>Format:</strong> JPG with 95% quality</li>
+            <li><strong>Projection:</strong> Web Mercator (EPSG:3857)</li>
+            <li><strong>CORS:</strong> Enabled for web applications</li>
+        </ul>
+
+        <h2>📞 Support</h2>
+
+        <p>For questions or issues, please refer to the project documentation or contact the maintainer.</p>
+
+        <div class="info">
+            <strong>🔗 Project:</strong> <a href="https://github.com/endolith/usgs-lidar-tile-server" target="_blank">GitHub Repository</a>
+        </div>
+    </div>
+</body>
+</html>
