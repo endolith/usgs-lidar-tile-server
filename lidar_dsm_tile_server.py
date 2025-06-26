@@ -805,11 +805,11 @@ def get_tile_filename(grid_method, zoom, x, y):
     center_lon = (bounds.east + bounds.west) / 2
     print(f"Tile {zoom}/{x}/{y} center: {center_lat:.6f}, {center_lon:.6f}")
     # Use folder structure that matches URL:
-    # http://server/tiles/{grid_method}/{zoom}/{x}/{y}.png
-    return f'tiles/{grid_method}/{zoom}/{x}/{y}.png'
+    # http://server/tiles/{grid_method}/{zoom}/{x}/{y}.jpg
+    return f'tiles/{grid_method}/{zoom}/{x}/{y}.jpg'
 
 
-def save_tile_png(high_pass_dsm, zoom, x, y, grid_method, tile_size=512):
+def save_tile_jpg(high_pass_dsm, zoom, x, y, grid_method, tile_size=512):
 	# TODO: These are not always square for some reason, but iD seems to
 	# stretch them to square on its own
     print(f"{zoom}/{x}/{y}: DSM data shape: {high_pass_dsm.shape}")
@@ -827,7 +827,7 @@ def save_tile_png(high_pass_dsm, zoom, x, y, grid_method, tile_size=512):
     os.makedirs(os.path.dirname(tile_filename), exist_ok=True)
 
     canvas.print_figure(tile_filename, dpi=100,
-                        pad_inches=0, bbox_inches='tight')
+                        pad_inches=0, bbox_inches='tight', format='jpg', quality=85)
     print(f"{zoom}/{x}/{y}: Tile saved as {tile_filename}")
     return tile_filename
 
@@ -849,7 +849,7 @@ def generate_tile(grid_method, zoom, x, y):
     if os.path.exists(tile_filename):
         print(f"{zoom}/{x}/{y}: Using existing tile")
         with open(tile_filename, 'rb') as f:
-            return f.read(), 'image/png', 200
+            return f.read(), 'image/jpeg', 200
 
     # Process tile directly
     print(f"{zoom}/{x}/{y}: No existing tile, fetching LIDAR data")
@@ -862,14 +862,14 @@ def generate_tile(grid_method, zoom, x, y):
 
     print(f"{zoom}/{x}/{y}: Processing image")
     high_pass_dsm = process_dsm(dsm)
-    save_tile_png(high_pass_dsm, zoom, x, y, grid_method)
+    save_tile_jpg(high_pass_dsm, zoom, x, y, grid_method)
 
     # Read the generated tile
     with open(tile_filename, 'rb') as f:
-        return f.read(), 'image/png', 200
+        return f.read(), 'image/jpeg', 200
 
 
-@app.route('/tiles/<string:grid_method>/<int:zoom>/<int:x>/<int:y>.png')
+@app.route('/tiles/<string:grid_method>/<int:zoom>/<int:x>/<int:y>.jpg')
 def serve_tile(grid_method, zoom, x, y):
     tile_data, content_type, status_code = generate_tile(
         grid_method, zoom, x, y)
