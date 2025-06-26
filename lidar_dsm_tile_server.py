@@ -891,6 +891,13 @@ def generate_tile(grid_method, zoom, x, y):
         return f.read(), 'image/jpeg', 200
 
 
+@app.route('/')
+def index():
+    """Serve documentation page for the LIDAR tile server."""
+    with open('tiles/index.html', 'r', encoding='utf-8') as f:
+        return f.read()
+
+
 @app.route('/tiles/<string:grid_method>/<int:zoom>/<int:x>/<int:y>.jpg')
 def serve_tile(grid_method, zoom, x, y):
     tile_data, content_type, status_code = generate_tile(
