@@ -861,7 +861,8 @@ def generate_tile(grid_method, zoom, x, y):
     Generate a tile for the given parameters.
     Returns the tile data as bytes or None if no data available.
     """
-    if zoom != 18:
+    # TODO: Support lower zoom levels (but far more LIDAR data to deal with)
+    if zoom not in {18, 19}:
         return None, "Zoom level too low", 400
 
     tile_filename = get_tile_filename(grid_method, zoom, x, y)
