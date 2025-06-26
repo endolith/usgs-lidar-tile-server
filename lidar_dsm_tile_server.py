@@ -810,8 +810,8 @@ def get_tile_filename(grid_method, zoom, x, y):
 
 
 def save_tile_jpg(high_pass_dsm, zoom, x, y, grid_method, tile_size=256):
-	# TODO: These are not always square for some reason, but iD seems to
-	# stretch them to square on its own
+    # TODO: These are not always square for some reason, but iD seems to
+    # stretch them to square on its own
 
     # Standard web mapping tiles are 256x256 pixels
     print(f"{zoom}/{x}/{y}: DSM data shape: {high_pass_dsm.shape}")
