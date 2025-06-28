@@ -60,7 +60,7 @@ def test_lambda_local():
     except requests.exceptions.ConnectionError:
         print("❌ Could not connect to Lambda function")
         print("Make sure the Lambda container is running with:")
-        print("docker-compose -f docker-compose.lambda.yml up")
+        print("docker-compose up lambda")
     except Exception as e:
         print(f"❌ Error testing Lambda function: {e}")
 
