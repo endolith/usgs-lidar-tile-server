@@ -22,6 +22,23 @@ docker-compose run test
 
 This will build the container and run a test that generates sample tiles to verify everything works correctly.
 
+**What this test DOES:**
+
+- ✅ Verifies core tile generation logic works
+- ✅ Tests multiple grid methods (min, max, idw)
+- ✅ Confirms geospatial dependencies (PDAL, GDAL) are installed
+- ✅ Tests LIDAR data download and processing
+- ✅ Saves test tiles to local filesystem for inspection
+
+**What this test does NOT do:**
+
+- ❌ Test AWS Lambda HTTP handler
+- ❌ Test S3 integration and caching
+- ❌ Test CloudFront/API Gateway integration
+- ❌ Test production deployment behavior
+
+This test verifies the core functionality works in a container environment similar to Lambda, but uses local file storage instead of S3.
+
 ### Deployment
 
 ```bash
@@ -142,8 +159,6 @@ docker-compose run shell
 
 - **Zoom levels**: Currently limited to 18-19 (high detail)
 - **Data availability**: Depends on USGS 3DEP coverage
-- **Processing time**: Can take several minutes for complex areas
-- **Memory usage**: High due to geospatial processing
 
 ## Contributing
 
