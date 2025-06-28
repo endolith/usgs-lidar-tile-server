@@ -16,11 +16,14 @@ Python-based slippy map tile server that downloads and processes USGS 3DEP LIDAR
 ### Local Testing
 
 ```bash
-# Test tile generation inside the container
-docker-compose run test
+# Test the Lambda function locally with Runtime Interface Emulator
+docker-compose up lambda
+
+# In another terminal, test the Lambda function
+python test_lambda_local.py
 ```
 
-This will build the container and run a test that generates sample tiles to verify everything works correctly.
+This will build the container and test the exact same Lambda function that will run on AWS.
 
 **For detailed local testing instructions, see [LOCAL_TESTING.md](LOCAL_TESTING.md)**
 
@@ -107,8 +110,8 @@ Example: `/idw/18/77050/12321.jpg`
 ### Local Development
 
 ```bash
-# Test tile generation
-docker-compose up test
+# Test Lambda function locally
+docker-compose up lambda
 
 # Get interactive shell for debugging
 docker-compose run shell
@@ -121,7 +124,8 @@ docker-compose run shell
 ├── Dockerfile                # Container definition
 ├── docker-compose.yml        # Local development setup
 ├── environment.yml           # Conda environment dependencies
-├── test_local.py            # Local testing script
+├── test_lambda_local.py     # Lambda testing script
+├── test_events/              # Test event files
 ├── dsms/                    # Generated DSMs (gitignored)
 ├── pointclouds/             # Downloaded point clouds (gitignored)
 ├── tiles/                   # Generated tiles (gitignored)
@@ -152,7 +156,7 @@ docker-compose run shell
 1. Fork the repository
 2. Create a feature branch
 3. Make your changes
-4. Test locally with `docker-compose run test`
+4. Test locally with `docker-compose up lambda`
 5. Submit a pull request
 
 ## Attribution
