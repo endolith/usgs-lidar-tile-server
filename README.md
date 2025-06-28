@@ -17,7 +17,7 @@ Python-based slippy map tile server that downloads and processes USGS 3DEP LIDAR
 
 ```bash
 # Test tile generation inside the container
-docker-compose up test
+docker-compose run test
 ```
 
 This will build the container and run a test that generates sample tiles to verify everything works correctly.
@@ -150,7 +150,7 @@ docker-compose run shell
 1. Fork the repository
 2. Create a feature branch
 3. Make your changes
-4. Test locally with `docker-compose up test`
+4. Test locally with `docker-compose run test`
 5. Submit a pull request
 
 ## Attribution
