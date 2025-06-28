@@ -1,0 +1,68 @@
+#!/usr/bin/env python3
+"""
+Test script for local Lambda testing with Runtime Interface Emulator
+"""
+
+import json
+import requests
+import time
+import sys
+
+def test_lambda_local():
+    """Test the Lambda function running locally with RIE"""
+
+    # Test event
+    test_event = {
+        "pathParameters": {
+            "grid_method": "idw",
+            "zoom": "18",
+            "x": "77028",
+            "y": "97566"
+        },
+        "httpMethod": "GET",
+        "path": "/idw/18/77028/97566.jpg",
+        "headers": {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+        }
+    }
+
+    print("Testing Lambda function locally...")
+    print(f"Event: {json.dumps(test_event, indent=2)}")
+
+    try:
+        # Send request to local Lambda endpoint
+        response = requests.post(
+            "http://localhost:9000/2015-03-31/functions/function/invocations",
+            json=test_event,
+            timeout=300  # 5 minute timeout for tile generation
+        )
+
+        if response.status_code == 200:
+            result = response.json()
+            print(f"✅ Lambda function executed successfully!")
+            print(f"Status Code: {result.get('statusCode')}")
+            print(f"Headers: {result.get('headers', {})}")
+
+            if result.get('isBase64Encoded'):
+                print(f"✅ Response is base64 encoded (tile data)")
+                # Decode and save the tile
+                import base64
+                tile_data = base64.b64decode(result['body'])
+                with open('test_lambda_tile.jpg', 'wb') as f:
+                    f.write(tile_data)
+                print(f"✅ Tile saved as test_lambda_tile.jpg ({len(tile_data)} bytes)")
+            else:
+                print(f"Response body: {result.get('body')}")
+        else:
+            print(f"❌ Lambda function failed with status {response.status_code}")
+            print(f"Response: {response.text}")
+
+    except requests.exceptions.ConnectionError:
+        print("❌ Could not connect to Lambda function")
+        print("Make sure the Lambda container is running with:")
+        print("docker-compose -f docker-compose.lambda.yml up")
+    except Exception as e:
+        print(f"❌ Error testing Lambda function: {e}")
+
+if __name__ == "__main__":
+    test_lambda_local()
