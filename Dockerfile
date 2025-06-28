@@ -12,9 +12,8 @@ SHELL ["conda", "run", "-n", "lidar", "/bin/bash", "-c"]
 # Install AWS Lambda Runtime Interface Client
 RUN conda run -n lidar pip install awslambdaric
 
-# Copy your code and test script
+# Copy your code
 COPY lidar_dsm_tile_server.py /app/lidar_dsm_tile_server.py
-COPY test_local.py /app/test_local.py
 
 # Set working directory
 WORKDIR /app
