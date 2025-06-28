@@ -16,12 +16,11 @@ Python-based slippy map tile server that downloads and processes USGS 3DEP LIDAR
 ### Local Testing
 
 ```bash
-# Start the container locally
+# Test tile generation inside the container
 docker-compose up test
-
-# In another terminal, test tile generation
-python test_local.py
 ```
+
+This will build the container and run a test that generates sample tiles to verify everything works correctly.
 
 ### Deployment
 
@@ -99,17 +98,13 @@ Example: `/idw/18/77050/12321.jpg`
 ### Prerequisites
 
 - Docker Desktop
-- Python 3.10+
 - AWS CLI (for deployment)
 
 ### Local Development
 
 ```bash
-# Start container for development
-docker-compose up test
-
 # Test tile generation
-python test_local.py
+docker-compose up test
 
 # Get interactive shell for debugging
 docker-compose run shell
@@ -121,7 +116,7 @@ docker-compose run shell
 ├── lidar_dsm_tile_server.py  # Main Lambda function
 ├── Dockerfile                # Container definition
 ├── docker-compose.yml        # Local development setup
-├── requirements.txt          # Python dependencies
+├── environment.yml           # Conda environment dependencies
 ├── test_local.py            # Local testing script
 ├── dsms/                    # Generated DSMs (gitignored)
 ├── pointclouds/             # Downloaded point clouds (gitignored)
