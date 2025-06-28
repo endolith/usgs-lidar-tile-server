@@ -4,7 +4,7 @@
 
 1. **Docker Desktop** - Download and install from [docker.com](https://www.docker.com/products/docker-desktop/)
 2. **Git** - To clone/download the project
-3. **AWS CLI** (optional) - For S3 testing
+3. **AWS CLI** - Configured with credentials for S3 access
 
 ## Quick Start
 
@@ -25,7 +25,7 @@ docker build -t lidar-tile-server .
 **Step 3: Run with RIE (IMPORTANT: --entrypoint must come BEFORE image name)**
 
 ```powershell
-docker run -d -v "$env:USERPROFILE\.aws-lambda-rie:/aws-lambda" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie lidar-tile-server conda run -n lidar python -m awslambdaric lidar_dsm_tile_server.lambda_handler
+docker run -d -v "$env:USERPROFILE\.aws-lambda-rie:/aws-lambda" -v "$env:USERPROFILE\.aws:/root/.aws" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie lidar-tile-server conda run -n lidar python -m awslambdaric lidar_dsm_tile_server.lambda_handler
 ```
 
 **Step 4: Test the Lambda function**
@@ -36,7 +36,7 @@ python test_lambda_local.py
 
 This tests the **exact same Lambda function** that will run on AWS, using the Runtime Interface Emulator.
 
-**Note**: You may see "Unable to locate credentials" errors locally - this is expected since AWS credentials aren't configured for local testing. The function will still execute correctly.
+**Note**: AWS credentials are mounted into the container for S3 access. The function will generate tiles and save them to S3 for caching.
 
 ### Interactive Shell for Debugging
 
@@ -57,6 +57,7 @@ The local test will:
 3. **Test Lambda handler** - Calls the actual `lambda_handler` function with API Gateway events
 4. **Generate tiles** - Creates sample tiles using multiple grid methods
 5. **Save test images** - Creates `test_lambda_tile.jpg` files you can view
+6. **Save to S3** - Caches tiles in S3 for future requests
 
 **What this test verifies:**
 
@@ -65,7 +66,7 @@ The local test will:
 - ✅ Multiple grid methods (min, max, idw)
 - ✅ Geospatial dependencies (PDAL, GDAL) are installed
 - ✅ LIDAR data download and processing
-- ✅ S3 integration (if configured)
+- ✅ S3 integration and caching
 - ✅ HTTP response formatting
 
 **What this test does NOT verify:**
@@ -95,12 +96,16 @@ Event: {
 }
 ✅ Lambda function executed successfully!
 Status Code: 200
-Headers: {'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'GET, OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type', 'Cache-Control': 'public, max-age=86400', 'Content-Type': 'image/jpeg', 'Content-Encoding': 'base64'}
+Headers: {'Content-Type': 'image/jpeg', 'Content-Encoding': 'base64', 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'GET, OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type', 'Cache-Control': 'public, max-age=86400'}
 ✅ Response is base64 encoded (tile data)
-✅ Tile saved as test_lambda_tile.jpg (37817 bytes)
+✅ Tile saved as test_lambda_tile.jpg (37177 bytes)
 ```
 
-**Note**: You may see Status Code: 500 with "Unable to locate credentials" - this is expected for local testing without AWS credentials.
+**Success indicators:**
+
+- Status Code: 200 (not 500)
+- Response is base64 encoded (tile data)
+- Tile file created with size > 0 bytes
 
 ## Container Architecture
 
@@ -166,7 +171,7 @@ docker logs <container_id>
 
 ```bash
 # CORRECT:
-docker run -d -v "$env:USERPROFILE\.aws-lambda-rie:/aws-lambda" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie lidar-tile-server conda run -n lidar python -m awslambdaric lidar_dsm_tile_server.lambda_handler
+docker run -d -v "$env:USERPROFILE\.aws-lambda-rie:/aws-lambda" -v "$env:USERPROFILE\.aws:/root/.aws" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie lidar-tile-server conda run -n lidar python -m awslambdaric lidar_dsm_tile_server.lambda_handler
 
 # WRONG (will cause "executable file not found" error):
 docker run -d -v "$env:USERPROFILE\.aws-lambda-rie:/aws-lambda" -p 9000:8080 lidar-tile-server --entrypoint /aws-lambda/aws-lambda-rie "conda run -n lidar python -m awslambdaric lidar_dsm_tile_server.lambda_handler"
@@ -174,12 +179,23 @@ docker run -d -v "$env:USERPROFILE\.aws-lambda-rie:/aws-lambda" -p 9000:8080 lid
 
 ### AWS Credentials
 
-For local testing, you may see "Unable to locate credentials" errors. This is expected since:
+For local testing, AWS credentials are mounted into the container:
 
-- Local testing doesn't have AWS credentials configured
-- The function will still execute and test the core logic
-- S3 operations will fail, but that's expected for local testing
-- On AWS Lambda, credentials are automatically provided
+```powershell
+-v "$env:USERPROFILE\.aws:/root/.aws"
+```
+
+This allows the Lambda function to:
+
+- Access S3 for tile caching
+- Generate and save tiles successfully
+- Test the complete workflow locally
+
+**If you see "Unable to locate credentials" errors:**
+
+- Make sure AWS CLI is configured: `aws configure list`
+- Check that the credentials file exists: `ls "$env:USERPROFILE\.aws"`
+- Verify the volume mount is correct in the docker run command
 
 ### PDAL Warnings
 
@@ -230,3 +246,4 @@ If local testing works:
 - ✅ **Real Lambda testing**: Tests the actual `lambda_handler` function
 - ✅ **API Gateway simulation**: Tests with real API Gateway events
 - ✅ **Easy debugging**: Same container, same behavior
+- ✅ **Complete workflow**: Tests tile generation, S3 caching, and response formatting
