@@ -1,5 +1,5 @@
 services:
-  # Test the Lambda function locally with RIE
+  # Test the Lambda function locally
   lambda:
     build: .
     ports:
@@ -9,7 +9,6 @@ services:
       - S3_BUCKET_NAME=endolith-usgs-lidar-tiles
     volumes:
       - ./test_events:/var/task/test_events
-    # Uses the Lambda Runtime Interface Client (RIC) - same as AWS
 
   # Interactive shell for debugging
   shell:
