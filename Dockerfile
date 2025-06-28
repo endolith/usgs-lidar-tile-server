@@ -18,6 +18,5 @@ COPY lidar_dsm_tile_server.py /app/lidar_dsm_tile_server.py
 # Set working directory
 WORKDIR /app
 
-# Use Lambda Runtime Interface Client as the entrypoint
-# This works for both local RIE testing and AWS Lambda
+# Run the Lambda handler directly
 CMD ["conda", "run", "-n", "lidar", "python", "-m", "awslambdaric", "lidar_dsm_tile_server.lambda_handler"]
