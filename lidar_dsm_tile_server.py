@@ -646,7 +646,8 @@ def get_3dep_data(zoom, x, y, grid_method):
             intersecting_polys.append(
                 (names[i], geometries_GCS[i], geometries_EPSG3857[i], urls[i],
                  num_points[i]))
-            print(f"{zoom}/{x}/{y}: Found intersecting dataset: {names[i]} with {num_points[i]:,} points")
+            print(f"{zoom}/{x}/{y}: Found intersecting dataset: "
+                  f"{names[i]} with {num_points[i]:,} points")
 
     print(f"{zoom}/{x}/{y}: {len(intersecting_polys)} intersecting polys in "
           "this region")
@@ -665,7 +666,8 @@ def get_3dep_data(zoom, x, y, grid_method):
         # estimate total points using ratio of area and point count
         est_points = int((AOI_EPSG3857.area/poly[2].area)*(poly[4]))
         number_pts_est.append(est_points)
-        print(f"{zoom}/{x}/{y}: Dataset {poly[0]} estimated points: {est_points:,}")
+        print(f"{zoom}/{x}/{y}: Dataset {poly[0]} estimated points: "
+              f"{est_points:,}")
 
     AOI_EPSG3857_wkt = AOI_EPSG3857.wkt
 
@@ -716,7 +718,8 @@ def get_3dep_data(zoom, x, y, grid_method):
         if reclassify:
             pdal.Pipeline(json.dumps(pc_pipeline)).execute()
         else:
-            pdal.Pipeline(json.dumps(pc_pipeline)).execute_streaming(chunk_size=1000000)
+            pdal.Pipeline(json.dumps(pc_pipeline)).execute_streaming(
+                chunk_size=1000000)
     print(f"{zoom}/{x}/{y}: Done with point cloud pipeline")
 
     # Create DSM pipeline
@@ -734,7 +737,8 @@ def get_3dep_data(zoom, x, y, grid_method):
     if reclassify:
         pdal.Pipeline(json.dumps(dsm_pipeline)).execute()
     else:
-        pdal.Pipeline(json.dumps(dsm_pipeline)).execute_streaming(chunk_size=1000000)
+        pdal.Pipeline(json.dumps(dsm_pipeline)).execute_streaming(
+            chunk_size=1000000)
     print(f"{zoom}/{x}/{y}: Done with DSM pipeline")
 
     # Read the DSM data
@@ -820,7 +824,8 @@ def process_dsm(dsm):
     # Clip values to ensure they stay in [0,1] range
     scaled_dsm = np.clip(scaled_dsm, 0, 1)
 
-    print(f"DSM stats - Min: {min_val:.2f}, Median: {median:.2f}, Max: {max_val:.2f}, Max deviation: {max_deviation:.2f}")
+    print(f"DSM stats - Min: {min_val:.2f}, Median: {median:.2f}, "
+          f"Max: {max_val:.2f}, Max deviation: {max_deviation:.2f}")
 
     return scaled_dsm
 
@@ -863,7 +868,8 @@ def save_tile_jpg(high_pass_dsm, zoom, x, y, grid_method, tile_size=256):
     os.makedirs(os.path.dirname(tile_filename), exist_ok=True)
 
     # Use matplotlib's built-in JPG output with quality control via pil_kwargs
-    canvas.print_jpg(tile_filename, pil_kwargs={'quality': 95, 'optimize': True})
+    canvas.print_jpg(tile_filename, pil_kwargs={'quality': 95,
+                                                'optimize': True})
 
     print(f"{zoom}/{x}/{y}: Tile saved as {tile_filename}")
     return tile_filename
