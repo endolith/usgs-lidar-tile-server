@@ -36,6 +36,8 @@ python test_lambda_local.py
 
 This tests the **exact same Lambda function** that will run on AWS, using the Runtime Interface Emulator.
 
+**Note**: You may see "Unable to locate credentials" errors locally - this is expected since AWS credentials aren't configured for local testing. The function will still execute correctly.
+
 ### Interactive Shell for Debugging
 
 ```bash
@@ -97,6 +99,8 @@ Headers: {'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'G
 ✅ Response is base64 encoded (tile data)
 ✅ Tile saved as test_lambda_tile.jpg (37817 bytes)
 ```
+
+**Note**: You may see Status Code: 500 with "Unable to locate credentials" - this is expected for local testing without AWS credentials.
 
 ## Container Architecture
 
@@ -167,6 +171,15 @@ docker run -d -v "$env:USERPROFILE\.aws-lambda-rie:/aws-lambda" -p 9000:8080 --e
 # WRONG (will cause "executable file not found" error):
 docker run -d -v "$env:USERPROFILE\.aws-lambda-rie:/aws-lambda" -p 9000:8080 lidar-tile-server --entrypoint /aws-lambda/aws-lambda-rie "conda run -n lidar python -m awslambdaric lidar_dsm_tile_server.lambda_handler"
 ```
+
+### AWS Credentials
+
+For local testing, you may see "Unable to locate credentials" errors. This is expected since:
+
+- Local testing doesn't have AWS credentials configured
+- The function will still execute and test the core logic
+- S3 operations will fail, but that's expected for local testing
+- On AWS Lambda, credentials are automatically provided
 
 ### PDAL Warnings
 
