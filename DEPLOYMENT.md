@@ -6,17 +6,7 @@
 - AWS CLI configured
 - S3 bucket `endolith-usgs-lidar-tiles` created
 
-## Step 1: Test Locally
-
-```bash
-# Test the container locally
-docker-compose run test
-
-# Or get an interactive shell for debugging
-docker-compose run shell
-```
-
-## Step 2: Test Lambda Function Locally
+## Step 1: Test Lambda Function Locally
 
 Test your Lambda function locally using the Runtime Interface Emulator (RIE) - this uses the exact same container that will run on AWS:
 
@@ -34,6 +24,15 @@ This will:
 - Save the generated tile as `test_lambda_tile.jpg`
 
 **This is the exact same container that will run on AWS Lambda!**
+
+## Step 2: Interactive Debugging (Optional)
+
+If you need to debug interactively:
+
+```bash
+# Get an interactive shell in the same container
+docker-compose run shell
+```
 
 ## Step 3: Build and Push to ECR
 
