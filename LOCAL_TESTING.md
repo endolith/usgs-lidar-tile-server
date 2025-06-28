@@ -10,11 +10,27 @@
 
 ### Test Lambda Function Locally
 
-```bash
-# Start the Lambda container with Runtime Interface Emulator (RIE)
-docker-compose up lambda
+**Step 1: Install RIE locally**
 
-# In another terminal, test the Lambda function
+```powershell
+Invoke-WebRequest -OutFile "$env:USERPROFILE\.aws-lambda-rie\aws-lambda-rie" https://github.com/aws/aws-lambda-runtime-interface-emulator/releases/latest/download/aws-lambda-rie
+```
+
+**Step 2: Build the container**
+
+```bash
+docker build -t lidar-tile-server .
+```
+
+**Step 3: Run with RIE (IMPORTANT: --entrypoint must come BEFORE image name)**
+
+```powershell
+docker run -d -v "$env:USERPROFILE\.aws-lambda-rie:/aws-lambda" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie lidar-tile-server conda run -n lidar python -m awslambdaric lidar_dsm_tile_server.lambda_handler
+```
+
+**Step 4: Test the Lambda function**
+
+```bash
 python test_lambda_local.py
 ```
 
@@ -89,8 +105,8 @@ Headers: {'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'G
 │                    Your Local Machine                       │
 ├─────────────────────────────────────────────────────────────┤
 │  ┌─────────────────┐    ┌─────────────────┐                │
-│  │   Docker Compose│    │   Lambda        │                │
-│  │   up lambda     │───►│   Container     │                │
+│  │   Docker Run    │    │   Lambda        │                │
+│  │   with RIE      │───►│   Container     │                │
 │  └─────────────────┘    └─────────────────┘                │
 │                                   │                        │
 │                                   ▼                        │
@@ -126,7 +142,7 @@ Headers: {'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'G
 
 - The first build will take 10-20 minutes (downloading base images)
 - Subsequent builds will be faster
-- Check Docker logs: `docker-compose logs lambda`
+- Check Docker logs: `docker logs <container_id>`
 
 ### Connection Issues
 
@@ -134,10 +150,22 @@ If you get connection errors:
 
 ```bash
 # Make sure the Lambda container is running
-docker-compose up lambda
+docker ps
 
 # Check if the container is listening on port 9000
-docker-compose ps
+docker logs <container_id>
+```
+
+### Docker Command Syntax
+
+**IMPORTANT**: The `--entrypoint` flag must come BEFORE the image name:
+
+```bash
+# CORRECT:
+docker run -d -v "$env:USERPROFILE\.aws-lambda-rie:/aws-lambda" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie lidar-tile-server conda run -n lidar python -m awslambdaric lidar_dsm_tile_server.lambda_handler
+
+# WRONG (will cause "executable file not found" error):
+docker run -d -v "$env:USERPROFILE\.aws-lambda-rie:/aws-lambda" -p 9000:8080 lidar-tile-server --entrypoint /aws-lambda/aws-lambda-rie "conda run -n lidar python -m awslambdaric lidar_dsm_tile_server.lambda_handler"
 ```
 
 ### PDAL Warnings
@@ -164,10 +192,10 @@ docker-compose run shell
 
 ## Development Workflow
 
-1. **Test Lambda function**: `docker-compose up lambda` + `python test_lambda_local.py`
+1. **Test Lambda function**: Run the docker run command above + `python test_lambda_local.py`
 2. **Edit code**: Modify `lidar_dsm_tile_server.py`
-3. **Rebuild**: `docker-compose build lambda` (if needed)
-4. **Test again**: `docker-compose up lambda` + `python test_lambda_local.py`
+3. **Rebuild**: `docker build -t lidar-tile-server .` (if needed)
+4. **Test again**: Run the docker run command + `python test_lambda_local.py`
 5. **Debug**: `docker-compose run shell` for interactive debugging
 
 ## Files Created
