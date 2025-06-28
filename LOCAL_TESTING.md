@@ -25,13 +25,6 @@ docker-compose run shell
 python test_local.py
 ```
 
-### Option 3: Direct Function Testing
-
-```bash
-# Test the function directly in your conda environment
-python -c "from lidar_dsm_tile_server import generate_tile; print(generate_tile('min', 18, 77030, 97566))"
-```
-
 ## What the Test Does
 
 The local test will:
@@ -136,7 +129,7 @@ You may see warnings like:
 (PDAL Error) Can't load library libpdal_plugin_reader_draco.so
 ```
 
-**These warnings are harmless** - draco is an optional compression plugin that PDAL can use but isn't required for our tile generation.
+**These warnings are harmless** - draco is an optional compression plugin that PDAL can use but isn't required for our tile generation. The test script will print an explanation before these warnings appear.
 
 ### Import Issues
 
@@ -179,3 +172,9 @@ If local testing works:
 - ✅ **No build complexity**: No package extraction needed
 - ✅ **Pre-built libraries**: GDAL, PDAL, etc. included
 - ✅ **Direct function testing**: No HTTP complexity
+
+## Important Notes
+
+- **Container-only testing**: All testing is done inside the Docker container to ensure consistency with the Lambda environment
+- **No local Python dependencies**: You don't need to install Python, conda, or any geospatial libraries locally
+- **Draco warnings**: The test script will print an explanation before PDAL warnings appear
