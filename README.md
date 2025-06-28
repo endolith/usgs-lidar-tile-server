@@ -22,22 +22,7 @@ docker-compose run test
 
 This will build the container and run a test that generates sample tiles to verify everything works correctly.
 
-**What this test DOES:**
-
-- ✅ Verifies core tile generation logic works
-- ✅ Tests multiple grid methods (min, max, idw)
-- ✅ Confirms geospatial dependencies (PDAL, GDAL) are installed
-- ✅ Tests LIDAR data download and processing
-- ✅ Saves test tiles to local filesystem for inspection
-
-**What this test does NOT do:**
-
-- ❌ Test AWS Lambda HTTP handler
-- ❌ Test S3 integration and caching
-- ❌ Test CloudFront/API Gateway integration
-- ❌ Test production deployment behavior
-
-This test verifies the core functionality works in a container environment similar to Lambda, but uses local file storage instead of S3.
+**For detailed local testing instructions, see [LOCAL_TESTING.md](LOCAL_TESTING.md)**
 
 ### Deployment
 
@@ -56,6 +41,8 @@ aws lambda create-function \
   --timeout 900 \
   --memory-size 3008
 ```
+
+**For detailed deployment instructions, see [DEPLOYMENT.md](DEPLOYMENT.md)**
 
 ## Architecture
 
@@ -137,9 +124,8 @@ docker-compose run shell
 ├── test_local.py            # Local testing script
 ├── dsms/                    # Generated DSMs (gitignored)
 ├── pointclouds/             # Downloaded point clouds (gitignored)
-└── docs/                    # Documentation
-    ├── DEPLOYMENT.md        # Deployment guide
-    └── LOCAL_TESTING.md     # Local testing guide
+├── LOCAL_TESTING.md         # Detailed local testing guide
+└── DEPLOYMENT.md            # Detailed deployment guide
 ```
 
 ## Configuration
