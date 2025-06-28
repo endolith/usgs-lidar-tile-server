@@ -16,3 +16,16 @@ services:
     stdin_open: true
     tty: true
     command: bash
+
+  # Test Lambda function with Runtime Interface Emulator
+  lambda:
+    build: .
+    ports:
+      - "9000:8080"
+    environment:
+      - AWS_LAMBDA_FUNCTION_NAME=test
+      - S3_BUCKET_NAME=endolith-usgs-lidar-tiles
+    volumes:
+      - ./test_events:/var/task/test_events
+    # Uses the Lambda Runtime Interface Client (RIC) - same as AWS
+    command: ["conda", "run", "-n", "lidar", "python", "-m", "awslambdaric", "lidar_dsm_tile_server.lambda_handler"]

@@ -16,7 +16,26 @@ docker-compose run test
 docker-compose run shell
 ```
 
-## Step 2: Build and Push to ECR
+## Step 2: Test Lambda Function Locally
+
+Test your Lambda function locally using the Runtime Interface Emulator (RIE) - this uses the exact same container that will run on AWS:
+
+```bash
+# Start the Lambda container with RIE
+docker-compose up lambda
+
+# In another terminal, test the Lambda function
+python test_lambda_local.py
+```
+
+This will:
+- Build and run the Lambda container with RIE on port 9000
+- Test the Lambda handler with a sample tile request
+- Save the generated tile as `test_lambda_tile.jpg`
+
+**This is the exact same container that will run on AWS Lambda!**
+
+## Step 3: Build and Push to ECR
 
 ```bash
 # Login to ECR
@@ -25,7 +44,7 @@ aws ecr get-login-password --region us-east-1 | docker login --username AWS --pa
 # Create ECR repository
 aws ecr create-repository --repository-name lidar-tile-server
 
-# Build and tag the image
+# Build and tag the image (same image used for local testing)
 docker build -t lidar-tile-server .
 docker tag lidar-tile-server:latest YOUR_ACCOUNT_ID.dkr.ecr.us-east-1.amazonaws.com/lidar-tile-server:latest
 
@@ -33,7 +52,7 @@ docker tag lidar-tile-server:latest YOUR_ACCOUNT_ID.dkr.ecr.us-east-1.amazonaws.
 docker push YOUR_ACCOUNT_ID.dkr.ecr.us-east-1.amazonaws.com/lidar-tile-server:latest
 ```
 
-## Step 3: Create Lambda Function
+## Step 4: Create Lambda Function
 
 ```bash
 # Create Lambda function using container image
@@ -49,7 +68,7 @@ aws lambda create-function \
 
 **Important**: The Lambda handler function is `lidar_dsm_tile_server.lambda_handler`
 
-## Step 4: Create IAM Role
+## Step 5: Create IAM Role
 
 Create an IAM role with these permissions:
 
@@ -79,14 +98,14 @@ Create an IAM role with these permissions:
 }
 ```
 
-## Step 5: Create API Gateway
+## Step 6: Create API Gateway
 
 1. Create REST API
 2. Create resource `/{grid_method}/{zoom}/{x}/{y}.jpg`
 3. Create GET method that integrates with Lambda
 4. Deploy to stage (e.g., `prod`)
 
-## Step 6: Create CloudFront Distribution
+## Step 7: Create CloudFront Distribution
 
 1. Origin: S3 bucket `endolith-usgs-lidar-tiles`
 2. Origin Group: Add API Gateway as failover origin
@@ -111,11 +130,12 @@ Set these in Lambda:
 - Ensure environment variables are set correctly
 - Monitor Lambda memory usage and timeout
 - Use `docker-compose run shell` for interactive debugging
+- Test locally with RIE before deploying
 
-## Advantages of Container Approach
+## Advantages of Single Container Approach
 
-- ✅ **Simple setup**: Just build and deploy container
-- ✅ **Identical environments**: Local testing = Production
-- ✅ **Easy debugging**: Run exact same container locally
-- ✅ **No build scripts**: No package extraction needed
+- ✅ **One image**: Same container for local testing and AWS deployment
+- ✅ **Identical environments**: Local RIE testing = AWS Lambda
+- ✅ **Simple workflow**: Build once, test locally, deploy to AWS
+- ✅ **Easy debugging**: Run exact same container locally with RIE
 - ✅ **Pre-built geospatial libraries**: GDAL, PDAL, etc. included
