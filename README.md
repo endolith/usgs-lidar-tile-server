@@ -15,34 +15,28 @@ Python-based slippy map tile server that downloads and processes USGS 3DEP LIDAR
 
 ### Local Testing
 
-```bash
-# Test the Lambda function locally with Runtime Interface Emulator
-docker-compose up lambda
+**Step 1: Install RIE locally**
 
-# In another terminal, test the Lambda function
-python test_lambda_local.py
+```powershell
+Invoke-WebRequest -OutFile "$env:USERPROFILE\.aws-lambda-rie\aws-lambda-rie" https://github.com/aws/aws-lambda-runtime-interface-emulator/releases/latest/download/aws-lambda-rie
 ```
 
-This will build the container and test the exact same Lambda function that will run on AWS.
+**Step 2: Build and test**
+
+```bash
+docker build -t lidar-tile-server .
+docker run -d -v "$env:USERPROFILE\.aws-lambda-rie:/aws-lambda" -v "$env:USERPROFILE\.aws:/root/.aws" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie lidar-tile-server conda run -n lidar python -m awslambdaric lidar_dsm_tile_server.lambda_handler
+python test_lambda_local.py
+```
 
 **For detailed local testing instructions, see [LOCAL_TESTING.md](LOCAL_TESTING.md)**
 
 ### Deployment
 
 ```bash
-# Build and push to ECR
 docker build -t lidar-tile-server .
 docker tag lidar-tile-server:latest YOUR_ACCOUNT.dkr.ecr.REGION.amazonaws.com/lidar-tile-server:latest
 docker push YOUR_ACCOUNT.dkr.ecr.REGION.amazonaws.com/lidar-tile-server:latest
-
-# Create Lambda function
-aws lambda create-function \
-  --function-name lidar-tile-server \
-  --package-type Image \
-  --code ImageUri=YOUR_ACCOUNT.dkr.ecr.REGION.amazonaws.com/lidar-tile-server:latest \
-  --role arn:aws:iam::YOUR_ACCOUNT:role/lambda-execution-role \
-  --timeout 900 \
-  --memory-size 3008
 ```
 
 **For detailed deployment instructions, see [DEPLOYMENT.md](DEPLOYMENT.md)**
@@ -105,30 +99,16 @@ Example: `/idw/18/77050/12321.jpg`
 ### Prerequisites
 
 - Docker Desktop
-- AWS CLI (for deployment)
-
-### Local Development
-
-```bash
-# Test Lambda function locally
-docker-compose up lambda
-
-# Get interactive shell for debugging
-docker-compose run shell
-```
+- AWS CLI (configured with credentials)
 
 ### File Structure
 
 ```text
 ├── lidar_dsm_tile_server.py  # Main Lambda function
 ├── Dockerfile                # Container definition
-├── docker-compose.yml        # Local development setup
+├── docker-compose.yml        # Interactive shell setup
 ├── environment.yml           # Conda environment dependencies
 ├── test_lambda_local.py     # Lambda testing script
-├── test_events/              # Test event files
-├── dsms/                    # Generated DSMs (gitignored)
-├── pointclouds/             # Downloaded point clouds (gitignored)
-├── tiles/                   # Generated tiles (gitignored)
 ├── LOCAL_TESTING.md         # Detailed local testing guide
 └── DEPLOYMENT.md            # Detailed deployment guide
 ```
@@ -156,7 +136,7 @@ docker-compose run shell
 1. Fork the repository
 2. Create a feature branch
 3. Make your changes
-4. Test locally with `docker-compose up lambda`
+4. Test locally (see [LOCAL_TESTING.md](LOCAL_TESTING.md))
 5. Submit a pull request
 
 ## Attribution
