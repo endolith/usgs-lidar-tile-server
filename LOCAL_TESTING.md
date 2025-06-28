@@ -1,4 +1,4 @@
-# Local Testing with Container Approach
+# Local Testing Guide
 
 ## Prerequisites
 
@@ -30,24 +30,25 @@ python test_local.py
 The local test will:
 
 1. **Create directories** - Sets up tiles/dsms/pointclouds folders for local development
-2. **Test tile generation** - Generates sample tiles using multiple grid methods
-3. **Save test images** - Creates `test_tile_*.jpg` files you can view
-4. **Verify dependencies** - Confirms PDAL, GDAL, and other geospatial libraries work
+2. **Download 3DEP data** - Fetches and caches USGS 3DEP dataset polygons
+3. **Test tile generation** - Generates sample tiles using multiple grid methods
+4. **Save test images** - Creates `test_tile_*.jpg` files you can view
+5. **Verify dependencies** - Confirms PDAL, GDAL, and other geospatial libraries work
 
-**What this test DOES:**
+**What this test verifies:**
 
-- ✅ Verifies core tile generation logic works
-- ✅ Tests multiple grid methods (min, max, idw)
-- ✅ Confirms geospatial dependencies (PDAL, GDAL) are installed
-- ✅ Tests LIDAR data download and processing
+- ✅ Core tile generation logic works
+- ✅ Multiple grid methods (min, max, idw)
+- ✅ Geospatial dependencies (PDAL, GDAL) are installed
+- ✅ LIDAR data download and processing
 - ✅ Saves test tiles to local filesystem for inspection
 
-**What this test does NOT do:**
+**What this test does NOT verify:**
 
-- ❌ Test AWS Lambda HTTP handler
-- ❌ Test S3 integration and caching
-- ❌ Test CloudFront/API Gateway integration
-- ❌ Test production deployment behavior
+- ❌ AWS Lambda HTTP handler
+- ❌ S3 integration and caching
+- ❌ CloudFront/API Gateway integration
+- ❌ Production deployment behavior
 
 This test verifies the core functionality works in a container environment similar to Lambda, but uses local file storage instead of S3.
 
@@ -59,6 +60,12 @@ This test verifies the core functionality works in a container environment simil
    Created: dsms
    Created: pointclouds
 
+Requesting, loading, and projecting 3DEP dataset polygons...
+Creating dataframe...
+Projecting boundaries...
+Saving 3DEP dataset information to cache...
+Done. 3DEP polygons downloaded and projected to Web Mercator (EPSG:3857)
+
 🧪 Testing tile generation with multiple grid methods...
 ==================================================
 NOTE: You may see PDAL warnings about 'draco' plugin not found.
@@ -66,19 +73,44 @@ These warnings are harmless - draco is an optional compression
 plugin that PDAL can use but isn't required for our tile generation.
 
 📋 Test 1: min/18/77030/97566
-   ✅ Success! Generated 12345 bytes
+Tile 18/77030/97566 center: 41.740066, -74.214706
+18/77030/97566: Checking for existing tile: ./min/18/77030/97566.jpg
+18/77030/97566: No existing tile, fetching LIDAR data
+18/77030/97566: Found intersecting dataset: NY_SE4County_1_A22 with 61,830,960,605 points
+18/77030/97566: Found intersecting dataset: USGS_LPC_NY_Sandy_Ul_Du_Or_2013_LAS_2016 with 99,654,782,427 points
+18/77030/97566: Using full resolution with approximately 1,000,000 points.
+18/77030/97566: Fetching point cloud data from AWS and saving as: ./pointclouds/18/77030/97566.laz
+18/77030/97566: Executing pointcloud pipeline
+18/77030/97566: Done with point cloud pipeline
+18/77030/97566: Executing DSM pipeline
+18/77030/97566: Done with DSM pipeline
+18/77030/97566: Processing image
+DSM stats - Min: -13.08, Median: -0.00, Max: 13.12, Max deviation: 13.12
+18/77030/97566: DSM data shape: (307, 307)
+18/77030/97566: Tile saved as ./min/18/77030/97566.jpg
+   ✅ Success! Generated 11210 bytes
    Content-Type: image/jpeg
    Status Code: 200
    💾 Saved: test_tile_min_18_77030_97566.jpg
 
 📋 Test 2: idw/18/77028/97566
-   ✅ Success! Generated 12345 bytes
+Tile 18/77028/97566 center: 41.740066, -74.217453
+18/77028/97566: Checking for existing tile: ./idw/18/77028/97566.jpg
+18/77028/97566: No existing tile, fetching LIDAR data
+…
+18/77028/97566: DSM data shape: (306, 307)
+18/77028/97566: Tile saved as ./idw/18/77028/97566.jpg
+   ✅ Success! Generated 37817 bytes
    Content-Type: image/jpeg
    Status Code: 200
    💾 Saved: test_tile_idw_18_77028_97566.jpg
 
 📋 Test 3: max/18/77029/97566
-   ✅ Success! Generated 12345 bytes
+Tile 18/77029/97566 center: 41.740066, -74.216080
+18/77029/97566: Checking for existing tile: ./max/18/77029/97566.jpg
+…
+18/77029/97566: Tile saved as ./max/18/77029/97566.jpg
+   ✅ Success! Generated 31775 bytes
    Content-Type: image/jpeg
    Status Code: 200
    💾 Saved: test_tile_max_18_77029_97566.jpg
@@ -103,6 +135,8 @@ Check the generated test_tile_*.jpg files to see the results.
 1. Deploy to AWS Lambda: Follow DEPLOYMENT.md
 2. Test with real coordinates: Update test parameters above
 3. Interactive debugging: docker-compose run shell
+
+(PDAL Error) Can't load library libpdal_plugin_reader_draco.so
 ```
 
 ## Container Architecture
@@ -183,6 +217,7 @@ docker-compose run shell
 ## Files Created
 
 - `test_tile_*.jpg` - Generated test tiles
+- `tiles/`, `dsms/`, `pointclouds/` - Local development directories
 - Docker images (can be cleaned up with `docker system prune`)
 
 ## Next Steps
@@ -198,14 +233,3 @@ If local testing works:
 - ✅ **Identical environment**: Local = Production
 - ✅ **Simple testing**: Just `docker-compose run test`
 - ✅ **Easy debugging**: Interactive shell available
-- ✅ **No build complexity**: No package extraction needed
-- ✅ **Pre-built libraries**: GDAL, PDAL, etc. included
-- ✅ **Direct function testing**: No HTTP complexity
-
-## Important Notes
-
-- **Container-only testing**: All testing is done inside the Docker container to ensure consistency with the Lambda environment
-- **No local Python dependencies**: You don't need to install Python, conda, or any geospatial libraries locally
-- **Draco warnings**: The test script will print an explanation before PDAL warnings appear
-- **Local development mode**: The test uses local file storage (not S3) to verify core functionality
-- **Core functionality test**: This tests the tile generation logic, not the full Lambda deployment

@@ -1,4 +1,4 @@
-# AWS Lambda Container Deployment Guide
+# AWS Lambda Deployment Guide
 
 ## Prerequisites
 
@@ -98,29 +98,11 @@ Set these in Lambda:
 
 - `S3_BUCKET_NAME`: endolith-usgs-lidar-tiles
 
-## Local Development
+## Lambda Settings
 
-```bash
-# Test the container locally
-docker-compose run test
-
-# Get interactive shell for debugging
-docker-compose run shell
-```
-
-## Advantages of Container Approach
-
-- ✅ **Simple setup**: Just build and deploy container
-- ✅ **Identical environments**: Local testing = Production
-- ✅ **Easy debugging**: Run exact same container locally
-- ✅ **No build scripts**: No package extraction needed
-- ✅ **Pre-built geospatial libraries**: GDAL, PDAL, etc. included
-
-## Notes
-
-- Lambda timeout: 15 minutes (900 seconds)
-- Memory: 3008 MB (maximum for better performance)
-- Handler: `lidar_dsm_tile_server.lambda_handler`
+- **Memory**: 3008 MB (maximum for better performance)
+- **Timeout**: 900 seconds (15 minutes)
+- **Handler**: `lidar_dsm_tile_server.lambda_handler`
 
 ## Troubleshooting
 
@@ -129,3 +111,11 @@ docker-compose run shell
 - Ensure environment variables are set correctly
 - Monitor Lambda memory usage and timeout
 - Use `docker-compose run shell` for interactive debugging
+
+## Advantages of Container Approach
+
+- ✅ **Simple setup**: Just build and deploy container
+- ✅ **Identical environments**: Local testing = Production
+- ✅ **Easy debugging**: Run exact same container locally
+- ✅ **No build scripts**: No package extraction needed
+- ✅ **Pre-built geospatial libraries**: GDAL, PDAL, etc. included

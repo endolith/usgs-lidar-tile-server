@@ -124,6 +124,7 @@ docker-compose run shell
 ├── test_local.py            # Local testing script
 ├── dsms/                    # Generated DSMs (gitignored)
 ├── pointclouds/             # Downloaded point clouds (gitignored)
+├── tiles/                   # Generated tiles (gitignored)
 ├── LOCAL_TESTING.md         # Detailed local testing guide
 └── DEPLOYMENT.md            # Detailed deployment guide
 ```
