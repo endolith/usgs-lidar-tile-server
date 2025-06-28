@@ -29,10 +29,27 @@ python test_local.py
 
 The local test will:
 
-1. **Create directories** - Sets up tiles/dsms/pointclouds folders
-2. **Test tile generation** - Generates sample tiles using your coordinates
+1. **Create directories** - Sets up tiles/dsms/pointclouds folders for local development
+2. **Test tile generation** - Generates sample tiles using multiple grid methods
 3. **Save test images** - Creates `test_tile_*.jpg` files you can view
-4. **Test multiple methods** - Tests different grid methods (min, max, idw)
+4. **Verify dependencies** - Confirms PDAL, GDAL, and other geospatial libraries work
+
+**What this test DOES:**
+
+- ✅ Verifies core tile generation logic works
+- ✅ Tests multiple grid methods (min, max, idw)
+- ✅ Confirms geospatial dependencies (PDAL, GDAL) are installed
+- ✅ Tests LIDAR data download and processing
+- ✅ Saves test tiles to local filesystem for inspection
+
+**What this test does NOT do:**
+
+- ❌ Test AWS Lambda HTTP handler
+- ❌ Test S3 integration and caching
+- ❌ Test CloudFront/API Gateway integration
+- ❌ Test production deployment behavior
+
+This test verifies the core functionality works in a container environment similar to Lambda, but uses local file storage instead of S3.
 
 ## Expected Output
 
@@ -42,34 +59,46 @@ The local test will:
    Created: dsms
    Created: pointclouds
 
-🧪 Testing direct function call...
+🧪 Testing tile generation with multiple grid methods...
 ==================================================
 NOTE: You may see PDAL warnings about 'draco' plugin not found.
 These warnings are harmless - draco is an optional compression
 plugin that PDAL can use but isn't required for our tile generation.
 
-Generating tile: min/18/77030/97566
-✅ Success! Generated tile with 12345 bytes
+📋 Test 1: min/18/77030/97566
+   ✅ Success! Generated 12345 bytes
    Content-Type: image/jpeg
    Status Code: 200
-   Saved tile as: test_tile_min_18_77030_97566.jpg
+   💾 Saved: test_tile_min_18_77030_97566.jpg
 
-==================================================
-🧪 Testing multiple tile generation methods...
-==================================================
-
-📋 Test 1: idw/18/77028/97566
+📋 Test 2: idw/18/77028/97566
    ✅ Success! Generated 12345 bytes
+   Content-Type: image/jpeg
+   Status Code: 200
    💾 Saved: test_tile_idw_18_77028_97566.jpg
 
-📋 Test 2: max/18/77029/97566
+📋 Test 3: max/18/77029/97566
    ✅ Success! Generated 12345 bytes
+   Content-Type: image/jpeg
+   Status Code: 200
    💾 Saved: test_tile_max_18_77029_97566.jpg
 
 🏁 Testing complete!
 Check the generated test_tile_*.jpg files to see the results.
 
 ==================================================
+💡 What this test verified:
+✅ Core tile generation functionality works
+✅ Multiple grid methods (min, max, idw) function correctly
+✅ Geospatial dependencies (PDAL, GDAL) are installed
+✅ LIDAR data can be downloaded and processed
+
+💡 What this test did NOT verify:
+❌ AWS Lambda HTTP handler
+❌ S3 integration and caching
+❌ CloudFront/API Gateway integration
+❌ Production deployment behavior
+
 💡 Next steps:
 1. Deploy to AWS Lambda: Follow DEPLOYMENT.md
 2. Test with real coordinates: Update test parameters above
@@ -178,3 +207,5 @@ If local testing works:
 - **Container-only testing**: All testing is done inside the Docker container to ensure consistency with the Lambda environment
 - **No local Python dependencies**: You don't need to install Python, conda, or any geospatial libraries locally
 - **Draco warnings**: The test script will print an explanation before PDAL warnings appear
+- **Local development mode**: The test uses local file storage (not S3) to verify core functionality
+- **Core functionality test**: This tests the tile generation logic, not the full Lambda deployment
