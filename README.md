@@ -10,6 +10,7 @@ Python-based Lambda function that downloads and processes USGS 3DEP LIDAR point 
 - 🐳 **Container-based**: Simple deployment using Docker containers
 - 📊 **Multiple methods**: Support for min, max, mean, and IDW gridding
 - 💾 **S3 caching**: Tiles cached in S3 for fast subsequent access
+- ✅ **Flexible format support**: API Gateway passes full path including extensions, Lambda validates formats
 
 ## Quick Start
 

@@ -961,9 +961,47 @@ def lambda_handler(event, context):
         grid_method = path_params.get('grid_method')
         zoom = int(path_params.get('zoom'))
         x = int(path_params.get('x'))
-        y = int(path_params.get('y'))
+        y_with_ext = path_params.get('y')
 
-        print(f"Lambda: Generating tile {grid_method}/{zoom}/{x}/{y}")
+        # Validate y parameter and extract extension
+        if '.' not in y_with_ext:
+            return {
+                'statusCode': 400,
+                'body': 'Missing file extension. Expected: /{grid_method}/{zoom}/{x}/{y}.jpg',
+                'headers': {
+                    'Content-Type': 'text/plain',
+                    **ERROR_HEADERS
+                }
+            }
+
+        # Split y coordinate and extension
+        y_str, extension = y_with_ext.rsplit('.', 1)
+
+        # Validate y coordinate is a number
+        if not y_str.isdigit():
+            return {
+                'statusCode': 400,
+                'body': 'Invalid y coordinate. Must be a number.',
+                'headers': {
+                    'Content-Type': 'text/plain',
+                    **ERROR_HEADERS
+                }
+            }
+
+        y = int(y_str)
+
+        # Validate file extension
+        if extension.lower() != 'jpg':
+            return {
+                'statusCode': 400,
+                'body': f'Unsupported file format: .{extension}. Currently only .jpg is supported.',
+                'headers': {
+                    'Content-Type': 'text/plain',
+                    **ERROR_HEADERS
+                }
+            }
+
+        print(f"Lambda: Generating tile {grid_method}/{zoom}/{x}/{y}.{extension}")
 
         # Check if tile already exists in S3
         tile_key = f"{grid_method}/{zoom}/{x}/{y}.jpg"

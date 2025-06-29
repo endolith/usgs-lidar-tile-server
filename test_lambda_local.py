@@ -17,7 +17,7 @@ def test_lambda_local():
             "grid_method": "idw",
             "zoom": "18",
             "x": "77028",
-            "y": "97566"
+            "y": "97566.jpg"
         },
         "httpMethod": "GET",
         "path": "/idw/18/77028/97566.jpg",
