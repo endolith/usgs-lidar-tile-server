@@ -223,15 +223,39 @@ If you prefer to use the basic Lambda execution role and add S3 permissions sepa
 - **Description**: `API for LIDAR tile generation via Lambda`
 - **Endpoint Type**: Regional
 
-**Create the first resource:**
-1. Select `/` in the Resource Path
+**Create the resource hierarchy:**
+
+**First resource ({grid_method}):**
+
+1. Select `/` in the Resource Path dropdown
 2. Click "Actions" → "Create Resource"
 3. **Resource Name**: `{grid_method}`
-4. **Resource Path**: `/` (leave as default)
-5. Check "Enable API Gateway CORS" (for web mapping clients)
-6. Click "Create Resource"
+4. Check "Enable API Gateway CORS"
+5. Click "Create Resource"
 
-This creates the first part of your URL path: `/idw/`, `/min/`, `/max/`, etc.
+**Second resource ({zoom}):**
+1. Select `/{grid_method}/` in the Resource Path dropdown
+2. Click "Actions" → "Create Resource"
+3. **Resource Name**: `{zoom}`
+4. Check "Enable API Gateway CORS"
+5. Click "Create Resource"
+
+**Third resource ({x}):**
+
+1. Select `/{grid_method}/{zoom}/` in the Resource Path dropdown
+2. Click "Actions" → "Create Resource"
+3. **Resource Name**: `{x}`
+4. Check "Enable API Gateway CORS"
+5. Click "Create Resource"
+
+**Fourth resource ({y}.jpg):**
+1. Select `/{grid_method}/{zoom}/{x}/` in the Resource Path dropdown
+2. Click "Actions" → "Create Resource"
+3. **Resource Name**: `{y}.jpg`
+4. Check "Enable API Gateway CORS"
+5. Click "Create Resource"
+
+This creates the complete path structure: `/{grid_method}/{zoom}/{x}/{y}.jpg` which will match URLs like `/idw/18/77028/97566.jpg`
 
 ## Step 7: Create CloudFront Distribution
 
