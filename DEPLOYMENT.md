@@ -19,20 +19,25 @@ Your IAM user needs these permissions for deployment:
     "Statement": [
         {
             "Effect": "Allow",
+            "Action": "ecr:GetAuthorizationToken",
+            "Resource": "*"
+        },
+        {
+            "Effect": "Allow",
             "Action": [
-                "ecr:GetAuthorizationToken",
                 "ecr:BatchCheckLayerAvailability",
                 "ecr:GetDownloadUrlForLayer",
+                "ecr:GetRepositoryPolicy",
+                "ecr:DescribeRepositories",
+                "ecr:ListImages",
+                "ecr:DescribeImages",
                 "ecr:BatchGetImage",
                 "ecr:InitiateLayerUpload",
                 "ecr:UploadLayerPart",
                 "ecr:CompleteLayerUpload",
-                "ecr:PutImage",
-                "ecr:CreateRepository",
-                "ecr:DescribeRepositories",
-                "ecr:ListRepositories"
+                "ecr:PutImage"
             ],
-            "Resource": "*"
+            "Resource": "arn:aws:ecr:us-east-2:123456789012:repository/lidar-tile-generator"
         }
     ]
 }
