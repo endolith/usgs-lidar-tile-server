@@ -4,9 +4,9 @@ Test script for local Lambda testing with Runtime Interface Emulator
 """
 
 import json
+
 import requests
-import time
-import sys
+
 
 def test_lambda_local():
     """Test the Lambda function running locally with RIE"""
@@ -50,11 +50,13 @@ def test_lambda_local():
                 tile_data = base64.b64decode(result['body'])
                 with open('test_lambda_tile.jpg', 'wb') as f:
                     f.write(tile_data)
-                print(f"✅ Tile saved as test_lambda_tile.jpg ({len(tile_data)} bytes)")
+                print("✅ Tile saved as test_lambda_tile.jpg "
+                      f"({len(tile_data)} bytes)")
             else:
                 print(f"Response body: {result.get('body')}")
         else:
-            print(f"❌ Lambda function failed with status {response.status_code}")
+            print("❌ Lambda function failed with status "
+                  f"{response.status_code}")
             print(f"Response: {response.text}")
 
     except requests.exceptions.ConnectionError:
@@ -63,6 +65,7 @@ def test_lambda_local():
         print("docker run -d -v \"$env:USERPROFILE\\.aws-lambda-rie:/aws-lambda\" -v \"$env:USERPROFILE\\.aws:/root/.aws\" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie lidar-tile-generator conda run -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler")
     except Exception as e:
         print(f"❌ Error testing Lambda function: {e}")
+
 
 if __name__ == "__main__":
     test_lambda_local()
