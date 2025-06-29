@@ -257,6 +257,26 @@ If you prefer to use the basic Lambda execution role and add S3 permissions sepa
 
 This creates the complete path structure: `/{grid_method}/{zoom}/{x}/{y}` which will match URLs like `/idw/18/77028/97566.jpg`. The `.jpg` extension is handled by your Lambda function in the response headers.
 
+**Create the GET method:**
+1. Select the `{y}` resource in your resource tree
+2. Click "Actions" → "Create Method"
+3. Select "GET" from the dropdown
+4. Click the checkmark ✓
+5. **Integration settings**:
+   - **Integration type**: Lambda Function
+   - **Lambda Function**: `lidar-tile-generator`
+   - **Lambda Proxy integration**: ✅ Check this box
+   - **Grant API Gateway permission**: ✅ Check this box
+6. Click "Save"
+
+**Deploy the API:**
+1. Click "Actions" → "Deploy API"
+2. **Deployment stage**: Create new stage
+3. **Stage name**: `prod`
+4. Click "Deploy"
+
+Your API will be available at: `https://YOUR_API_ID.execute-api.us-east-2.amazonaws.com/prod`
+
 ## Step 7: Create CloudFront Distribution
 
 1. Origin: S3 bucket `endolith-usgs-lidar-tiles`
