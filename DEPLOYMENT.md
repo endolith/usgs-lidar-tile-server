@@ -37,7 +37,7 @@ Your IAM user needs these permissions for deployment:
                 "ecr:CompleteLayerUpload",
                 "ecr:PutImage"
             ],
-            "Resource": "arn:aws:ecr:us-east-2:123456789012:repository/lidar-tile-generator"
+            "Resource": "arn:aws:ecr:us-east-2:YOUR_ACCOUNT_ID:repository/lidar-tile-generator"
         }
     ]
 }
@@ -114,8 +114,8 @@ docker push 123456789012.dkr.ecr.us-east-2.amazonaws.com/lidar-tile-generator:la
 **Example with actual account ID:**
 ```bash
 docker build --platform linux/amd64 --provenance=false -t lidar-tile-generator .
-docker tag lidar-tile-generator:latest 123456789012.dkr.ecr.us-east-2.amazonaws.com/lidar-tile-generator:latest
-docker push 123456789012.dkr.ecr.us-east-2.amazonaws.com/lidar-tile-generator:latest
+docker tag lidar-tile-generator:latest YOUR_ACCOUNT_ID.dkr.ecr.us-east-2.amazonaws.com/lidar-tile-generator:latest
+docker push YOUR_ACCOUNT_ID.dkr.ecr.us-east-2.amazonaws.com/lidar-tile-generator:latest
 ```
 
 **Why `--provenance=false` is needed**: Newer Docker versions add provenance metadata that AWS Lambda doesn't support. This flag disables that metadata to ensure Lambda compatibility.
@@ -261,12 +261,12 @@ Based on your Lambda creation form, here are the **correct settings**:
 
 ### Basic Information
 - **Function name**: `lidar-tile-generator`
-- **Container image URI**: `123456789012.dkr.ecr.us-east-2.amazonaws.com/lidar-tile-generator:latest`
+- **Container image URI**: `YOUR_ACCOUNT_ID.dkr.ecr.us-east-2.amazonaws.com/lidar-tile-generator:latest`
 - **Architecture**: `x86_64` (matches your amd64 container)
 
 ### Permissions
 - **Execution role**: Create a new role with basic Lambda permissions
-- **Role name**: `endolith-lidar-tile-generator-role-dvnxlhn1` (or similar auto-generated name)
+- **Role name**: Auto-generated (like `lidar-tile-generator-role-xxxxx`)
 
 ### Additional Configurations
 
