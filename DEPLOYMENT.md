@@ -103,13 +103,22 @@ aws ecr get-login-password --region us-east-2 | docker login --username AWS --pa
 # Create ECR repository
 aws ecr create-repository --repository-name lidar-tile-generator
 
-# Build and tag the image (same image used for local testing)
-docker build -t lidar-tile-generator .
+# Build and tag the image (IMPORTANT: --provenance=false fixes Lambda compatibility)
+docker build --platform linux/amd64 --provenance=false -t lidar-tile-generator .
 docker tag lidar-tile-generator:latest 123456789012.dkr.ecr.us-east-2.amazonaws.com/lidar-tile-generator:latest
 
 # Push to ECR
 docker push 123456789012.dkr.ecr.us-east-2.amazonaws.com/lidar-tile-generator:latest
 ```
+
+**Example with actual account ID:**
+```bash
+docker build --platform linux/amd64 --provenance=false -t lidar-tile-generator .
+docker tag lidar-tile-generator:latest 123456789012.dkr.ecr.us-east-2.amazonaws.com/lidar-tile-generator:latest
+docker push 123456789012.dkr.ecr.us-east-2.amazonaws.com/lidar-tile-generator:latest
+```
+
+**Why `--provenance=false` is needed**: Newer Docker versions add provenance metadata that AWS Lambda doesn't support. This flag disables that metadata to ensure Lambda compatibility.
 
 ## Step 4: Create Lambda Function
 
@@ -207,6 +216,28 @@ Set these in Lambda:
 - **ECR Access Denied**: Add ECR permissions to your IAM user
 - **Lambda Access Denied**: Add Lambda permissions to your IAM user
 - **S3 Access Denied**: Verify S3 bucket permissions
+
+### Lambda Image Compatibility Error
+
+**Error**: "The image manifest, config or layer media type for the source image is not supported"
+
+**Cause**: Newer Docker versions add provenance metadata that AWS Lambda doesn't support.
+
+**Solution**: Use the `--provenance=false` flag when building:
+
+```bash
+docker build --platform linux/amd64 --provenance=false -t lidar-tile-generator .
+```
+
+**Alternative**: Set environment variable before building:
+```bash
+export BUILDX_NO_DEFAULT_ATTESTATIONS=1
+docker build --platform linux/amd64 -t lidar-tile-generator .
+```
+
+**Verify**: After pushing to ECR, check that:
+- Architecture shows `amd64` (not `linux/amd64`)
+- Image manifest type is single image (not multi-architecture)
 
 ### Other Issues
 
