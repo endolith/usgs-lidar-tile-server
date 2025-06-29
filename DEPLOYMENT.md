@@ -211,26 +211,27 @@ If you prefer to use the basic Lambda execution role and add S3 permissions sepa
 
 ## Step 6: Create API Gateway
 
-1. Create REST API
-2. Create resource `/{grid_method}/{zoom}/{x}/{y}.jpg`
-3. Create GET method that integrates with Lambda
-4. **Set Authentication to NONE** (see explanation below)
-5. Deploy to stage (e.g., `prod`)
+**Go to the AWS API Gateway Console:**
+1. Open AWS Console
+2. Go to API Gateway
+3. Click "Create API"
+4. Choose "REST API" (not HTTP API)
+5. Click "Build"
 
-### API Gateway Authentication
+**API Settings:**
+- **API name**: `lidar-tile-generator-api`
+- **Description**: `API for LIDAR tile generation via Lambda`
+- **Endpoint Type**: Regional
 
-**Important**: Set API Gateway authentication to **NONE** for the Lambda integration.
+**Create the first resource:**
+1. Select `/` in the Resource Path
+2. Click "Actions" → "Create Resource"
+3. **Resource Name**: `{grid_method}`
+4. **Resource Path**: `/` (leave as default)
+5. Check "Enable API Gateway CORS" (for web mapping clients)
+6. Click "Create Resource"
 
-**Why NONE is correct**: The Lambda function is called by CloudFront, not directly by users. The flow is:
-
-1. **User** requests tile from CloudFront
-2. **CloudFront** checks S3 bucket for existing tile
-3. **CloudFront** forwards request to API Gateway if tile doesn't exist
-4. **API Gateway** calls Lambda function to generate tile
-5. **Lambda** generates tile and saves to S3
-6. **CloudFront** serves the tile to user
-
-Since CloudFront (AWS service) calls the Lambda function, not end users, authentication should be NONE. The warning about making the function "public" refers to the API Gateway endpoint, not the Lambda function itself.
+This creates the first part of your URL path: `/idw/`, `/min/`, `/max/`, etc.
 
 ## Step 7: Create CloudFront Distribution
 
