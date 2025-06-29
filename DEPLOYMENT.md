@@ -112,6 +112,7 @@ docker push 123456789012.dkr.ecr.us-east-2.amazonaws.com/lidar-tile-generator:la
 ```
 
 **Example with actual account ID:**
+
 ```bash
 docker build --platform linux/amd64 --provenance=false -t lidar-tile-generator .
 docker tag lidar-tile-generator:latest YOUR_ACCOUNT_ID.dkr.ecr.us-east-2.amazonaws.com/lidar-tile-generator:latest
@@ -174,6 +175,7 @@ Create a policy named `LidarTileLambdaS3WritePolicy`:
 ```
 
 Then create a role named `lidar-tile-generator-lambda-role` with:
+
 - **Trusted entity**: AWS service → Lambda
 - **Permissions**:
   - `AWSLambdaBasicExecutionRole` (for CloudWatch logs)
@@ -212,6 +214,7 @@ If you prefer to use the basic Lambda execution role and add S3 permissions sepa
 ## Step 6: Create API Gateway
 
 **Go to the AWS API Gateway Console:**
+
 1. Open AWS Console
 2. Go to API Gateway
 3. Click "Create API"
@@ -219,6 +222,7 @@ If you prefer to use the basic Lambda execution role and add S3 permissions sepa
 5. Click "Build"
 
 **API Settings:**
+
 - **API name**: `lidar-tile-generator-api`
 - **Description**: `API for LIDAR tile generation via Lambda`
 - **Endpoint Type**: Regional
@@ -234,6 +238,7 @@ If you prefer to use the basic Lambda execution role and add S3 permissions sepa
 5. Click "Create Resource"
 
 **Second resource ({zoom}):**
+
 1. Select `/{grid_method}/` in the Resource Path dropdown
 2. Click "Actions" → "Create Resource"
 3. **Resource Name**: `{zoom}`
@@ -249,15 +254,17 @@ If you prefer to use the basic Lambda execution role and add S3 permissions sepa
 5. Click "Create Resource"
 
 **Fourth resource ({y}):**
+
 1. Select `/{grid_method}/{zoom}/{x}/` in the Resource Path dropdown
 2. Click "Actions" → "Create Resource"
 3. **Resource Name**: `{y}`
 4. Check "Enable API Gateway CORS"
 5. Click "Create Resource"
 
-This creates the complete path structure: `/{grid_method}/{zoom}/{x}/{y}` which will match URLs like `/idw/18/77028/97566.jpg`. The `.jpg` extension is handled by your Lambda function in the response headers.
+This creates the complete path structure: `/{grid_method}/{zoom}/{x}/{y}` which will match URLs like `/idw/18/77028/97566.jpg`. The `.jpg` extension is included in the `{y}` parameter and handled by the Lambda function.
 
 **Create the GET method:**
+
 1. Select the `{y}` resource in your resource tree
 2. Click "Actions" → "Create Method"
 3. Select "GET" from the dropdown
@@ -270,12 +277,26 @@ This creates the complete path structure: `/{grid_method}/{zoom}/{x}/{y}` which 
 6. Click "Save"
 
 **Deploy the API:**
+
 1. Click "Actions" → "Deploy API"
 2. **Deployment stage**: Create new stage
 3. **Stage name**: `prod`
 4. Click "Deploy"
 
 Your API will be available at: `https://YOUR_API_ID.execute-api.us-east-2.amazonaws.com/prod`
+
+**Test your API Gateway:**
+Test the API directly to verify it's working:
+
+- URL: `https://h102z86dm4.execute-api.us-east-2.amazonaws.com/prod/idw/18/77028/97566.jpg`
+- Expected: Returns a JPG image or base64-encoded image data
+
+**Success indicators:**
+
+- ✅ Status Code: 200
+- ✅ Content-Type: image/jpeg
+- ✅ Base64-encoded image data in response body
+- ✅ Direct URL serves the image correctly
 
 ## Step 7: Create CloudFront Distribution
 
@@ -318,12 +339,14 @@ docker build --platform linux/amd64 --provenance=false -t lidar-tile-generator .
 ```
 
 **Alternative**: Set environment variable before building:
+
 ```bash
 export BUILDX_NO_DEFAULT_ATTESTATIONS=1
 docker build --platform linux/amd64 -t lidar-tile-generator .
 ```
 
 **Verify**: After pushing to ECR, check that:
+
 - Architecture shows `amd64` (not `linux/amd64`)
 - Image manifest type is single image (not multi-architecture)
 
@@ -334,6 +357,7 @@ docker build --platform linux/amd64 -t lidar-tile-generator .
 **Cause**: Lambda function is failing or timing out.
 
 **Debug steps**:
+
 1. **Check CloudWatch logs**:
    - Go to CloudWatch → Log groups
    - Find `/aws/lambda/lidar-tile-generator`
@@ -351,6 +375,16 @@ docker build --platform linux/amd64 -t lidar-tile-generator .
    - Create test event with your path parameters
    - Run test to see detailed error messages
 
+### API Gateway Path Parameter Issues
+
+**Error**: Lambda receives `y` parameter with `.jpg` extension (e.g., "97566.jpg")
+
+**Cause**: This is the expected behavior. API Gateway includes file extensions in path parameters when using individual path parameter resources.
+
+**Solution**: The Lambda function is designed to handle this correctly. It extracts the y coordinate and validates the file extension. This approach allows for future support of different image formats (PNG, WebP, etc.) without changing the API Gateway configuration.
+
+**Current Support**: Only `.jpg` files are currently supported. Requests for other formats (`.png`, `.webp`, etc.) will return a 400 error with a clear message.
+
 ## Advantages of Single Container Approach
 
 - ✅ **One image**: Same container for local testing and AWS deployment
@@ -364,24 +398,29 @@ docker build --platform linux/amd64 -t lidar-tile-generator .
 Based on your Lambda creation form, here are the **correct settings**:
 
 ### Basic Information
+
 - **Function name**: `lidar-tile-generator`
 - **Container image URI**: `YOUR_ACCOUNT_ID.dkr.ecr.us-east-2.amazonaws.com/lidar-tile-generator:latest`
 - **Architecture**: `x86_64` (matches your amd64 container)
 
 ### Permissions
+
 - **Execution role**: Create a new role with basic Lambda permissions
 - **Role name**: Auto-generated (like `lidar-tile-generator-role-xxxxx`)
 
 ### Additional Configurations
 
 #### Function URL
+
 - **Enable**: ❌ **NO** - You don't need a function URL
 - **Why**: Your Lambda is called by API Gateway, not directly by users
 
 #### VPC
+
 - **Enable**: ❌ **NO** - Not needed for this use case
 
 #### Security & Governance
+
 - **Tags**: Optional, but recommended for cost tracking
 
 ### Important Notes
@@ -392,6 +431,7 @@ Based on your Lambda creation form, here are the **correct settings**:
 4. **Your Lambda is secure** because it's only accessible through API Gateway, which is called by CloudFront
 
 ### What Happens
+
 1. User requests tile from CloudFront
 2. CloudFront checks S3 bucket
 3. If tile doesn't exist, CloudFront calls API Gateway
