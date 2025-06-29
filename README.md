@@ -1,6 +1,6 @@
-# usgs-lidar-tile-server
+# usgs-lidar-tile-generator
 
-Python-based slippy map tile server that downloads and processes USGS 3DEP LIDAR point clouds into DEMs (DSM) and generates tiles. Intended to reveal hidden terrain features (building edges, cliffs) under vegetation in OpenStreetMap iD Editor.
+Python-based Lambda function that downloads and processes USGS 3DEP LIDAR point clouds into DEMs (DSM) and generates tiles. Intended to reveal hidden terrain features (building edges, cliffs) under vegetation in OpenStreetMap iD Editor.
 
 ## Features
 
@@ -24,8 +24,8 @@ Invoke-WebRequest -OutFile "$env:USERPROFILE\.aws-lambda-rie\aws-lambda-rie" htt
 **Step 2: Build and test**
 
 ```bash
-docker build -t lidar-tile-server .
-docker run -d -v "$env:USERPROFILE\.aws-lambda-rie:/aws-lambda" -v "$env:USERPROFILE\.aws:/root/.aws" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie lidar-tile-server conda run -n lidar python -m awslambdaric lidar_dsm_tile_server.lambda_handler
+docker build -t lidar-tile-generator .
+docker run -d -v "$env:USERPROFILE\.aws-lambda-rie:/aws-lambda" -v "$env:USERPROFILE\.aws:/root/.aws" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie lidar-tile-generator conda run -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler
 python test_lambda_local.py
 ```
 
@@ -34,9 +34,9 @@ python test_lambda_local.py
 ### Deployment
 
 ```bash
-docker build -t lidar-tile-server .
-docker tag lidar-tile-server:latest YOUR_ACCOUNT.dkr.ecr.REGION.amazonaws.com/lidar-tile-server:latest
-docker push YOUR_ACCOUNT.dkr.ecr.REGION.amazonaws.com/lidar-tile-server:latest
+docker build -t lidar-tile-generator .
+docker tag lidar-tile-generator:latest YOUR_ACCOUNT.dkr.ecr.REGION.amazonaws.com/lidar-tile-generator:latest
+docker push YOUR_ACCOUNT.dkr.ecr.REGION.amazonaws.com/lidar-tile-generator:latest
 ```
 
 **For detailed deployment instructions, see [DEPLOYMENT.md](DEPLOYMENT.md)**
@@ -104,7 +104,7 @@ Example: `/idw/18/77050/12321.jpg`
 ### File Structure
 
 ```text
-├── lidar_dsm_tile_server.py  # Main Lambda function
+├── lidar_tile_generator.py  # Main Lambda function
 ├── Dockerfile                # Container definition
 ├── docker-compose.yml        # Interactive shell setup
 ├── environment.yml           # Conda environment dependencies
