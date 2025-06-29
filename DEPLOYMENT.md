@@ -218,3 +218,45 @@ Set these in Lambda:
 - ✅ **Simple workflow**: Build once, test locally, deploy to AWS
 - ✅ **Easy debugging**: Run exact same container locally with RIE
 - ✅ **Pre-built geospatial libraries**: GDAL, PDAL, etc. included
+
+## Lambda Function Settings
+
+Based on your Lambda creation form, here are the **correct settings**:
+
+### Basic Information
+- **Function name**: `lidar-tile-generator`
+- **Container image URI**: `123456789012.dkr.ecr.us-east-2.amazonaws.com/lidar-tile-generator:latest`
+- **Architecture**: `x86_64` (matches your amd64 container)
+
+### Permissions
+- **Execution role**: Create a new role with basic Lambda permissions
+- **Role name**: `endolith-lidar-tile-generator-role-dvnxlhn1` (or similar auto-generated name)
+
+### Additional Configurations
+
+#### Function URL
+- **Enable**: ❌ **NO** - You don't need a function URL
+- **Why**: Your Lambda is called by API Gateway, not directly by users
+
+#### VPC
+- **Enable**: ❌ **NO** - Not needed for this use case
+
+#### Security & Governance
+- **Tags**: Optional, but recommended for cost tracking
+
+### Important Notes
+
+1. **No Function URL needed** - Your Lambda is called by API Gateway, not users directly
+2. **Authentication handled by API Gateway** - Set to NONE in API Gateway (as explained in the deployment guide)
+3. **The "public" warning** in the form refers to function URLs, which you're not using
+4. **Your Lambda is secure** because it's only accessible through API Gateway, which is called by CloudFront
+
+### What Happens
+1. User requests tile from CloudFront
+2. CloudFront checks S3 bucket
+3. If tile doesn't exist, CloudFront calls API Gateway
+4. API Gateway calls your Lambda function
+5. Lambda generates tile and saves to S3
+6. CloudFront serves tile to user
+
+The Lambda function itself is never directly accessible to users - it's only called by AWS services (CloudFront → API Gateway → Lambda).
