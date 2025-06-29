@@ -211,6 +211,62 @@ If you prefer to use the basic Lambda execution role and add S3 permissions sepa
 }
 ```
 
+## Step 5.5: Create Lambda Authorizer (Optional Performance Optimization)
+
+To reject invalid zoom levels before Lambda invocation (faster response times):
+
+**Create the Authorizer Lambda Function:**
+
+1. **Go to Lambda Console** → **Create function**
+2. **Basic Information**:
+   - **Function name**: `ZoomLevelAuthorizer`
+   - **Runtime**: `Python 3.10` or `Python 3.11`
+   - **Architecture**: `x86_64`
+   - **Execution role**: `Create a new role with basic Lambda permissions`
+
+3. **Add the authorizer code** (see `zoom_level_authorizer.py` in this repo)
+
+4. **Create IAM Policy** for API Gateway to invoke the authorizer:
+   ```json
+   {
+       "Version": "2012-10-17",
+       "Statement": [
+           {
+               "Effect": "Allow",
+               "Action": "lambda:InvokeFunction",
+               "Resource": "arn:aws:lambda:us-east-2:YOUR_ACCOUNT_ID:function:ZoomLevelAuthorizer",
+               "Condition": {
+                   "ArnLike": {
+                       "AWS:SourceArn": "arn:aws:execute-api:us-east-2:YOUR_ACCOUNT_ID:*"
+                   }
+               }
+           }
+       ]
+   }
+   ```
+
+5. **Attach policy** to the authorizer's execution role
+
+**Create API Gateway Authorizer:**
+
+1. **Go to API Gateway Console** → **Authorizers**
+2. **Create Authorizer**:
+   - **Authorizer name**: `ZoomLevelAuthorizer`
+   - **Authorizer type**: `Lambda`
+   - **Lambda function**: Select `ZoomLevelAuthorizer`
+   - **Lambda invoke role**: Select your role
+   - **Lambda event payload**: `Request`
+   - **Identity sources**: `zoom` (Query string)
+   - **Authorization caching TTL**: `300 seconds`
+
+**Apply Authorizer to Method:**
+
+1. **Go to your GET method** → **Method Request**
+2. **Authorization**: Select `ZoomLevelAuthorizer`
+3. **Deploy API**
+
+This will reject requests with invalid zoom levels (anything not 18 or 19) before the main Lambda function is invoked, improving performance and reducing costs.
+
 ## Step 6: Create API Gateway
 
 **Go to the AWS API Gateway Console:**
@@ -275,6 +331,104 @@ This creates the complete path structure: `/{grid_method}/{zoom}/{x}/{y}` which 
    - **Lambda Proxy integration**: ✅ Check this box
    - **Grant API Gateway permission**: ✅ Check this box
 6. Click "Save"
+
+**Add Request Validation (Optional but Recommended):**
+
+To reject invalid requests before Lambda invocation (faster response times):
+
+1. **Go to Method Request settings**:
+   - Select the GET method
+   - Click "Method Request" in the left panel
+
+2. **Enable Request Validation**:
+   - **Request Validator**: Select "Validate query string parameters and headers"
+   - **Request Model**: Leave blank (not needed for validation)
+
+3. **Configure Path Parameter Validation**:
+   - **{grid_method}**:
+     - **Required**: ✅ Check
+     - **Caching**: ❌ Uncheck
+   - **{zoom}**:
+     - **Required**: ✅ Check
+     - **Caching**: ❌ Uncheck
+   - **{x}**:
+     - **Required**: ✅ Check
+     - **Caching**: ❌ Uncheck
+   - **{y}**:
+     - **Required**: ✅ Check
+     - **Caching**: ❌ Uncheck
+
+4. **Add Parameter Constraints** (Optional):
+   - For **{grid_method}**: Add regex pattern `^(min|max|mean|idw)$`
+   - For **{zoom}**: Add regex pattern `^(18|19)$`
+   - For **{x}**: Add regex pattern `^\d+$`
+   - For **{y}**: Add regex pattern `^\d+\.jpg$`
+
+This will reject invalid requests with 400 errors before Lambda is invoked, saving costs and improving response times.
+
+**Advanced: Custom Request Validator (Optional):**
+
+For more complex validation rules, you can create a custom request validator:
+
+1. **Go to API Gateway Console** → **Validators**
+2. **Create Validator**:
+   - **Validator Name**: `lidar-tile-validator`
+   - **Validate Request Body**: ❌ Uncheck
+   - **Validate Request Parameters**: ✅ Check
+   - **Validate Request Headers**: ❌ Uncheck
+
+3. **Apply to Method**:
+   - Go back to your GET method
+   - **Method Request** → **Request Validator**: Select your custom validator
+
+This approach gives you more control over validation rules and error messages.
+
+**Alternative: Lambda Authorizer (Most Flexible):**
+
+For maximum control over validation, you can create a Lambda Authorizer:
+
+1. **Create Authorizer Lambda**:
+   ```python
+   def lambda_handler(event, context):
+       # Extract path parameters
+       path_params = event.get('pathParameters', {})
+       grid_method = path_params.get('grid_method')
+       zoom = path_params.get('zoom')
+       x = path_params.get('x')
+       y = path_params.get('y')
+
+       # Validate parameters
+       valid_methods = ['min', 'max', 'mean', 'idw']
+       valid_zooms = ['18', '19']
+
+       if grid_method not in valid_methods:
+           raise Exception('Invalid grid_method')
+       if zoom not in valid_zooms:
+           raise Exception('Invalid zoom level')
+       if not x.isdigit():
+           raise Exception('Invalid x coordinate')
+       if not y.endswith('.jpg') or not y[:-4].isdigit():
+           raise Exception('Invalid y coordinate')
+
+       # Return allow policy
+       return {
+           'principalId': 'user',
+           'policyDocument': {
+               'Version': '2012-10-17',
+               'Statement': [{
+                   'Action': 'execute-api:Invoke',
+                   'Effect': 'Allow',
+                   'Resource': event['methodArn']
+               }]
+           }
+       }
+   ```
+
+2. **Configure API Gateway**:
+   - **Method Request** → **Authorization**: Select your authorizer
+   - **Authorization Caching**: Enable for better performance
+
+This approach provides the most flexibility but adds complexity.
 
 **Deploy the API:**
 
