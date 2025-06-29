@@ -375,6 +375,26 @@ docker build --platform linux/amd64 -t lidar-tile-generator .
    - Create test event with your path parameters
    - Run test to see detailed error messages
 
+**Important**: When testing Lambda directly, use the test event format from `test_events/tile_request.json`:
+
+```json
+{
+  "pathParameters": {
+    "grid_method": "idw",
+    "zoom": "18",
+    "x": "77028",
+    "y": "97566.jpg"
+  },
+  "httpMethod": "GET",
+  "path": "/idw/18/77028/97566.jpg",
+  "headers": {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+  }
+}
+```
+
+**Note**: The `y` parameter must include the `.jpg` extension (e.g., `"97566.jpg"`), not just the number. This matches how API Gateway passes the parameter.
+
 ### API Gateway Path Parameter Issues
 
 **Error**: Lambda receives `y` parameter with `.jpg` extension (e.g., "97566.jpg")
