@@ -327,13 +327,29 @@ docker build --platform linux/amd64 -t lidar-tile-generator .
 - Architecture shows `amd64` (not `linux/amd64`)
 - Image manifest type is single image (not multi-architecture)
 
-### Other Issues
+### API Gateway Internal Server Error
 
-- Check CloudWatch logs for errors
-- Verify S3 permissions
-- Ensure environment variables are set correctly
-- Monitor Lambda memory usage and timeout
-- Test locally with RIE before deploying (see [LOCAL_TESTING.md](LOCAL_TESTING.md))
+**Error**: `{"message": "Internal server error"}` from API Gateway
+
+**Cause**: Lambda function is failing or timing out.
+
+**Debug steps**:
+1. **Check CloudWatch logs**:
+   - Go to CloudWatch → Log groups
+   - Find `/aws/lambda/lidar-tile-generator`
+   - Check the latest log stream for errors
+
+2. **Common causes**:
+   - Lambda timeout (tile generation takes too long)
+   - Memory issues (not enough RAM for geospatial processing)
+   - Missing environment variables
+   - S3 permissions issues
+
+3. **Test Lambda directly**:
+   - Go to Lambda console → Functions → lidar-tile-generator
+   - Click "Test" tab
+   - Create test event with your path parameters
+   - Run test to see detailed error messages
 
 ## Advantages of Single Container Approach
 
