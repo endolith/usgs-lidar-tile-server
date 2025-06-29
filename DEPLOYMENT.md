@@ -140,6 +140,49 @@ aws lambda create-function \
 
 Create an IAM role with these permissions:
 
+### Option 1: Create Custom Policy (Recommended)
+
+Create a policy named `LidarTileLambdaS3WritePolicy`:
+
+```json
+{
+    "Version": "2012-10-17",
+    "Statement": [
+        {
+            "Effect": "Allow",
+            "Action": [
+                "s3:GetObject",
+                "s3:PutObject",
+                "s3:ListBucket"
+            ],
+            "Resource": [
+                "arn:aws:s3:::endolith-usgs-lidar-tiles",
+                "arn:aws:s3:::endolith-usgs-lidar-tiles/*"
+            ]
+        },
+        {
+            "Effect": "Allow",
+            "Action": [
+                "logs:CreateLogGroup",
+                "logs:CreateLogStream",
+                "logs:PutLogEvents"
+            ],
+            "Resource": "arn:aws:logs:*:*:*"
+        }
+    ]
+}
+```
+
+Then create a role named `lidar-tile-generator-lambda-role` with:
+- **Trusted entity**: AWS service → Lambda
+- **Permissions**:
+  - `AWSLambdaBasicExecutionRole` (for CloudWatch logs)
+  - `LidarTileLambdaS3WritePolicy` (for S3 access)
+
+### Option 2: Use Basic Role (Alternative)
+
+If you prefer to use the basic Lambda execution role and add S3 permissions separately:
+
 ```json
 {
   "Version": "2012-10-17",
