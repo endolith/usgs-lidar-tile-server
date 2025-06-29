@@ -5,6 +5,61 @@
 - Docker installed and running
 - AWS CLI configured with credentials
 - S3 bucket `endolith-usgs-lidar-tiles` created
+- **IAM permissions** for ECR and Lambda (see below)
+
+## Required IAM Permissions
+
+Your IAM user needs these permissions for deployment:
+
+### ECR Permissions
+```json
+{
+    "Version": "2012-10-17",
+    "Statement": [
+        {
+            "Effect": "Allow",
+            "Action": [
+                "ecr:GetAuthorizationToken",
+                "ecr:BatchCheckLayerAvailability",
+                "ecr:GetDownloadUrlForLayer",
+                "ecr:BatchGetImage",
+                "ecr:InitiateLayerUpload",
+                "ecr:UploadLayerPart",
+                "ecr:CompleteLayerUpload",
+                "ecr:PutImage",
+                "ecr:CreateRepository",
+                "ecr:DescribeRepositories",
+                "ecr:ListRepositories"
+            ],
+            "Resource": "*"
+        }
+    ]
+}
+```
+
+**Quick fix**: Attach the `AmazonEC2ContainerRegistryPowerUser` policy to your IAM user.
+
+### Lambda Permissions
+```json
+{
+    "Version": "2012-10-17",
+    "Statement": [
+        {
+            "Effect": "Allow",
+            "Action": [
+                "lambda:CreateFunction",
+                "lambda:UpdateFunctionCode",
+                "lambda:UpdateFunctionConfiguration",
+                "lambda:GetFunction",
+                "lambda:ListFunctions"
+            ],
+            "Resource": "*"
+        }
+    ]
+}
+```
+
+**Quick fix**: Attach the `AWSLambda_FullAccess` policy to your IAM user.
 
 ## Step 1: Test Locally First
 
@@ -12,32 +67,51 @@
 
 See [LOCAL_TESTING.md](LOCAL_TESTING.md) for complete local testing instructions.
 
-## Step 2: Build and Push to ECR
+## Step 2: Get Your AWS Account ID
+
+Run this command to get your Account ID (the 12-digit number):
 
 ```bash
-# Login to ECR
-aws ecr get-login-password --region us-east-1 | docker login --username AWS --password-stdin YOUR_ACCOUNT_ID.dkr.ecr.us-east-1.amazonaws.com
+aws sts get-caller-identity
+```
+
+You'll see output like:
+```json
+{
+    "UserId": "AIDACKCEVSQ6C2EXAMPLE",
+    "Account": "123456789012",
+    "Arn": "arn:aws:iam::123456789012:user/your-username"
+}
+```
+
+**Use the "Account" value** (123456789012) in the commands below, not the "UserId".
+
+## Step 3: Build and Push to ECR
+
+```bash
+# Login to ECR (replace 123456789012 with your Account ID)
+aws ecr get-login-password --region us-east-2 | docker login --username AWS --password-stdin 123456789012.dkr.ecr.us-east-2.amazonaws.com
 
 # Create ECR repository
 aws ecr create-repository --repository-name lidar-tile-server
 
 # Build and tag the image (same image used for local testing)
 docker build -t lidar-tile-server .
-docker tag lidar-tile-server:latest YOUR_ACCOUNT_ID.dkr.ecr.us-east-1.amazonaws.com/lidar-tile-server:latest
+docker tag lidar-tile-server:latest 123456789012.dkr.ecr.us-east-2.amazonaws.com/lidar-tile-server:latest
 
 # Push to ECR
-docker push YOUR_ACCOUNT_ID.dkr.ecr.us-east-1.amazonaws.com/lidar-tile-server:latest
+docker push 123456789012.dkr.ecr.us-east-2.amazonaws.com/lidar-tile-server:latest
 ```
 
-## Step 3: Create Lambda Function
+## Step 4: Create Lambda Function
 
 ```bash
-# Create Lambda function using container image
+# Create Lambda function using container image (replace 123456789012 with your Account ID)
 aws lambda create-function \
   --function-name lidar-tile-server \
   --package-type Image \
-  --code ImageUri=YOUR_ACCOUNT_ID.dkr.ecr.us-east-1.amazonaws.com/lidar-tile-server:latest \
-  --role arn:aws:iam::YOUR_ACCOUNT_ID:role/lambda-execution-role \
+  --code ImageUri=123456789012.dkr.ecr.us-east-2.amazonaws.com/lidar-tile-server:latest \
+  --role arn:aws:iam::123456789012:role/lambda-execution-role \
   --timeout 900 \
   --memory-size 3008 \
   --environment Variables='{S3_BUCKET_NAME=endolith-usgs-lidar-tiles}'
@@ -45,7 +119,7 @@ aws lambda create-function \
 
 **Important**: The Lambda handler function is `lidar_dsm_tile_server.lambda_handler`
 
-## Step 4: Create IAM Role
+## Step 5: Create IAM Role
 
 Create an IAM role with these permissions:
 
@@ -75,14 +149,14 @@ Create an IAM role with these permissions:
 }
 ```
 
-## Step 5: Create API Gateway
+## Step 6: Create API Gateway
 
 1. Create REST API
 2. Create resource `/{grid_method}/{zoom}/{x}/{y}.jpg`
 3. Create GET method that integrates with Lambda
 4. Deploy to stage (e.g., `prod`)
 
-## Step 6: Create CloudFront Distribution
+## Step 7: Create CloudFront Distribution
 
 1. Origin: S3 bucket `endolith-usgs-lidar-tiles`
 2. Origin Group: Add API Gateway as failover origin
@@ -103,6 +177,12 @@ Set these in Lambda:
 
 ## Troubleshooting
 
+### Permission Errors
+- **ECR Access Denied**: Add ECR permissions to your IAM user
+- **Lambda Access Denied**: Add Lambda permissions to your IAM user
+- **S3 Access Denied**: Verify S3 bucket permissions
+
+### Other Issues
 - Check CloudWatch logs for errors
 - Verify S3 permissions
 - Ensure environment variables are set correctly
