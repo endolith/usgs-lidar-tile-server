@@ -19,13 +19,13 @@ Invoke-WebRequest -OutFile "$env:USERPROFILE\.aws-lambda-rie\aws-lambda-rie" htt
 **Step 2: Build the container**
 
 ```bash
-docker build -t lidar-tile-server .
+docker build -t lidar-tile-generator .
 ```
 
 **Step 3: Run with RIE (IMPORTANT: --entrypoint must come BEFORE image name)**
 
 ```powershell
-docker run -d -v "$env:USERPROFILE\.aws-lambda-rie:/aws-lambda" -v "$env:USERPROFILE\.aws:/root/.aws" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie lidar-tile-server conda run -n lidar python -m awslambdaric lidar_dsm_tile_server.lambda_handler
+docker run -d -v "$env:USERPROFILE\.aws-lambda-rie:/aws-lambda" -v "$env:USERPROFILE\.aws:/root/.aws" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie lidar-tile-generator conda run -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler
 ```
 
 **Step 4: Test the Lambda function**
@@ -45,7 +45,7 @@ This tests the **exact same Lambda function** that will run on AWS, using the Ru
 docker-compose run shell
 
 # Inside the container, you can:
-python -c "from lidar_dsm_tile_server import lambda_handler; print('Lambda handler imported successfully')"
+python -c "from lidar_tile_generator import lambda_handler; print('Lambda handler imported successfully')"
 ```
 
 ## What the Test Does
@@ -171,10 +171,10 @@ docker logs <container_id>
 
 ```bash
 # CORRECT:
-docker run -d -v "$env:USERPROFILE\.aws-lambda-rie:/aws-lambda" -v "$env:USERPROFILE\.aws:/root/.aws" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie lidar-tile-server conda run -n lidar python -m awslambdaric lidar_dsm_tile_server.lambda_handler
+docker run -d -v "$env:USERPROFILE\.aws-lambda-rie:/aws-lambda" -v "$env:USERPROFILE\.aws:/root/.aws" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie lidar-tile-generator conda run -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler
 
 # WRONG (will cause "executable file not found" error):
-docker run -d -v "$env:USERPROFILE\.aws-lambda-rie:/aws-lambda" -p 9000:8080 lidar-tile-server --entrypoint /aws-lambda/aws-lambda-rie "conda run -n lidar python -m awslambdaric lidar_dsm_tile_server.lambda_handler"
+docker run -d -v "$env:USERPROFILE\.aws-lambda-rie:/aws-lambda" -p 9000:8080 lidar-tile-generator --entrypoint /aws-lambda/aws-lambda-rie "conda run -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler"
 ```
 
 ### AWS Credentials
@@ -222,8 +222,8 @@ docker-compose run shell
 ## Development Workflow
 
 1. **Test Lambda function**: Run the docker run command above + `python test_lambda_local.py`
-2. **Edit code**: Modify `lidar_dsm_tile_server.py`
-3. **Rebuild**: `docker build -t lidar-tile-server .` (if needed)
+2. **Edit code**: Modify `lidar_tile_generator.py`
+3. **Rebuild**: `docker build -t lidar-tile-generator .` (if needed)
 4. **Test again**: Run the docker run command + `python test_lambda_local.py`
 5. **Debug**: `docker-compose run shell` for interactive debugging
 

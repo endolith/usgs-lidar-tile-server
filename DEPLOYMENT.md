@@ -93,14 +93,14 @@ You'll see output like:
 aws ecr get-login-password --region us-east-2 | docker login --username AWS --password-stdin 123456789012.dkr.ecr.us-east-2.amazonaws.com
 
 # Create ECR repository
-aws ecr create-repository --repository-name lidar-tile-server
+aws ecr create-repository --repository-name lidar-tile-generator
 
 # Build and tag the image (same image used for local testing)
-docker build -t lidar-tile-server .
-docker tag lidar-tile-server:latest 123456789012.dkr.ecr.us-east-2.amazonaws.com/lidar-tile-server:latest
+docker build -t lidar-tile-generator .
+docker tag lidar-tile-generator:latest 123456789012.dkr.ecr.us-east-2.amazonaws.com/lidar-tile-generator:latest
 
 # Push to ECR
-docker push 123456789012.dkr.ecr.us-east-2.amazonaws.com/lidar-tile-server:latest
+docker push 123456789012.dkr.ecr.us-east-2.amazonaws.com/lidar-tile-generator:latest
 ```
 
 ## Step 4: Create Lambda Function
@@ -108,16 +108,16 @@ docker push 123456789012.dkr.ecr.us-east-2.amazonaws.com/lidar-tile-server:lates
 ```bash
 # Create Lambda function using container image (replace 123456789012 with your Account ID)
 aws lambda create-function \
-  --function-name lidar-tile-server \
+  --function-name lidar-tile-generator \
   --package-type Image \
-  --code ImageUri=123456789012.dkr.ecr.us-east-2.amazonaws.com/lidar-tile-server:latest \
+  --code ImageUri=123456789012.dkr.ecr.us-east-2.amazonaws.com/lidar-tile-generator:latest \
   --role arn:aws:iam::123456789012:role/lambda-execution-role \
   --timeout 900 \
   --memory-size 3008 \
   --environment Variables='{S3_BUCKET_NAME=endolith-usgs-lidar-tiles}'
 ```
 
-**Important**: The Lambda handler function is `lidar_dsm_tile_server.lambda_handler`
+**Important**: The Lambda handler function is `lidar_tile_generator.lambda_handler`
 
 ## Step 5: Create IAM Role
 
@@ -173,7 +173,7 @@ Set these in Lambda:
 
 - **Memory**: 3008 MB (maximum for better performance)
 - **Timeout**: 900 seconds (15 minutes)
-- **Handler**: `lidar_dsm_tile_server.lambda_handler`
+- **Handler**: `lidar_tile_generator.lambda_handler`
 
 ## Troubleshooting
 

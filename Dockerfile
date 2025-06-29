@@ -13,10 +13,10 @@ SHELL ["conda", "run", "-n", "lidar", "/bin/bash", "-c"]
 RUN conda run -n lidar pip install awslambdaric
 
 # Copy your code
-COPY lidar_dsm_tile_server.py /app/lidar_dsm_tile_server.py
+COPY lidar_tile_generator.py /app/lidar_tile_generator.py
 
 # Set working directory
 WORKDIR /app
 
 # Run the Lambda handler directly
-CMD ["conda", "run", "-n", "lidar", "python", "-m", "awslambdaric", "lidar_dsm_tile_server.lambda_handler"]
+CMD ["conda", "run", "-n", "lidar", "python", "-m", "awslambdaric", "lidar_tile_generator.lambda_handler"]
