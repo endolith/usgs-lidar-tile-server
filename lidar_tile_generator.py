@@ -514,34 +514,38 @@ project each 3DEP polygon geometry to Web Mercator projection (EPSG: 3857),
 which is the native projection of the 3DEP data in the AWS S3 bucket.
 """
 
-# Get GeoJSON file for 3DEP outlines from URL
+# Use /tmp for Lambda ephemeral storage, or local paths for development
+if os.getenv('AWS_LAMBDA_FUNCTION_NAME'):
+    base_path = '/tmp'
+    resources_file = '/tmp/resources.geojson'
+else:
+    base_path = '.'
+    resources_file = 'resources.geojson'
 
-print("Requesting, loading, and projecting 3DEP dataset polygons...")
+# Load 3DEP dataset boundaries
+CACHE_FILE = f"{base_path}/3dep_cache.pkl"
 
-CACHE_FILE = '3dep_dataset_cache.pkl'
+# Check if we have cached data
 if os.path.exists(CACHE_FILE):
     print("Loading 3DEP dataset information from cache...")
     with open(CACHE_FILE, 'rb') as f:
-        df, names, urls, num_points, geometries_GCS, geometries_EPSG3857 = pickle.load(
-            f)
+        (df, names, urls, num_points,
+         geometries_GCS, geometries_EPSG3857) = pickle.load(f)
 else:
-    # Check if the file already exists
-    if not os.path.exists('resources.geojson'):
-        # request the boundaries from the Github repo and save locally.
-        url = 'https://raw.githubusercontent.com/hobuinc/usgs-lidar/master/boundaries/resources.geojson'
-        r = requests.get(url)
-        with open('resources.geojson', 'w') as f:
-            f.write(r.content.decode("utf-8"))
-    else:
-        print('File "resources.geojson" already exists.')
+    print("Downloading 3DEP dataset boundaries...")
+    # request the boundaries from the Github repo and save locally.
+    url = 'https://raw.githubusercontent.com/hobuinc/usgs-lidar/master/boundaries/resources.geojson'
+    r = requests.get(url)
+    with open(resources_file, 'w') as f:
+        f.write(r.content.decode("utf-8"))
 
-    with open('resources.geojson', 'r') as f:
+    with open(resources_file, 'r') as f:
         geojsons_3DEP = json.load(f)
 
     # make pandas dataframe and create pandas.Series objects for the names,
     # urls, and number of points for each boundary.
     print('Creating dataframe...')
-    with open('resources.geojson', 'r') as f:
+    with open(resources_file, 'r') as f:
         df = gpd.read_file(f)
         names = df['name']
         urls = df['url']
