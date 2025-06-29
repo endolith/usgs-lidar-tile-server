@@ -12,6 +12,7 @@
 Your IAM user needs these permissions for deployment:
 
 ### ECR Permissions
+
 ```json
 {
     "Version": "2012-10-17",
@@ -40,6 +41,7 @@ Your IAM user needs these permissions for deployment:
 **Quick fix**: Attach the `AmazonEC2ContainerRegistryPowerUser` policy to your IAM user.
 
 ### Lambda Permissions
+
 ```json
 {
     "Version": "2012-10-17",
@@ -76,6 +78,7 @@ aws sts get-caller-identity
 ```
 
 You'll see output like:
+
 ```json
 {
     "UserId": "AIDACKCEVSQ6C2EXAMPLE",
@@ -154,7 +157,23 @@ Create an IAM role with these permissions:
 1. Create REST API
 2. Create resource `/{grid_method}/{zoom}/{x}/{y}.jpg`
 3. Create GET method that integrates with Lambda
-4. Deploy to stage (e.g., `prod`)
+4. **Set Authentication to NONE** (see explanation below)
+5. Deploy to stage (e.g., `prod`)
+
+### API Gateway Authentication
+
+**Important**: Set API Gateway authentication to **NONE** for the Lambda integration.
+
+**Why NONE is correct**: The Lambda function is called by CloudFront, not directly by users. The flow is:
+
+1. **User** requests tile from CloudFront
+2. **CloudFront** checks S3 bucket for existing tile
+3. **CloudFront** forwards request to API Gateway if tile doesn't exist
+4. **API Gateway** calls Lambda function to generate tile
+5. **Lambda** generates tile and saves to S3
+6. **CloudFront** serves the tile to user
+
+Since CloudFront (AWS service) calls the Lambda function, not end users, authentication should be NONE. The warning about making the function "public" refers to the API Gateway endpoint, not the Lambda function itself.
 
 ## Step 7: Create CloudFront Distribution
 
@@ -167,6 +186,7 @@ Create an IAM role with these permissions:
 ### Environment Variables
 
 Set these in Lambda:
+
 - `S3_BUCKET_NAME`: endolith-usgs-lidar-tiles
 
 ### Lambda Settings
@@ -178,11 +198,13 @@ Set these in Lambda:
 ## Troubleshooting
 
 ### Permission Errors
+
 - **ECR Access Denied**: Add ECR permissions to your IAM user
 - **Lambda Access Denied**: Add Lambda permissions to your IAM user
 - **S3 Access Denied**: Verify S3 bucket permissions
 
 ### Other Issues
+
 - Check CloudWatch logs for errors
 - Verify S3 permissions
 - Ensure environment variables are set correctly
