@@ -248,14 +248,14 @@ If you prefer to use the basic Lambda execution role and add S3 permissions sepa
 4. Check "Enable API Gateway CORS"
 5. Click "Create Resource"
 
-**Fourth resource ({y}.jpg):**
+**Fourth resource ({y}):**
 1. Select `/{grid_method}/{zoom}/{x}/` in the Resource Path dropdown
 2. Click "Actions" → "Create Resource"
-3. **Resource Name**: `{y}.jpg`
+3. **Resource Name**: `{y}`
 4. Check "Enable API Gateway CORS"
 5. Click "Create Resource"
 
-This creates the complete path structure: `/{grid_method}/{zoom}/{x}/{y}.jpg` which will match URLs like `/idw/18/77028/97566.jpg`
+This creates the complete path structure: `/{grid_method}/{zoom}/{x}/{y}` which will match URLs like `/idw/18/77028/97566.jpg`. The `.jpg` extension is handled by your Lambda function in the response headers.
 
 ## Step 7: Create CloudFront Distribution
 
