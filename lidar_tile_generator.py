@@ -87,6 +87,13 @@ from scipy.ndimage import gaussian_filter
 from shapely.geometry import box
 from shapely.ops import transform
 
+# Set environment variables for GDAL and PROJ in Lambda
+if os.getenv('AWS_LAMBDA_FUNCTION_NAME'):
+    # Lambda environment - set GDAL and PROJ paths
+    os.environ['GDAL_DATA'] = '/opt/conda/envs/lidar/share/gdal'
+    os.environ['PROJ_LIB'] = '/opt/conda/envs/lidar/share/proj'
+    os.environ['HOME'] = '/tmp'  # Set HOME directory for Lambda
+
 # S3 setup for Lambda
 s3 = boto3.client('s3')
 BUCKET_NAME = os.environ.get('S3_BUCKET_NAME', 'endolith-usgs-lidar-tiles')
