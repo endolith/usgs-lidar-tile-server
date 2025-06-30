@@ -1,18 +1,25 @@
 import json
 
+
 def lambda_handler(event, context):
+    """
+    A Lambda function that acts as a REQUEST-type API Gateway authorizer.
+    It checks if the zoom level in the request URL path is supported.
+    """
     try:
         # Get the full path from the event.
-        # This will be something like '/min/19/77033/97566.jpg'
+        # Example: '/min/19/77033/97566.jpg'
         full_path = event.get('path', '')
 
-        # Split the path into parts.
-        # This will result in a list like ['min', '19', '77033', '97566.jpg']
+        # Split the path into parts after stripping any leading/trailing slashes.
+        # This results in a list like ['min', '19', '77033', '97566.jpg'].
         path_parts = full_path.strip('/').split('/')
 
-        # Corrected: Zoom is at index 1 in the list
+        # We expect the path to have at least two parts after stripping the leading slash
+        # ('min' and the zoom level).
         if len(path_parts) < 2:
             print("Denied: Path is too short to contain a zoom level.")
+            # Return a Deny policy if the URL format is not as expected.
             return {
                 'principalId': 'user',
                 'policyDocument': {
@@ -25,15 +32,17 @@ def lambda_handler(event, context):
                 }
             }
 
+        # The zoom level is at index 1 in the list of path parts.
+        # For '/min/19/...' -> path_parts[1] is '19'.
         zoom_level_str = path_parts[1]
         zoom_level = int(zoom_level_str)
 
-        # Define your supported zoom levels
+        # Define the explicitly supported zoom levels.
         supported_zoom_levels = [18, 19]
 
-        # Check if the zoom level is supported
+        # Check if the extracted zoom level is in the supported list.
         if zoom_level not in supported_zoom_levels:
-            # Reject the request.
+            # If the zoom level is not supported, return a Deny policy.
             print(f"Rejected request for unsupported zoom level: {zoom_level}")
             return {
                 'principalId': 'user',
@@ -47,7 +56,7 @@ def lambda_handler(event, context):
                 }
             }
         else:
-            # Allow the request to proceed to the Lambda function
+            # If the zoom level is supported, return an Allow policy.
             print(f"Allowed request for zoom level: {zoom_level}")
             return {
                 'principalId': 'user',
@@ -61,7 +70,7 @@ def lambda_handler(event, context):
                 }
             }
     except (ValueError, IndexError) as e:
-        # Deny the request if the URL format is invalid
+        # Catch errors from invalid URL formats (e.g., non-integer zoom).
         print(f"Denied request due to invalid data format: {e}")
         return {
             'principalId': 'user',
