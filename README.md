@@ -131,15 +131,15 @@ Example: `/idw/18/77050/12321.jpg`
 
 ## No-Data Handling
 
-When a tile is requested for an area without LIDAR data (e.g., ocean areas, regions outside USGS 3DEP coverage), the Lambda function returns a 302 redirect to a static `no_data.jpg` tile stored in the S3 bucket root. This approach:
+When a tile is requested for an area without LIDAR data (e.g., ocean areas, regions outside USGS 3DEP coverage), the Lambda function returns a 302 redirect to a static `no_data.jpg` tile served via CloudFront. This approach:
 
 - **Efficient**: Avoids generating empty tiles and prevents map viewers from trying other zoom levels
 - **User-friendly**: Provides clear visual indication of no data
-- **Cached**: The no-data tile is served directly from S3/CloudFront
+- **Cached**: The no-data tile is served directly from CloudFront CDN
 - **Consistent**: Same response for all areas without LIDAR coverage
 - **Storage efficient**: Single no-data tile shared across all areas without coverage
 
-The `no_data.jpg` tile should be uploaded to the S3 bucket root and will be automatically served when no LIDAR data is available for a requested tile. The 302 redirect ensures that map viewers (like iD Editor) will display the no-data tile instead of trying to fetch tiles from other zoom levels.
+The `no_data.jpg` tile should be uploaded to the S3 bucket root and will be automatically served via CloudFront when no LIDAR data is available for a requested tile. The 302 redirect ensures that map viewers (like iD Editor) will display the no-data tile instead of trying to fetch tiles from other zoom levels.
 
 ## Limitations
 
