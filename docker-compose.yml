@@ -7,6 +7,8 @@ services:
     environment:
       - AWS_LAMBDA_FUNCTION_NAME=test
       - S3_BUCKET_NAME=endolith-usgs-lidar-tiles
+      # CLOUDFRONT_DOMAIN must be set for local testing
+      - CLOUDFRONT_DOMAIN=${CLOUDFRONT_DOMAIN:-}
     volumes:
       - ./test_events:/var/task/test_events
 
@@ -15,6 +17,8 @@ services:
     build: .
     environment:
       - S3_BUCKET_NAME=endolith-usgs-lidar-tiles
+      # CLOUDFRONT_DOMAIN must be set for local testing
+      - CLOUDFRONT_DOMAIN=${CLOUDFRONT_DOMAIN:-}
     volumes:
       - .:/app
     stdin_open: true
