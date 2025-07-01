@@ -910,7 +910,17 @@ def generate_tile(grid_method, zoom, x, y):
     # Check if we got any data
     if dsm is None or dsm.size == 0:
         print(f"{zoom}/{x}/{y}: No data available for this tile")
-        return None, "No data available for this tile", 404
+        return None, "NO_DATA", 200
+
+    # Check if the DSM has valid data (not all NaN or masked)
+    if hasattr(dsm, 'mask') and dsm.mask.all():
+        print(f"{zoom}/{x}/{y}: DSM is entirely masked (no valid data)")
+        return None, "NO_DATA", 200
+
+    # Check if all values are NaN
+    if np.all(np.isnan(dsm)):
+        print(f"{zoom}/{x}/{y}: DSM contains only NaN values")
+        return None, "NO_DATA", 200
 
     print(f"{zoom}/{x}/{y}: Processing image")
     high_pass_dsm = process_dsm(dsm)
@@ -1019,14 +1029,30 @@ def lambda_handler(event, context):
             grid_method, zoom, x, y)
 
         if tile_data is None:
-            return {
-                'statusCode': status_code,
-                'body': content_type,
-                'headers': {
-                    'Content-Type': 'text/plain',
-                    **ERROR_HEADERS
+            # Check if this is a "no data" case
+            if content_type == "NO_DATA":
+                # Return a redirect to the no_data.jpg tile via CloudFront
+                # TODO: Make CloudFront distribution configurable via environment variable
+                cloudfront_domain = os.environ.get('CLOUDFRONT_DOMAIN', 'dwd5050r2ul4y.cloudfront.net')
+                no_data_url = f"https://{cloudfront_domain}/no_data.jpg"
+                return {
+                    'statusCode': 302,
+                    'body': '',
+                    'headers': {
+                        'Location': no_data_url,
+                        'Cache-Control': 'public, max-age=86400',  # Cache for 24 hours
+                        **TILE_HEADERS
+                    }
                 }
-            }
+            else:
+                return {
+                    'statusCode': status_code,
+                    'body': content_type,
+                    'headers': {
+                        'Content-Type': 'text/plain',
+                        **ERROR_HEADERS
+                    }
+                }
 
         # Save tile to S3 for future requests
         save_tile_to_s3(tile_data, tile_key)
