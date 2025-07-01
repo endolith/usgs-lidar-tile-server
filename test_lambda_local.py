@@ -81,7 +81,8 @@ def test_lambda_local():
                           f"({len(tile_data)} bytes)")
                 elif result.get('statusCode') == 302:
                     print(f"✅ Redirect response (no data tile)")
-                    print(f"Location: {result.get('headers', {}).get('Location')}")
+                    print("Location: "
+                          f"{result.get('headers', {}).get('Location')}")
                 else:
                     print(f"Response body: {result.get('body')}")
             else:

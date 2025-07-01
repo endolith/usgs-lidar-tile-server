@@ -1011,7 +1011,8 @@ def lambda_handler(event, context):
                 }
             }
 
-        print(f"Lambda: Generating tile {grid_method}/{zoom}/{x}/{y}.{extension}")
+        print("Lambda: Generating tile "
+              f"{grid_method}/{zoom}/{x}/{y}.{extension}")
 
         # Check if tile already exists in S3
         tile_key = f"{grid_method}/{zoom}/{x}/{y}.jpg"
@@ -1037,7 +1038,8 @@ def lambda_handler(event, context):
                 # Set locally: export CLOUDFRONT_DOMAIN=your-domain.cloudfront.net
                 cloudfront_domain = os.environ.get('CLOUDFRONT_DOMAIN')
                 if not cloudfront_domain:
-                    raise ValueError("CLOUDFRONT_DOMAIN environment variable must be set")
+                    raise ValueError("CLOUDFRONT_DOMAIN environment variable "
+                                     "must be set")
                 no_data_url = f"https://{cloudfront_domain}/no_data.jpg"
                 return {
                     'statusCode': 302,
