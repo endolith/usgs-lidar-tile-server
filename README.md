@@ -1,6 +1,6 @@
 # usgs-lidar-tile-generator
 
-Python-based Lambda function that downloads and processes USGS 3DEP LIDAR point clouds into DEMs (DSM) and generates tiles. Intended to reveal hidden terrain features (building edges, cliffs) under vegetation in OpenStreetMap iD Editor.
+Python-based Lambda function that downloads and processes USGS 3DEP LIDAR point clouds into DEMs (DSM) and generates [slippy map](https://en.wikipedia.org/wiki/Tiled_web_map) tiles. Intended to reveal hidden terrain features (building edges, cliffs) under vegetation in OpenStreetMap iD Editor.
 
 ## Features
 
@@ -83,6 +83,10 @@ Where:
 - `x`, `y`: Tile coordinates
 
 Example: `/idw/18/77050/12321.jpg`
+
+## Coordinate System
+
+Tiles are generated in **EPSG:3857 (Web Mercator / Pseudo-Mercator)** projection, which is the standard coordinate system used by OpenStreetMap, Google Maps, Bing Maps, etc.
 
 ## Technologies Used
 
