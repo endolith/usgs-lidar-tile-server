@@ -230,3 +230,4 @@ pointclouds/
 
 # Exception: Allow tiles/index.html to be tracked
 !tiles/index.html
+!tiles/no_data.jpg

@@ -1,0 +1,116 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<!-- Created with Inkscape (http://www.inkscape.org/) -->
+
+<svg
+   width="256"
+   height="256"
+   viewBox="0 0 256 256"
+   version="1.1"
+   id="svg1"
+   inkscape:version="1.4 (86a8ad7, 2024-10-11)"
+   sodipodi:docname="no_lidar_data.svg"
+   inkscape:export-filename="no_lidar_data.jpg"
+   inkscape:export-xdpi="96"
+   inkscape:export-ydpi="96"
+   xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape"
+   xmlns:sodipodi="http://sodipodi.sourceforge.net/DTD/sodipodi-0.dtd"
+   xmlns="http://www.w3.org/2000/svg"
+   xmlns:svg="http://www.w3.org/2000/svg">
+  <sodipodi:namedview
+     id="namedview1"
+     pagecolor="#505050"
+     bordercolor="#eeeeee"
+     borderopacity="1"
+     inkscape:showpageshadow="true"
+     inkscape:pageopacity="0"
+     inkscape:pagecheckerboard="true"
+     inkscape:deskcolor="#505050"
+     inkscape:document-units="px"
+     inkscape:zoom="1"
+     inkscape:cx="70"
+     inkscape:cy="148.5"
+     inkscape:window-width="1920"
+     inkscape:window-height="1001"
+     inkscape:window-x="-9"
+     inkscape:window-y="-9"
+     inkscape:window-maximized="1"
+     inkscape:current-layer="layer1">
+    <sodipodi:guide
+       position="0,256"
+       orientation="0,256"
+       id="guide1"
+       inkscape:locked="false" />
+    <sodipodi:guide
+       position="256,256"
+       orientation="256,0"
+       id="guide2"
+       inkscape:locked="false" />
+    <sodipodi:guide
+       position="256,0"
+       orientation="0,-256"
+       id="guide3"
+       inkscape:locked="false" />
+    <sodipodi:guide
+       position="0,0"
+       orientation="-256,0"
+       id="guide4"
+       inkscape:locked="false" />
+  </sodipodi:namedview>
+  <defs
+     id="defs1" />
+  <g
+     inkscape:label="Layer 1"
+     inkscape:groupmode="layer"
+     id="layer1">
+    <rect
+       style="fill:#ffffff;stroke-width:2;stroke-dasharray:2, 6;-inkscape-stroke:none"
+       id="rect1"
+       width="0"
+       height="0"
+       x="0"
+       y="0" />
+    <rect
+       style="fill:#000000;stroke-width:2;stroke-dasharray:2, 6;-inkscape-stroke:none"
+       id="rect4"
+       width="256"
+       height="256"
+       x="0"
+       y="0" />
+    <text
+       xml:space="preserve"
+       style="font-size:18.6667px;line-height:normal;font-family:'Bitstream Vera Sans';-inkscape-font-specification:'Bitstream Vera Sans';text-align:center;text-decoration-color:#000000;writing-mode:lr-tb;direction:ltr;text-anchor:middle;fill:#000000;stroke-width:2;stroke-dasharray:2, 6;-inkscape-stroke:none"
+       x="129.71875"
+       y="75.878815"
+       id="text4"><tspan
+         sodipodi:role="line"
+         id="tspan4"
+         x="129.71875"
+         y="75.878815"
+         style="font-size:18.6667px;text-align:center;text-anchor:middle;fill:#ffffff">No LIDAR data.</tspan><tspan
+         sodipodi:role="line"
+         x="129.71875"
+         y="99.212189"
+         style="font-size:18.6667px;text-align:center;text-anchor:middle;fill:#ffffff"
+         id="tspan7" /><tspan
+         sodipodi:role="line"
+         x="129.71875"
+         y="122.54556"
+         style="font-size:13.3333px;text-align:center;text-anchor:middle;fill:#ffffff"
+         id="tspan5">(USGS 3DEP data is </tspan><tspan
+         sodipodi:role="line"
+         x="129.71875"
+         y="145.87894"
+         style="font-size:13.3333px;text-align:center;text-anchor:middle;fill:#ffffff"
+         id="tspan8">available for most, but </tspan><tspan
+         sodipodi:role="line"
+         x="129.71875"
+         y="169.21231"
+         style="font-size:13.3333px;text-align:center;text-anchor:middle;fill:#ffffff"
+         id="tspan6">not all, of the US and </tspan><tspan
+         sodipodi:role="line"
+         x="129.71875"
+         y="192.54568"
+         style="font-size:13.3333px;text-align:center;text-anchor:middle;fill:#ffffff"
+         id="tspan11">its territories)</tspan></text>
+  </g>
+</svg>
