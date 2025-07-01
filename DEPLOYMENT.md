@@ -64,6 +64,7 @@ The tile server uses a serverless architecture:
    - `PROJ_LIB`: `/opt/conda/envs/lidar/share/proj`
    - `HOME`: `/tmp`
    - `S3_BUCKET_NAME`: `endolith-usgs-lidar-tiles`
+   - `CLOUDFRONT_DOMAIN`: `your-cloudfront-domain.cloudfront.net` (replace with your CloudFront domain)
 
 ## Step 4: Configure Lambda Permissions
 

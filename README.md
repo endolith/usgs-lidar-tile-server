@@ -120,6 +120,7 @@ Example: `/idw/18/77050/12321.jpg`
 ### Environment Variables
 
 - `S3_BUCKET_NAME`: S3 bucket for tile caching
+- `CLOUDFRONT_DOMAIN`: CloudFront distribution domain for no-data tile redirects
 - `GDAL_DATA`: GDAL data path (set automatically in container)
 - `PROJ_LIB`: PROJ library path (set automatically in container)
 

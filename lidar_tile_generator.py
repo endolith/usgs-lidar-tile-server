@@ -1032,8 +1032,12 @@ def lambda_handler(event, context):
             # Check if this is a "no data" case
             if content_type == "NO_DATA":
                 # Return a redirect to the no_data.jpg tile via CloudFront
-                # TODO: Make CloudFront distribution configurable via environment variable
-                cloudfront_domain = os.environ.get('CLOUDFRONT_DOMAIN', 'dwd5050r2ul4y.cloudfront.net')
+                # CloudFront domain must be configured via CLOUDFRONT_DOMAIN environment variable
+                # Set in AWS Lambda console: Configuration > Environment variables
+                # Set locally: export CLOUDFRONT_DOMAIN=your-domain.cloudfront.net
+                cloudfront_domain = os.environ.get('CLOUDFRONT_DOMAIN')
+                if not cloudfront_domain:
+                    raise ValueError("CLOUDFRONT_DOMAIN environment variable must be set")
                 no_data_url = f"https://{cloudfront_domain}/no_data.jpg"
                 return {
                     'statusCode': 302,
