@@ -19,7 +19,7 @@ Invoke-WebRequest -OutFile "$env:USERPROFILE\.aws-lambda-rie\aws-lambda-rie" htt
 **Step 2: Build the container**
 
 ```bash
-docker build -t lidar-tile-generator .
+docker build --platform linux/amd64 --provenance=false -t lidar-tile-generator .
 ```
 
 **Step 3: Run with RIE (IMPORTANT: --entrypoint must come BEFORE image name)**
@@ -151,6 +151,7 @@ Headers: {'Content-Type': 'image/jpeg', 'Content-Encoding': 'base64', 'Access-Co
 
 - The first build will take 10-20 minutes (downloading base images)
 - Subsequent builds will be faster
+- **Platform requirement**: Must use `--platform linux/amd64` because mercantile/geopandas only support x86_64 (GDAL/PDAL support ARM64 but Python wrappers don't)
 - Check Docker logs: `docker logs <container_id>`
 
 ### Connection Issues
