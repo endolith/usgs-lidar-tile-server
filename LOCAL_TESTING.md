@@ -24,9 +24,18 @@ docker build --platform linux/amd64 --provenance=false -t lidar-tile-generator .
 
 **Step 3: Run with RIE (IMPORTANT: --entrypoint must come BEFORE image name)**
 
+**CRITICAL: Pass AWS credentials as environment variables (required for conda environment)**
+
 ```powershell
-docker run -d -v "$env:USERPROFILE\.aws-lambda-rie:/aws-lambda" -v "$env:USERPROFILE\.aws:/root/.aws" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie -e CLOUDFRONT_DOMAIN=your-cloudfront-domain.cloudfront.net lidar-tile-generator conda run -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler
+# Use environment variables for AWS credentials (required for conda environments)
+docker run -d -v "$env:USERPROFILE\.aws-lambda-rie:/aws-lambda" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie -e AWS_ACCESS_KEY_ID=your_access_key_id -e AWS_SECRET_ACCESS_KEY=your_secret_access_key -e AWS_DEFAULT_REGION=us-east-2 -e CLOUDFRONT_DOMAIN=your-cloudfront-domain.cloudfront.net lidar-tile-generator conda run -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler
 ```
+
+**Note**:
+
+- Replace `your_access_key_id`, `your_secret_access_key`, and `your-cloudfront-domain.cloudfront.net` with your actual values
+- The conda environment requires environment variables for AWS credentials (file mounting and AWS_PROFILE don't work)
+- The Lambda function requires AWS credentials to access S3 for tile caching
 
 **Step 4: Test the Lambda function**
 
@@ -195,8 +204,9 @@ This allows the Lambda function to:
 **If you see "Unable to locate credentials" errors:**
 
 - Make sure AWS CLI is configured: `aws configure list`
-- Check that the credentials file exists: `ls "$env:USERPROFILE\.aws"`
-- Verify the volume mount is correct in the docker run command
+- **SOLUTION**: The conda environment requires AWS credentials as environment variables. Use the PowerShell script above to read credentials from files and pass them as environment variables
+- **DO NOT** use credentials file mounting (`-v "$env:USERPROFILE\.aws:/root/.aws"`) - it doesn't work with conda environments
+- The Lambda function requires AWS credentials to access S3 for tile caching
 
 ### PDAL Warnings
 
