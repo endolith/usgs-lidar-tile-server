@@ -5,13 +5,17 @@ Python-based Lambda function that downloads and processes USGS 3DEP LIDAR point 
 ## Features
 
 - 🗺️ **Web mapping tiles**: 256x256 JPG tiles in standard web mapping format
-- 🌍 **USGS 3DEP data**: Access to high-quality LIDAR point cloud data
+- 🌍 **USGS 3DEP data**: Based on raw LIDAR point cloud data
+  - 📊 **Multiple methods**: Support for min, max, mean, and IDW gridding
 - 🚀 **Serverless**: AWS Lambda with automatic scaling
-- 🐳 **Container-based**: Simple deployment using Docker containers
-- 📊 **Multiple methods**: Support for min, max, mean, and IDW gridding
+  - 🐳 **Container-based**: Simple deployment using Docker containers
 - 💾 **S3 caching**: Tiles cached in S3 for fast subsequent access
 - ✅ **Flexible format support**: API Gateway passes full path including extensions, Lambda validates formats
 - 🔄 **No-data handling**: Automatic redirects to explanatory tile for areas without LIDAR data
+
+## Disclaimer
+
+Geospatial stuff and web stuff are not my area of expertise, and this was written with a lot of help from AI.  I just wanted it to exist and couldn't find anything that already did what I want.
 
 ## Quick Start
 
@@ -48,22 +52,25 @@ docker push YOUR_ACCOUNT.dkr.ecr.REGION.amazonaws.com/lidar-tile-generator:lates
 ```text
 ┌─────────────────┐    ┌─────────────────┐    ┌─────────────────┐
 │   Web Client    │    │   CloudFront    │    │   S3 Bucket     │
-│   (iD, QGIS)    │◄──►│   (CDN)         │◄──►│   (Tile Cache)  │
+│   (iD, QGIS)    │ ↔  │   (CDN)         │ ↔  │   (Tile Cache)  │
 └─────────────────┘    └─────────────────┘    └─────────────────┘
-                                │
-                                ▼
+                                ↕
                        ┌─────────────────┐
                        │   API Gateway   │
                        │   (REST API)    │
                        └─────────────────┘
-                                │
-                                ▼
+                                ↕
+                       ┌─────────────────┐
+                       │   AWS Lambda    │
+                       │   (Zoom level   |
+                       |   authorizer)   │
+                       └─────────────────┘
+                                ↕
                        ┌─────────────────┐
                        │   AWS Lambda    │
                        │   (Container)   │
                        └─────────────────┘
-                                │
-                                ▼
+                                ↑
                        ┌─────────────────┐
                        │   USGS 3DEP     │
                        │   (LIDAR Data)  │
