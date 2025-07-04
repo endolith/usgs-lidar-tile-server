@@ -1085,22 +1085,11 @@ def lambda_handler(event, context):
         print("Lambda: Generating tile "
               f"{grid_method}/{zoom}/{x}/{y}.{extension}")
 
-        # Check if tile already exists in S3
-        s3_check_start = time.time()
-        tile_key = f"{grid_method}/{zoom}/{x}/{y}.jpg"
-        if tile_exists_in_s3(tile_key):
-            s3_check_time = time.time() - s3_check_start
-            logger.info(f"S3 check completed in {s3_check_time:.3f}s")
-            print(f"Lambda: Tile {tile_key} already exists in S3")
-            # TODO: Return redirect to S3 or fetch and return the tile
-            # For now, regenerate to avoid CloudFront/S3 consistency issues
-            pass
-        else:
-            s3_check_time = time.time() - s3_check_start
-            logger.info(f"S3 check completed in {s3_check_time:.3f}s")
-
         # TODO: RACE CONDITION - Multiple Lambda invocations can generate the same tile simultaneously
-        # This wastes compute resources. Consider implementing distributed locking or S3 conditional writes.
+        # This wastes compute resources. Need to implement proper distributed locking.
+        # See GitHub issue: [TODO: Add issue number]
+
+        tile_key = f"{grid_method}/{zoom}/{x}/{y}.jpg"
 
         # Generate the tile
         tile_gen_start = time.time()
@@ -1142,10 +1131,7 @@ def lambda_handler(event, context):
                 }
 
         # Save tile to S3 for future requests
-        s3_save_start = time.time()
         save_tile_to_s3(tile_data, tile_key)
-        s3_save_time = time.time() - s3_save_start
-        logger.info(f"S3 save completed in {s3_save_time:.3f}s")
         print(f"Lambda: Saved tile {tile_key} to S3")
 
         # Return the tile as base64 encoded data
