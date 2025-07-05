@@ -54,6 +54,13 @@ python test_lambda_local.py
 echo.
 echo Step 6: Showing container logs...
 REM Show full container logs for complete timing information
+echo.
+echo ====================================================================
+echo NOTE: You may see PDAL warnings about 'draco' plugin not found.
+echo These warnings are harmless - draco is an optional compression
+echo plugin that PDAL can use but isn't required for our tile generation.
+echo ====================================================================
+echo.
 docker logs lidar-tile-generator-container
 
 echo.

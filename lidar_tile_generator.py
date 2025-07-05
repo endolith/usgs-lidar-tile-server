@@ -1044,13 +1044,6 @@ def lambda_handler(event, context):
     start_time = time.time()
     logger.info("Lambda handler started")
 
-    # Explain the warnings that will appear
-    logger.info("="*60)
-    logger.info("NOTE: You may see PDAL warnings about 'draco' plugin not found.")
-    logger.info("These warnings are harmless - draco is an optional compression")
-    logger.info("plugin that PDAL can use but isn't required for our tile generation.")
-    logger.info("="*60)
-
     try:
         # Extract parameters from API Gateway event
         path_params = event.get('pathParameters', {})
