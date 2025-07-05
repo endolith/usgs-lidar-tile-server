@@ -1,4 +1,16 @@
 import json
+import logging
+import sys
+
+# Configure logging for Lambda
+logging.basicConfig(
+    level=logging.INFO,
+    format='%(asctime)s.%(msecs)03d %(message)s',
+    datefmt='%H:%M:%S',
+    stream=sys.stderr,
+    force=True  # Force logging reconfiguration to ensure our settings take effect
+)
+logger = logging.getLogger(__name__)
 
 
 def lambda_handler(event, context):
@@ -18,7 +30,8 @@ def lambda_handler(event, context):
         # We expect the path to have at least two parts after stripping the leading slash
         # ('min' and the zoom level).
         if len(path_parts) < 2:
-            print("Denied: Path is too short to contain a zoom level.")
+            logger.warning("Denied: Path is too short to contain a zoom "
+                           "level.")
             # Return a Deny policy if the URL format is not as expected.
             return {
                 'principalId': 'user',
@@ -43,7 +56,8 @@ def lambda_handler(event, context):
         # Check if the extracted zoom level is in the supported list.
         if zoom_level not in supported_zoom_levels:
             # If the zoom level is not supported, return a Deny policy.
-            print(f"Rejected request for unsupported zoom level: {zoom_level}")
+            logger.warning("Rejected request for unsupported zoom level: "
+                           f"{zoom_level}")
             return {
                 'principalId': 'user',
                 'policyDocument': {
@@ -57,7 +71,7 @@ def lambda_handler(event, context):
             }
         else:
             # If the zoom level is supported, return an Allow policy.
-            print(f"Allowed request for zoom level: {zoom_level}")
+            logger.info(f"Allowed request for zoom level: {zoom_level}")
             return {
                 'principalId': 'user',
                 'policyDocument': {
@@ -71,7 +85,7 @@ def lambda_handler(event, context):
             }
     except (ValueError, IndexError) as e:
         # Catch errors from invalid URL formats (e.g., non-integer zoom).
-        print(f"Denied request due to invalid data format: {e}")
+        logger.error(f"Denied request due to invalid data format: {e}")
         return {
             'principalId': 'user',
             'policyDocument': {

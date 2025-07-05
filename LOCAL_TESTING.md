@@ -175,6 +175,24 @@ docker ps
 docker logs <container_id>
 ```
 
+### Logging Tips
+
+Python logs (including lines like `INFO: ... total time:` or `INFO: ... completed in`) are written to standard error. By launching the container with:
+
+```bash
+conda run --no-capture-output -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler
+```
+
+(the `--no-capture-output` flag) the logs stream directly to the AWS Lambda Runtime Interface Emulator and end up in `docker logs`.
+
+The supplied `test_lambda.bat` shows the last 200 lines of logs after each test so you can review timing and any other diagnostic information.
+
+If you want real-time streaming logs instead, start the container interactively:
+
+```powershell
+docker run -it --name lidar-tile-generator-debug -v "$env:USERPROFILE\.aws-lambda-rie:/aws-lambda" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie <env vars> lidar-tile-generator conda run --no-capture-output -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler
+```
+
 ### Docker Command Syntax
 
 **IMPORTANT**: The `--entrypoint` flag must come BEFORE the image name:
