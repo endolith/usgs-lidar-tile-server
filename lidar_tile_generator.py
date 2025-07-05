@@ -717,9 +717,10 @@ def get_3dep_data(zoom, x, y, grid_method, tile_logger):
     # depth. 0 requests the finest level.
     pointcloud_resolution = 0.0  # This should get all points?
     tile_logger.debug('Using full resolution with approximately '
-                      f'{int(math.ceil(num_pts_est/1e6)*1e6):,} points.')
+                      f'{int(num_pts_est):,} points.')
 
     # Use /tmp for Lambda ephemeral storage, or local paths for development
+    # TODO: This should probably be a parameter instead
     if os.getenv('AWS_LAMBDA_FUNCTION_NAME'):
         base_path = '/tmp'
     else:
@@ -1270,6 +1271,8 @@ if __name__ == '__main__':
                 print(f"Created directory: {dir}")
 
         # Create subdirectories for each grid method
+        # TODO: DRY this.  Extract from PDAL instead of hardcoding and print
+        # what is supported?
         grid_methods = ['min', 'max', 'mean', 'idw']
         for method in grid_methods:
             # Create {method} directory for tiles
