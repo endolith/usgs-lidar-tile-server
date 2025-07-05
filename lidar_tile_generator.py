@@ -847,7 +847,9 @@ def get_3dep_data(zoom, x, y, grid_method, tile_logger):
         dsm_raster = rio.open_rasterio(dsm_filename, masked=True)
         dsm_shape = dsm_raster.shape
         dsm_resolution = dsm_raster.rio.resolution()
-        tile_logger.info(f"DSM raster shape: {dsm_shape}, resolution: {dsm_resolution}")
+        # Note: DSM raster size (e.g., 306x307) is based on geographic area and resolution
+        # The final web tile will be resized to 256x256 pixels by matplotlib
+        tile_logger.info(f"DSM raster shape: {dsm_shape} (intermediate), resolution: {dsm_resolution}")
         dsm_raster.close()
     except Exception as e:
         tile_logger.debug(f"Could not get DSM file info: {e}")
@@ -992,8 +994,9 @@ def save_tile_jpg(high_pass_dsm, zoom, x, y, grid_method, tile_logger, tile_size
     # TODO: These are not always square for some reason, but iD seems to
     # stretch them to square on its own
 
-    # Standard web mapping tiles are 256x256 pixels
-    tile_logger.debug(f"DSM data shape: {high_pass_dsm.shape}")
+    # The DSM data shape (e.g., 306x307) is based on geographic area and resolution
+    # We resize it to standard 256x256 web mapping tile size
+    tile_logger.debug(f"DSM data shape: {high_pass_dsm.shape} (will be resized to {tile_size}x{tile_size})")
 
     # Time the matplotlib figure creation and rendering
     fig_start = time.time()
