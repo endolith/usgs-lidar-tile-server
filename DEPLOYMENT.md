@@ -17,6 +17,7 @@ The tile server uses a serverless architecture:
 - AWS CLI configured with appropriate permissions
 - Docker installed and running
 - AWS account with access to Lambda, API Gateway, S3, and CloudFront
+- **For local testing**: Runtime Interface Emulator (RIE) installed (see LOCAL_TESTING.md)
 
 ## Step 1: Create S3 Bucket
 
@@ -27,27 +28,47 @@ The tile server uses a serverless architecture:
 5. **Bucket Versioning**: Disabled
 6. **Default Encryption**: Enabled (SSE-S3)
 
-## Step 2: Build and Push Docker Image
+## Step 2: Create ECR Repository
 
-1. **Build the image**:
+1. **Go to ECR Console** → **Create repository**
+2. **Repository name**: `lidar-tile-generator`
+3. **Tag immutability**: Disabled (for easier updates)
+4. **Scan on push**: Disabled (optional)
+
+## Step 3: Build and Push Docker Image
+
+1. **Login to ECR**:
 
    ```bash
-   docker buildx build --platform linux/amd64 --provenance=false -t lidar-tile-generator .
+   aws ecr get-login-password --region us-east-2 | docker login --username AWS --password-stdin 123456789012.dkr.ecr.us-east-2.amazonaws.com
    ```
 
-2. **Tag for ECR**:
+2. **Build the image**:
+
+   ```bash
+   docker build --platform linux/amd64 --provenance=false -t lidar-tile-generator .
+   ```
+
+   **Note**: Use `docker build` (not `docker buildx build`) for consistency with local testing.
+
+3. **Tag for ECR**:
 
    ```bash
    docker tag lidar-tile-generator:latest 123456789012.dkr.ecr.us-east-2.amazonaws.com/lidar-tile-generator:latest
    ```
 
-3. **Push to ECR**:
+4. **Push to ECR**:
 
    ```bash
    docker push 123456789012.dkr.ecr.us-east-2.amazonaws.com/lidar-tile-generator:latest
    ```
 
-## Step 3: Create Lambda Function
+   **Troubleshooting**: If you get a "403 Forbidden" error during push:
+   - Make sure you're logged into ECR: `aws ecr get-login-password --region us-east-2 | docker login --username AWS --password-stdin 123456789012.dkr.ecr.us-east-2.amazonaws.com`
+   - Verify your AWS credentials have ECR permissions: `aws configure list`
+   - Check that the ECR repository exists and you have push permissions
+
+## Step 4: Create Lambda Function
 
 1. **Go to Lambda Console** → **Create function**
 2. **Basic Information**:
@@ -66,7 +87,7 @@ The tile server uses a serverless architecture:
    - `S3_BUCKET_NAME`: `endolith-usgs-lidar-tiles`
    - `CLOUDFRONT_DOMAIN`: `your-cloudfront-domain.cloudfront.net` (replace with your CloudFront domain)
 
-## Step 4: Configure Lambda Permissions
+## Step 5: Configure Lambda Permissions
 
 1. **Go to Lambda function** → **Configuration** → **Permissions**
 2. **Add S3 permissions** to the execution role:
@@ -88,7 +109,7 @@ The tile server uses a serverless architecture:
    }
    ```
 
-## Step 5: Create Lambda Authorizer
+## Step 6: Create Lambda Authorizer
 
 ### Create the Authorizer Lambda Function
 
@@ -135,7 +156,7 @@ The tile server uses a serverless architecture:
    - **Identity sources**: Select `Context` from dropdown and enter `$context.path` in the textbox
    - **Authorization caching TTL**: `300 seconds`
 
-## Step 6: Create API Gateway
+## Step 7: Create API Gateway
 
 1. **Go to API Gateway Console** → **Create API**
 2. **API type**: `REST API`
@@ -160,7 +181,7 @@ The tile server uses a serverless architecture:
 
 4. **Deploy API** to `prod` stage
 
-## Step 7: Create CloudFront Distribution
+## Step 8: Create CloudFront Distribution
 
 1. **Go to CloudFront Console** → **Create Distribution**
 
@@ -192,7 +213,27 @@ The tile server uses a serverless architecture:
 3. **Viewer protocol policy**: `HTTP and HTTPS`
 4. **Cache policy**: `Managed-CachingOptimized`
 
-## Step 8: Test the Deployment
+## Step 9: Test the Deployment
+
+### Local Testing Setup
+
+Before deploying, test locally using the Runtime Interface Emulator:
+
+1. **Set environment variables** (PowerShell):
+   ```powershell
+   $env:AWS_ACCESS_KEY_ID="your_access_key_id"
+   $env:AWS_SECRET_ACCESS_KEY="your_secret_access_key"
+   $env:CLOUDFRONT_DOMAIN="your-cloudfront-domain.cloudfront.net"
+   ```
+
+2. **Run local test**:
+   ```bash
+   test_lambda.bat
+   ```
+
+3. **Verify output**: Check for successful tile generation and S3 caching
+
+### Production Testing
 
 ### Valid Requests
 

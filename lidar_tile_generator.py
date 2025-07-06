@@ -700,6 +700,7 @@ def get_3dep_data(zoom, x, y, grid_method, tile_logger):
         usgs_3dep_datasets.append(poly[0])
 
         # estimate total points using ratio of area and point count
+        # TODO: Is this correct?
         est_points = int((AOI_EPSG3857.area/poly[2].area)*(poly[4]))
         number_pts_est.append(est_points)
         tile_logger.debug(f"Dataset {poly[0]} estimated points: "
