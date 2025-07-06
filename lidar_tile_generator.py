@@ -323,7 +323,10 @@ def build_pdal_pipeline(extent_epsg3857, usgs_3dep_dataset_names,
     # this is the basic pipeline which only accesses the 3DEP data
     readers = []
     for name in usgs_3dep_dataset_names:
-        url = f"https://s3-us-west-2.amazonaws.com/usgs-lidar-public/{name}/ept.json"
+        # dsg9qw31ql1tp.cloudfront.net is our own cloudfront distribution that
+        # caches the USGS S3 bucket at
+        # https://s3-us-west-2.amazonaws.com/usgs-lidar-public/{name}/ept.json
+        url = f"https://dsg9qw31ql1tp.cloudfront.net/{name}/ept.json"
         reader = {
             "type": "readers.ept",
             "filename": str(url),
