@@ -879,10 +879,8 @@ def get_3dep_data(zoom, x, y, grid_method, tile_logger):
         dsm = rio.open_rasterio(dsm_filename, masked=True).squeeze()
 
     # -------------------------------------------------------------------
-    # Build extended metadata
+    # Build metadata for EXIF embedding
     # -------------------------------------------------------------------
-    bounds = mercantile.bounds(x, y, zoom)
-
     source_info = []
     total_density = 0.0
     for poly in intersecting_polys:
@@ -892,47 +890,21 @@ def get_3dep_data(zoom, x, y, grid_method, tile_logger):
         density = float(poly[4]) / poly[2].area if poly[2].area > 0 else 0
         total_density += density
 
-        # Get EPT metadata
-        ept_url = f"{poly[3]}/ept.json" if not poly[3].endswith("ept.json") else poly[3]
-        try:
-            r = requests.get(ept_url, timeout=5)
-            r.raise_for_status()
-            ept_data = r.json()
-            ept_version = ept_data.get("version", "unknown")
-        except Exception:
-            ept_version = "unknown"
-
         source_info.append({
             "name": dataset_name,
             "num_points": int(poly[4]),
-            "density_pts_m2": round(density, 1),
-            "ept_version": ept_version
+            "density_pts_m2": round(density, 1)
         })
 
-    try:
-        z_min = float(np.nanmin(dsm))
-        z_max = float(np.nanmax(dsm))
-    except Exception:
-        z_min, z_max = None, None
-
-    # Get precision info from DSM
-    try:
-        xy_precision = abs(dsm.rio.resolution()[0])
-        z_precision = 0.01  # Standard LiDAR Z precision
-    except Exception:
-        xy_precision = None
-        z_precision = 0.01
+    # Get elevation range from DSM
+    z_min = float(np.nanmin(dsm))
+    z_max = float(np.nanmax(dsm))
 
     metadata = {
         "sources": source_info,
         "density_pts_m2": round(total_density, 1),
         "z_range": [z_min, z_max],
-        "xy_precision": xy_precision,
-        "z_precision": z_precision,
-        "zoom": zoom,
-        "x": x,
-        "y": y,
-        "bounds": [bounds.west, bounds.south, bounds.east, bounds.north]
+        "grid_method": grid_method
     }
 
     return dsm, metadata
@@ -1305,7 +1277,20 @@ def embed_metadata_jpg(jpg_path: str, metadata: dict, tile_logger):
     sources = metadata["sources"]
     n_datasets = len(sources)
 
-    img_desc = f"LIDAR Composite: {n_datasets} datasets"
+    # Get date range from dataset names (extract years)
+    years = []
+    for source in sources:
+        # Look for 4-digit years in dataset names
+        import re
+        year_matches = re.findall(r'\b(19|20)\d{2}\b', source["name"])
+        years.extend(year_matches)
+
+    if years:
+        year_range = f" ({min(years)}-{max(years)})"
+    else:
+        year_range = ""
+
+    img_desc = f"LIDAR Composite: {n_datasets} datasets{year_range}"
 
     # Build plain text/markdown for UserComment
     def _format_points(num):
@@ -1321,26 +1306,20 @@ def embed_metadata_jpg(jpg_path: str, metadata: dict, tile_logger):
 
     zmin, zmax = metadata["z_range"]
 
-    lines = ["LiDAR Sources:"]
+    lines = ["Sources:"]
     for source in sources:
         pts_str = _format_points(source["num_points"])
         density_str = f"{source['density_pts_m2']} pts/m²"
         lines.append(f"- {source['name']} ({pts_str}, {density_str})")
 
-    lines.append("\nComposite Stats:")
-    lines.append(f"- Total Density: ~{metadata['density_pts_m2']} pts/m² (avg)")
-    if zmin is not None and zmax is not None:
-        lines.append(f"- Max Z: +{zmax:.0f}m")
-        lines.append(f"- Min Z: {zmin:.0f}m")
-    if metadata.get("xy_precision") and metadata.get("z_precision"):
-        lines.append(f"- Precision: XY={metadata['xy_precision']:.2f}m, Z={metadata['z_precision']:.2f}m")
-
-    # Add EPT versions if available
-    ept_versions = [s["ept_version"]
-                    for s in sources if s["ept_version"] != "unknown"]
-    if ept_versions:
-        unique_versions = list(set(ept_versions))
-        lines.append(f"- EPT Versions: {', '.join(unique_versions)}")
+    lines.append("\nProcessing:")
+    lines.append(f"- Method: {metadata['grid_method']}")
+    lines.append(f"- Avg Density: {metadata['density_pts_m2']} pts/m²")
+    # Format elevation range with consistent sign display
+    # Both min and max can be positive or negative (relative to sea level)
+    zmin_str = f"{zmin:+.0f}m" if zmin >= 0 else f"{zmin:.0f}m"
+    zmax_str = f"{zmax:+.0f}m" if zmax >= 0 else f"{zmax:.0f}m"
+    lines.append(f"- Elevation Range: {zmin_str} to {zmax_str}")
 
     user_comment = "\n".join(lines)
 
@@ -1356,6 +1335,9 @@ def embed_metadata_jpg(jpg_path: str, metadata: dict, tile_logger):
         exif = exif_dict.setdefault("Exif", {})
 
         zeroth[piexif.ImageIFD.ImageDescription] = img_desc
+        zeroth[piexif.ImageIFD.Software] = "usgs-lidar-tile-server version 67e2b012"
+        zeroth[piexif.ImageIFD.Copyright] = "Public Domain (USGS 3DEP)"
+        exif[piexif.ExifIFD.DateTime] = datetime.now().strftime("%Y:%m:%d %H:%M:%S")
         exif[piexif.ExifIFD.UserComment] = user_comment.encode("utf-8")
 
         piexif.insert(piexif.dump(exif_dict), jpg_path)
