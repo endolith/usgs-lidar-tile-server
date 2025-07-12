@@ -18,5 +18,6 @@ COPY lidar_tile_generator.py /app/lidar_tile_generator.py
 # Set working directory
 WORKDIR /app
 
-# Run the Lambda handler directly
-CMD ["conda", "run", "-n", "lidar", "python", "-m", "awslambdaric", "lidar_tile_generator.lambda_handler"]
+# Activate the conda environment and run the Lambda handler
+# Use conda activate instead of conda run to avoid the wrapper that's causing EOFError
+CMD ["/bin/bash", "-c", "source /opt/conda/etc/profile.d/conda.sh && conda activate lidar && python -m awslambdaric lidar_tile_generator.lambda_handler"]
