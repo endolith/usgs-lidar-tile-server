@@ -1245,8 +1245,7 @@ if __name__ == '__main__':
                 print(f"Created directory: {dir}")
 
         # Create subdirectories for each grid method
-        # TODO: DRY this.  Extract from PDAL instead of hardcoding and print
-        # what is supported?
+        # (Can extract these from PDAL command line but not really needed)
         grid_methods = ['min', 'max', 'mean', 'idw', 'count', 'stdev']
         for method in grid_methods:
             # Create {method} directory for tiles
