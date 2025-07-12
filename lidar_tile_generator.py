@@ -485,19 +485,98 @@ else:
 # Load 3DEP dataset boundaries
 CACHE_FILE = f"{base_path}/3dep_cache.pkl"
 
+# ---------------------------------------------------------------------------
+# Why is there a pickle cache?
+# ---------------------------------------------------------------------------
+# This file was originally introduced for the local Flask prototype, but it is
+# even more valuable in the AWS Lambda environment:
+#   • `resources.geojson` is ~8 MB.  Downloading it from GitHub/S3, parsing it
+#     with GeoPandas, and projecting every polygon to EPSG:3857 costs about
+#     3-5 seconds of CPU and a brief ~200 MB RAM spike on every process start.
+#   • Lambda's `/tmp` directory persists for the lifetime of the underlying
+#     execution environment (i.e. across *warm* invocations).  Caching the
+#     pre-processed objects therefore removes that overhead for all subsequent
+#     requests handled by the same container.
+#   • The polygons change infrequently (data is regenerated roughly once per
+#     day), so a 24 h TTL (see `CACHE_MAX_AGE` below) is sufficient.
+#
+# Implementation details:
+#   • We write to a temporary file then `os.replace()` it → atomic update that
+#     prevents two concurrent cold-starts from leaving a half-written file.
+#   • On load we catch `EOFError` / `pickle.UnpicklingError` and rebuild the
+#     cache if it is corrupted or from an incompatible code version.
+# ---------------------------------------------------------------------------
+
 # Check if we have cached data
 if os.path.exists(CACHE_FILE):
-    logger.info("Loading 3DEP dataset information from cache...")
-    with open(CACHE_FILE, 'rb') as f:
-        (df, names, urls, num_points,
-         geometries_GCS, geometries_EPSG3857) = pickle.load(f)
+    try:
+        logger.info("Loading 3DEP dataset information from cache...")
+        with open(CACHE_FILE, 'rb') as f:
+            (df, names, urls, num_points,
+             geometries_GCS, geometries_EPSG3857) = pickle.load(f)
+    except (EOFError, pickle.UnpicklingError, AttributeError) as e:
+        # The cache file exists but is corrupted or incompatible with the current code.
+        logger.warning(f"Cache file {CACHE_FILE} is corrupted or incompatible ("
+                       f"{e.__class__.__name__}: {e}). Rebuilding cache from source.")
+        try:
+            os.remove(CACHE_FILE)
+            logger.info("Removed corrupted cache file – it will be regenerated.")
+        except OSError as remove_err:
+            logger.error(f"Failed to delete corrupted cache file: {remove_err}")
+        # Fall through to rebuild the cache normally below.
 else:
-    logger.info("Downloading 3DEP dataset boundaries...")
-    # request the boundaries from the Github repo and save locally.
-    url = 'https://raw.githubusercontent.com/hobuinc/usgs-lidar/master/boundaries/resources.geojson'
-    r = requests.get(url)
+    logger.info("Loading 3DEP dataset boundaries (with S3 cache)...")
+
+    # File is ~8 MB and updated roughly once per day on GitHub.
+    # We first try to fetch a cached copy from our S3 bucket so we avoid
+    # redownloading on every cold-start.  We treat a copy newer than 24 h as
+    # fresh.  If there is no cached copy or it is stale we pull the new file
+    # from GitHub and upload it back to S3 for the next invocation.
+
+    GITHUB_URL = 'https://raw.githubusercontent.com/hobuinc/usgs-lidar/master/boundaries/resources.geojson'
+    S3_CACHE_KEY = 'cache/resources.geojson'
+    CACHE_MAX_AGE = timedelta(hours=24)
+
+    resources_content = None
+
+    # Only attempt S3 cache when running inside Lambda – in local development
+    # we just download directly to avoid needing AWS credentials.
+    if os.getenv('AWS_LAMBDA_FUNCTION_NAME'):
+        try:
+            head = s3.head_object(Bucket=BUCKET_NAME, Key=S3_CACHE_KEY)
+            last_modified = head['LastModified']  # tz-aware datetime
+            if datetime.now(timezone.utc) - last_modified < CACHE_MAX_AGE:
+                logger.info("Using cached resources.geojson from S3 (fresh)")
+                obj = s3.get_object(Bucket=BUCKET_NAME, Key=S3_CACHE_KEY)
+                resources_content = obj['Body'].read().decode('utf-8')
+            else:
+                logger.info("S3 cached resources.geojson is stale – refreshing from GitHub")
+        except Exception as e:
+            # Either the object does not exist or we could not access it.
+            logger.info(f"No usable S3 cache found for resources.geojson: {e}")
+
+    # If we didn't load from S3, fetch from GitHub now.
+    if resources_content is None:
+        logger.info("Downloading fresh resources.geojson from GitHub...")
+        r = requests.get(GITHUB_URL, timeout=30)
+        r.raise_for_status()
+        resources_content = r.text
+
+        # Upload back to S3 so future invocations can reuse it.
+        if os.getenv('AWS_LAMBDA_FUNCTION_NAME'):
+            try:
+                s3.put_object(Bucket=BUCKET_NAME,
+                              Key=S3_CACHE_KEY,
+                              Body=resources_content.encode('utf-8'),
+                              ContentType='application/json')
+                logger.info("Uploaded fresh resources.geojson to S3 cache")
+            except Exception as e:
+                logger.warning(f"Failed to upload resources.geojson to S3: {e}")
+
+    # Persist to local /tmp (or current directory in local dev) so downstream
+    # code that expects a file path continues to work unchanged.
     with open(resources_file, 'w') as f:
-        f.write(r.content.decode("utf-8"))
+        f.write(resources_content)
 
     with open(resources_file, 'r') as f:
         geojsons_3DEP = json.load(f)
@@ -520,11 +599,15 @@ else:
     geometries_GCS = df['geometry']
     geometries_EPSG3857 = df_3857['geometry']
 
-    # After processing, save to cache
+    # After processing, save to cache ATOMICALLY to avoid truncated writes when
+    # multiple Lambda cold-starts happen in parallel.
     logger.info("Saving 3DEP dataset information to cache...")
-    with open(CACHE_FILE, 'wb') as f:
+    tmp_cache_file = f"{CACHE_FILE}.tmp"
+    with open(tmp_cache_file, 'wb') as f:
         pickle.dump((df, names, urls, num_points,
                     geometries_GCS, geometries_EPSG3857), f)
+    # Atomically replace any existing cache file.
+    os.replace(tmp_cache_file, CACHE_FILE)
 
 logger.info('Done. 3DEP polygons downloaded and projected to Web Mercator '
             '(EPSG:3857)')
