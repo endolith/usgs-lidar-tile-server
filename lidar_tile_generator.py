@@ -1277,20 +1277,7 @@ def embed_metadata_jpg(jpg_path: str, metadata: dict, tile_logger):
     sources = metadata["sources"]
     n_datasets = len(sources)
 
-    # Get date range from dataset names (extract years)
-    years = []
-    for source in sources:
-        # Look for 4-digit years in dataset names
-        import re
-        year_matches = re.findall(r'\b(19|20)\d{2}\b', source["name"])
-        years.extend(year_matches)
-
-    if years:
-        year_range = f" ({min(years)}-{max(years)})"
-    else:
-        year_range = ""
-
-    img_desc = f"LIDAR Composite: {n_datasets} datasets{year_range}"
+    img_desc = f"LIDAR Composite: {n_datasets} datasets"
 
     # Build plain text/markdown for UserComment
     def _format_points(num):
