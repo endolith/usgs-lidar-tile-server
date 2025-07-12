@@ -14,23 +14,23 @@ def test_lambda_local():
     # Test events
     test_events = [
         {
-            "name": "Normal tile request",
+            "name": "Normal tile request (Statue of Liberty)",
             "event": {
                 "pathParameters": {
-                    "grid_method": "idw",
+                    "grid_method": "min",
                     "zoom": "18",
-                    "x": "77028",
-                    "y": "97566.jpg"
+                    "x": "77154",
+                    "y": "98583.jpg"
                 },
                 "httpMethod": "GET",
-                "path": "/idw/18/77028/97566.jpg",
+                "path": "/min/18/77154/98583.jpg",
                 "headers": {
                     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
                 }
             }
         },
         {
-            "name": "No data tile request (ocean area)",
+            "name": "No data tile request (Null Island, outside US)",
             "event": {
                 "pathParameters": {
                     "grid_method": "idw",
