@@ -272,10 +272,6 @@ Before deploying, test locally using the Runtime Interface Emulator:
 ## URL Structure
 
 - **Format**: `https://your-cloudfront-domain.cloudfront.net/{grid_method}/{zoom}/{x}/{y}.jpg`
-- **Supported Grid Methods**: `min`, `max`, `mean`, `idw`
-- **Supported Zoom Levels**: `18`, `19`
-- **Tile Size**: `256x256` pixels
-- **Format**: JPG
 
 ## Performance Optimizations
 
