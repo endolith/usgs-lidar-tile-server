@@ -1,0 +1,16 @@
+---
+description: Fail fast
+alwaysApply: true
+---
+
+# Fail loudly
+
+**System errors** (missing dependencies, config issues, build problems) should fail immediately and loudly. **Transient errors** (network timeouts, external service issues) can be handled gracefully.
+
+## Rules
+
+- Use `os.environ['VAR']` not `os.environ.get('VAR', default)` for required config
+- Don't catch exceptions for system errors - let them crash the build
+- Missing libraries, invalid config, or build issues = immediate failure
+- Network timeouts, external service issues = can retry/handle gracefully
+- No silent failures for system-level problems
