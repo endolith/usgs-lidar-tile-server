@@ -14,8 +14,5 @@ dependencies:
   - matplotlib=3.9.2
   - rioxarray=0.19.0
   - boto3=1.37.10
-  - flask=3.1.0
   - python-pdal=3.2.2
-  - pip
-  - pip:
-    - piexif==1.1.3
+  - piexif=1.1.3
