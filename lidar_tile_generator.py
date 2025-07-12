@@ -1277,7 +1277,20 @@ def embed_metadata_jpg(jpg_path: str, metadata: dict, tile_logger):
     sources = metadata["sources"]
     n_datasets = len(sources)
 
-    img_desc = f"LIDAR Composite: {n_datasets} datasets"
+    # Get date range from dataset names (extract years)
+    years = []
+    for source in sources:
+        # Look for 4-digit years in dataset names
+        import re
+        year_matches = re.findall(r'\b(19|20)\d{2}\b', source["name"])
+        years.extend(year_matches)
+
+    if years:
+        year_range = f" ({min(years)}-{max(years)})"
+    else:
+        year_range = ""
+
+    img_desc = f"LIDAR Composite: {n_datasets} datasets{year_range}"
 
     # Build plain text/markdown for UserComment
     def _format_points(num):
@@ -1318,6 +1331,9 @@ def embed_metadata_jpg(jpg_path: str, metadata: dict, tile_logger):
         exif = exif_dict.setdefault("Exif", {})
 
         zeroth[piexif.ImageIFD.ImageDescription] = img_desc
+        zeroth[piexif.ImageIFD.Software] = "usgs-lidar-tile-server version 67e2b012"
+        zeroth[piexif.ImageIFD.Copyright] = "Public Domain (USGS 3DEP)"
+        exif[piexif.ExifIFD.DateTime] = datetime.now().strftime("%Y:%m:%d %H:%M:%S")
         exif[piexif.ExifIFD.UserComment] = user_comment.encode("utf-8")
 
         piexif.insert(piexif.dump(exif_dict), jpg_path)
