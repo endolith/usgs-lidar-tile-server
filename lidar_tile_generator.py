@@ -513,12 +513,12 @@ else:
 
     # project the boundaries to EPSG 3857 (necessary for API call to AWS for 3DEP data)
     logger.info('Projecting boundaries...')
-    projected_geoms = []
-    for geometry in df['geometry']:
-        projected_geoms.append(gcs_to_proj(geometry))
+    # Use GeoDataFrame's built-in projection method instead of looping
+    # This is much faster as it uses vectorized operations
+    df_3857 = df.to_crs('EPSG:3857')
 
     geometries_GCS = df['geometry']
-    geometries_EPSG3857 = gpd.GeoSeries(projected_geoms)
+    geometries_EPSG3857 = df_3857['geometry']
 
     # After processing, save to cache
     logger.info("Saving 3DEP dataset information to cache...")
