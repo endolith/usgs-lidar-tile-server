@@ -411,7 +411,7 @@ def make_DEM_pipeline(extent_epsg3857, usgs_3dep_dataset_name, pc_resolution, de
                     the user will get error stating "Extension must be 'las' or 'laz'". If savePointcloud = False,
                     pc_outName can be in value.
         demType (str): Type of DEM produced. Input must 'dtm' (digital terrain model) or 'dsm' (digital surface model).
-        gridMethod (str): Gridding method used. Options are 'min', 'mean', 'max', 'idw'.
+        gridMethod (str): Gridding method used. Options are 'min', 'mean', 'max', 'idw', 'count', 'stdev'.
         dem_outName (str): Desired name of DEM file on user's local file system.
         dem_outExt (str): DEM file extension. Default is TIF.
         driver (str): gdal code of the file format driver. Default is GTIFF. See other options at https://gdal.org/drivers/raster/index.html
@@ -1247,7 +1247,7 @@ if __name__ == '__main__':
         # Create subdirectories for each grid method
         # TODO: DRY this.  Extract from PDAL instead of hardcoding and print
         # what is supported?
-        grid_methods = ['min', 'max', 'mean', 'idw']
+        grid_methods = ['min', 'max', 'mean', 'idw', 'count', 'stdev']
         for method in grid_methods:
             # Create {method} directory for tiles
             tiles_subdir = f'{method}'

@@ -6,7 +6,7 @@ Python-based Lambda function that downloads and processes USGS 3DEP LIDAR point 
 
 - 🗺️ **Web mapping tiles**: 256x256 JPG tiles in standard web mapping format
 - 🌍 **USGS 3DEP data**: Based on raw LIDAR point cloud data
-  - 📊 **Multiple methods**: Support for min, max, mean, and IDW gridding
+  - 📊 **Multiple methods**: Support for min, max, mean, IDW, count, and stdev gridding
 - 🚀 **Serverless**: AWS Lambda with automatic scaling
   - 🐳 **Container-based**: Simple deployment using Docker containers
 - 💾 **S3 caching**: Tiles cached in S3 for fast subsequent access
@@ -85,7 +85,7 @@ docker push YOUR_ACCOUNT.dkr.ecr.REGION.amazonaws.com/lidar-tile-generator:lates
 
 Where:
 
-- `grid_method`: `min`, `max`, `mean`, or `idw`
+- `grid_method`: `min`, `max`, `mean`, `idw`, `count`, or `stdev`
 - `zoom`: Zoom level (currently 18-19)
 - `x`, `y`: Tile coordinates
 
