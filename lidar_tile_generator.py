@@ -69,7 +69,6 @@ For ease-of-use, it is suggested to launch and execute these notebooks on <a hre
 
 import json
 import logging
-import math
 import os
 import pickle
 import sys
@@ -86,7 +85,6 @@ import requests
 import rioxarray as rio
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
-from rasterio.enums import Resampling
 from scipy.ndimage import gaussian_filter
 from shapely.geometry import box
 from shapely.ops import transform
@@ -199,30 +197,6 @@ designed to work with a simple execution of the below cell.**
 """
 
 
-def proj_to_3857(poly, orig_crs):
-    """
-    Function for reprojecting a polygon from a shapefile of any CRS to Web Mercator (EPSG: 3857).
-    The original polygon must have a CRS assigned.
-
-    Parameters:
-        poly (shapely polygon): User area of interest (AOI)
-        orig_crs (str): the original CRS (EPSG) for the shapefile. It is stripped out during import_shapefile_to_shapely() method
-
-    Returns:
-        user_poly_proj4326 (shapely polygon): User AOI in EPSG 4326
-        user_poly_proj3857 (shapely polygon): User AOI in EPSG 3857
-    """
-    wgs84 = pyproj.CRS("EPSG:4326")
-    web_mercator = pyproj.CRS("EPSG:3857")
-    project_gcs = pyproj.Transformer.from_crs(
-        orig_crs, wgs84, always_xy=True).transform
-    project_wm = pyproj.Transformer.from_crs(
-        orig_crs, web_mercator, always_xy=True).transform
-    user_poly_proj4326 = transform(project_gcs, poly)
-    user_poly_proj3857 = transform(project_wm, poly)
-    return (user_poly_proj4326, user_poly_proj3857)
-
-
 def gcs_to_proj(poly):
     """
     Function for reprojecting polygon shapely object from geographic coordinates (EPSG:4326)
@@ -240,44 +214,6 @@ def gcs_to_proj(poly):
         wgs84, web_mercator, always_xy=True).transform
     user_poly_proj3857 = transform(project, poly)
     return (user_poly_proj3857)
-
-
-def downsample_dem(dem):
-    """
-    Function for evaluating whether DEM should be downsampled prior to
-    plotting. If dem.shape is larger than target.shape, the dem is downsampled.
-
-    Parameters:
-        dem (array): 2-D numpy array representing the dem data
-
-    Returns:
-        down_sampled (array): Downsampled 2-D numpy array (if dimensions exceed target dimensions)
-        OR
-        dem (array): Original 2-D numpy array (if downsampling is not needed)
-    """
-    # if either dimension is larger than 1000 pixels, the dem will be downsampled
-    target_shape = tuple((1000, 1000))
-    scale_factors = [dim_target / dim_input for dim_target,
-                     dim_input in zip(target_shape, dem.shape)]
-
-    if any(factor < 1 for factor in scale_factors):
-        if scale_factors[0] < 1:
-            new_width = dem.rio.width * scale_factors[0]
-        else:
-            new_width = dem.rio.width
-        if scale_factors[1] < 1:
-            new_height = dem.rio.height * scale_factors[1]
-        else:
-            new_height = dem.rio.height
-
-        # Downsample DTM/DSM
-        down_sampled = dem.rio.reproject(dem.rio.crs, shape=(
-            int(new_height), int(new_width)), resampling=Resampling.bilinear)
-
-        return down_sampled
-
-    else:
-        return dem
 
 
 def build_pdal_pipeline(extent_epsg3857, usgs_3dep_dataset_names,
@@ -717,14 +653,6 @@ point cloud size allowable on Google Colab instances has been minimal(other
 than to determine that point clouds up to several hundred million points are
 possible). If you perform such tests, please let us know what you find!
 """
-
-
-def create_bounding_box(sw_lat, sw_lon, ne_lat, ne_lon):
-    """
-    Create a bounding box from southwest and northeast coordinates.
-    """
-    from shapely.geometry import box
-    return box(sw_lon, sw_lat, ne_lon, ne_lat)
 
 
 def tile_to_aoi(zoom, x, y):
