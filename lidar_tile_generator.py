@@ -705,7 +705,7 @@ def get_3dep_data(zoom, x, y, grid_method, tile_logger):
                 intersecting_polys.append(
                     (names[i], geometries_GCS[i], geometries_EPSG3857[i], urls[i],
                      num_points[i]))
-                tile_logger.debug("Found intersecting dataset: "
+                tile_logger.info("Found intersecting dataset: "
                                   f"{names[i]} with {num_points[i]:,} points")
 
     tile_logger.info(f"{len(intersecting_polys)} intersecting polys in "
@@ -801,6 +801,7 @@ def get_3dep_data(zoom, x, y, grid_method, tile_logger):
                 tile_logger.info(f"Point cloud file size: {file_size_mb:.1f} MB")
 
                 # Estimate point count from file size (LAS/LAZ files are ~20-30 bytes per point)
+                # TODO: Why can't we count the actual number of points?
                 estimated_points = int(file_size / 25)  # Rough estimate
                 tile_logger.info(f"Estimated points from file size: {estimated_points:,}")
 
