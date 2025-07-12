@@ -72,7 +72,7 @@ The local test will:
 
 - ✅ Lambda function works correctly
 - ✅ API Gateway event parsing
-- ✅ Multiple grid methods (min, max, idw)
+- ✅ Multiple grid methods (min, idw)
 - ✅ Geospatial dependencies (PDAL, GDAL) are installed
 - ✅ LIDAR data download and processing
 - ✅ S3 integration and caching
@@ -88,17 +88,22 @@ This test verifies the Lambda function works in the exact same environment as AW
 
 ## Expected Output
 
+The test runs two scenarios:
+
+### 1. Normal tile request (Statue of Liberty area)
 ```text
-Testing Lambda function locally...
+============================================================
+Testing: Normal tile request (Statue of Liberty)
+============================================================
 Event: {
   "pathParameters": {
-    "grid_method": "idw",
+    "grid_method": "min",
     "zoom": "18",
-    "x": "77028",
-    "y": "97566"
+    "x": "77154",
+    "y": "98583.jpg"
   },
   "httpMethod": "GET",
-  "path": "/idw/18/77028/97566.jpg",
+  "path": "/min/18/77154/98583.jpg",
   "headers": {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
   }
@@ -107,14 +112,39 @@ Event: {
 Status Code: 200
 Headers: {'Content-Type': 'image/jpeg', 'Content-Encoding': 'base64', 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'GET, OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type', 'Cache-Control': 'public, max-age=86400'}
 ✅ Response is base64 encoded (tile data)
-✅ Tile saved as test_lambda_tile.jpg (37177 bytes)
+✅ Tile saved as test_lambda_tile.jpg (11620 bytes)
+```
+
+### 2. No data tile request (Null Island, outside US)
+```text
+============================================================
+Testing: No data tile request (Null Island, outside US)
+============================================================
+Event: {
+  "pathParameters": {
+    "grid_method": "idw",
+    "zoom": "18",
+    "x": "0",
+    "y": "0.jpg"
+  },
+  "httpMethod": "GET",
+  "path": "/idw/18/0/0.jpg",
+  "headers": {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+  }
+}
+✅ Lambda function executed successfully!
+Status Code: 302
+Headers: {'Location': 'https://your-cloudfront-domain.cloudfront.net/no_data.jpg', 'Cache-Control': 'public, max-age=86400', 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'GET, OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type'}
+✅ Redirect response (no data tile)
+Location: https://your-cloudfront-domain.cloudfront.net/no_data.jpg
 ```
 
 **Success indicators:**
 
-- Status Code: 200 (not 500)
-- Response is base64 encoded (tile data)
-- Tile file created with size > 0 bytes
+- Status Code: 200 (for valid tiles) or 302 (for no data)
+- Response is base64 encoded (tile data) or redirect (no data)
+- Tile file created with size > 0 bytes (for valid tiles)
 
 ## Container Architecture
 
