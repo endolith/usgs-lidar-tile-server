@@ -1296,12 +1296,12 @@ def embed_metadata_jpg(jpg_path: str, metadata: dict, tile_logger):
     lines = ["Sources:"]
     for source in sources:
         pts_str = _format_points(source["num_points"])
-        density_str = f"{source['density_pts_m2']} pts/m²"
+        density_str = f"{source['density_pts_m2']} pts/m2"
         lines.append(f"- {source['name']} ({pts_str}, {density_str})")
 
     lines.append("\nProcessing:")
-    lines.append(f"- Method: {metadata['grid_method']}")
-    lines.append(f"- Avg Density: {metadata['density_pts_m2']} pts/m²")
+    lines.append(f"- GDAL Method: {metadata['grid_method']}")
+    lines.append(f"- Avg Density: {metadata['density_pts_m2']} pts/m2")
     lines.append(f"- Elevation Range: {zmin:.0f}m to +{zmax:.0f}m")
 
     user_comment = "\n".join(lines)
@@ -1313,9 +1313,10 @@ def embed_metadata_jpg(jpg_path: str, metadata: dict, tile_logger):
     exif = exif_dict.setdefault("Exif", {})
 
     zeroth[piexif.ImageIFD.ImageDescription] = img_desc
-    zeroth[piexif.ImageIFD.Software] = f"usgs-lidar-tile-server version {os.environ['SERVER_VERSION']}"
+    zeroth[piexif.ImageIFD.Software] = f"usgs-lidar-tile-server (commit {os.environ['SERVER_VERSION']})"
     zeroth[piexif.ImageIFD.Copyright] = "Public Domain (USGS 3DEP)"
-    exif[piexif.ExifIFD.DateTime] = datetime.now().strftime("%Y:%m:%d %H:%M:%S")
+    exif[piexif.ExifIFD.DateTimeDigitized] = datetime.now().strftime("%Y:%m:%d %H:%M:%S")
+    # TODO: maybe use DateTimeOriginal for the date of the LIDAR data?
     exif[piexif.ExifIFD.UserComment] = user_comment.encode("utf-8")
 
     piexif.insert(piexif.dump(exif_dict), jpg_path)
