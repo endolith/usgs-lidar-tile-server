@@ -74,6 +74,8 @@ import os
 import pickle
 import sys
 import time
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
 
 import boto3
 import geopandas as gpd
@@ -88,6 +90,19 @@ from matplotlib.figure import Figure
 from scipy.ndimage import gaussian_filter
 from shapely.geometry import box
 from shapely.ops import transform
+
+
+@contextmanager
+def timed(operation_name, logger):
+    """Context manager for timing operations and logging the duration."""
+    start_time = time.time()
+    logger.info(f"{operation_name} started")
+    try:
+        yield
+    finally:
+        elapsed = time.time() - start_time
+        logger.info(f"{operation_name} completed in {elapsed:.3f}s")
+
 
 # Set environment variables for GDAL and PROJ in Lambda
 if os.getenv('AWS_LAMBDA_FUNCTION_NAME'):
@@ -675,7 +690,6 @@ def tile_to_aoi(zoom, x, y):
 
 
 def get_3dep_data(zoom, x, y, grid_method, tile_logger):
-    data_start_time = time.time()
     tile_logger.info("get_3dep_data started")
 
     reclassify = False
@@ -684,18 +698,15 @@ def get_3dep_data(zoom, x, y, grid_method, tile_logger):
     tile_logger.info(f"AOI bounds: {AOI_EPSG3857.bounds}")
 
     # Time the dataset intersection search
-    intersection_start = time.time()
     intersecting_polys = []
-    for i, geom in enumerate(geometries_EPSG3857):
-        if geom.intersects(AOI_EPSG3857):
-            intersecting_polys.append(
-                (names[i], geometries_GCS[i], geometries_EPSG3857[i], urls[i],
-                 num_points[i]))
-            tile_logger.debug("Found intersecting dataset: "
-                              f"{names[i]} with {num_points[i]:,} points")
-    intersection_time = time.time() - intersection_start
-    tile_logger.info("Dataset intersection search completed in "
-                     f"{intersection_time:.3f}s")
+    with timed("Dataset intersection search", tile_logger):
+        for i, geom in enumerate(geometries_EPSG3857):
+            if geom.intersects(AOI_EPSG3857):
+                intersecting_polys.append(
+                    (names[i], geometries_GCS[i], geometries_EPSG3857[i], urls[i],
+                     num_points[i]))
+                tile_logger.debug("Found intersecting dataset: "
+                                  f"{names[i]} with {num_points[i]:,} points")
 
     tile_logger.info(f"{len(intersecting_polys)} intersecting polys in "
                      "this region")
@@ -755,138 +766,116 @@ def get_3dep_data(zoom, x, y, grid_method, tile_logger):
         tile_logger.debug("Fetching point cloud data from AWS and saving "
                           f"as: {pc_filename}")
         # Ensure directory exists before saving
-        dir_creation_start = time.time()
-        os.makedirs(os.path.dirname(pc_filename), exist_ok=True)
-        dir_creation_time = time.time() - dir_creation_start
-        tile_logger.debug(f"Directory creation: {dir_creation_time:.3f}s")
+        with timed("Directory creation", tile_logger):
+            os.makedirs(os.path.dirname(pc_filename), exist_ok=True)
 
         # Build the PDAL pipeline
-        pipeline_build_start = time.time()
-        pc_pipeline = build_pdal_pipeline(
-            AOI_EPSG3857_wkt, usgs_3dep_datasets, pointcloud_resolution,
-            filterNoise=False, reclassify=reclassify, savePointCloud=True,
-            outCRS=3857, pc_outName=pc_filename[:-4], pc_outType='laz')
-        pipeline_build_time = time.time() - pipeline_build_start
-        tile_logger.debug(f"Pipeline configuration: {pipeline_build_time:.3f}s")
+        with timed("Pointcloud pipeline configuration", tile_logger):
+            pc_pipeline = build_pdal_pipeline(
+                AOI_EPSG3857_wkt, usgs_3dep_datasets, pointcloud_resolution,
+                filterNoise=False, reclassify=reclassify, savePointCloud=True,
+                outCRS=3857, pc_outName=pc_filename[:-4], pc_outType='laz')
 
     # SMRF reclassification needs every point in memory, so those runs use
     # execute(); otherwise execute_streaming() keeps memory use bounded.
     tile_logger.info("Executing pointcloud pipeline")
-    pc_pipeline_start = time.time()
-    if not os.path.exists(pc_filename):
-        # Create PDAL pipeline object
-        pipeline_creation_start = time.time()
-        pipeline = pdal.Pipeline(json.dumps(pc_pipeline))
-        pipeline_creation_time = time.time() - pipeline_creation_start
-        tile_logger.debug(f"PDAL pipeline creation: {pipeline_creation_time:.3f}s")
+    with timed("Point cloud pipeline", tile_logger):
+        if not os.path.exists(pc_filename):
+            # Create PDAL pipeline object
+            with timed("PDAL pipeline creation", tile_logger):
+                pipeline = pdal.Pipeline(json.dumps(pc_pipeline))
 
-        # Execute the pipeline
-        pipeline_execution_start = time.time()
-        if reclassify:
-            pipeline.execute()
+            # Execute the pipeline
+            pipeline_execution_start = time.time()
+            if reclassify:
+                pipeline.execute()
+            else:
+                pipeline.execute_streaming(chunk_size=1000000)
+            pipeline_execution_time = time.time() - pipeline_execution_start
+            tile_logger.info(f"PDAL pipeline execution: {pipeline_execution_time:.3f}s")
+
+            # Check file size to estimate data transfer and point count
+            try:
+                file_size = os.path.getsize(pc_filename)
+                file_size_mb = file_size / 1e6
+                tile_logger.info(f"Point cloud file size: {file_size_mb:.1f} MB")
+
+                # Estimate point count from file size (LAS/LAZ files are ~20-30 bytes per point)
+                estimated_points = int(file_size / 25)  # Rough estimate
+                tile_logger.info(f"Estimated points from file size: {estimated_points:,}")
+
+                if pipeline_execution_time > 0:
+                    transfer_rate = file_size_mb / pipeline_execution_time
+                    tile_logger.info(f"Effective transfer rate: {transfer_rate:.1f} MB/s")
+            except Exception as e:
+                tile_logger.debug(f"Could not get file size: {e}")
+
+            # Note: PDAL Python API doesn't provide detailed stats like the command-line version
+            # The pipeline execution time above includes all operations (download + processing)
+            tile_logger.info("Pipeline execution includes: downloading from AWS S3, filtering, reprojection, and saving")
         else:
-            pipeline.execute_streaming(chunk_size=1000000)
-        pipeline_execution_time = time.time() - pipeline_execution_start
-        tile_logger.info(f"PDAL pipeline execution: {pipeline_execution_time:.3f}s")
-
-        # Check file size to estimate data transfer and point count
-        try:
-            file_size = os.path.getsize(pc_filename)
-            file_size_mb = file_size / 1e6
-            tile_logger.info(f"Point cloud file size: {file_size_mb:.1f} MB")
-
-            # Estimate point count from file size (LAS/LAZ files are ~20-30 bytes per point)
-            estimated_points = int(file_size / 25)  # Rough estimate
-            tile_logger.info(f"Estimated points from file size: {estimated_points:,}")
-
-            if pipeline_execution_time > 0:
-                transfer_rate = file_size_mb / pipeline_execution_time
-                tile_logger.info(f"Effective transfer rate: {transfer_rate:.1f} MB/s")
-        except Exception as e:
-            tile_logger.debug(f"Could not get file size: {e}")
-
-        # Note: PDAL Python API doesn't provide detailed stats like the command-line version
-        # The pipeline execution time above includes all operations (download + processing)
-        tile_logger.info("Pipeline execution includes: downloading from AWS S3, filtering, reprojection, and saving")
-    else:
-        tile_logger.info("Using cached point cloud file")
-        # Get info about cached file
-        try:
-            file_size = os.path.getsize(pc_filename)
-            file_size_mb = file_size / 1e6
-            tile_logger.info(f"Cached point cloud file size: {file_size_mb:.1f} MB")
-        except Exception as e:
-            tile_logger.debug(f"Could not get cached file size: {e}")
-    pc_pipeline_time = time.time() - pc_pipeline_start
-    tile_logger.info("Point cloud pipeline completed in "
-                     f"{pc_pipeline_time:.3f}s")
+            tile_logger.info("Using cached point cloud file")
+            # Get info about cached file
+            try:
+                file_size = os.path.getsize(pc_filename)
+                file_size_mb = file_size / 1e6
+                tile_logger.info(f"Cached point cloud file size: {file_size_mb:.1f} MB")
+            except Exception as e:
+                tile_logger.debug(f"Could not get cached file size: {e}")
     tile_logger.debug("Done with point cloud pipeline")
 
     # Create DSM pipeline
     dsm_resolution = 0.5  # TODO: Vary with point cloud resolution?
-    dsm_pipeline_build_start = time.time()
-    dsm_pipeline = make_DEM_pipeline(
-        AOI_EPSG3857_wkt, usgs_3dep_datasets, pointcloud_resolution,
-        dsm_resolution, filterNoise=False, reclassify=reclassify, savePointCloud=False,
-        outCRS=3857, pc_outName=pc_filename[:-4], pc_outType='laz',
-        demType='dsm', gridMethod=grid_method,
-        dem_outName=dsm_filename[:-4], dem_outExt='tif', driver="GTiff")
-    dsm_pipeline_build_time = time.time() - dsm_pipeline_build_start
-    tile_logger.debug(f"DSM pipeline configuration: {dsm_pipeline_build_time:.3f}s")
-
+    with timed("DSM pipeline configuration", tile_logger):
+        dsm_pipeline = make_DEM_pipeline(
+            AOI_EPSG3857_wkt, usgs_3dep_datasets, pointcloud_resolution,
+            dsm_resolution, filterNoise=False, reclassify=reclassify, savePointCloud=False,
+            outCRS=3857, pc_outName=pc_filename[:-4], pc_outType='laz',
+            demType='dsm', gridMethod=grid_method,
+            dem_outName=dsm_filename[:-4], dem_outExt='tif', driver="GTiff")
     tile_logger.info("Executing DSM pipeline")
-    dsm_pipeline_start = time.time()
-    # Ensure directory exists before writing DSM
-    os.makedirs(os.path.dirname(dsm_filename), exist_ok=True)
+    with timed("DSM pipeline", tile_logger):
+        # Ensure directory exists before writing DSM
+        os.makedirs(os.path.dirname(dsm_filename), exist_ok=True)
 
-    # Create DSM pipeline object
-    dsm_pipeline_creation_start = time.time()
-    dsm_pipeline_obj = pdal.Pipeline(json.dumps(dsm_pipeline))
-    dsm_pipeline_creation_time = time.time() - dsm_pipeline_creation_start
-    tile_logger.debug(f"DSM pipeline creation: {dsm_pipeline_creation_time:.3f}s")
+        # Create DSM pipeline object
+        with timed("DSM pipeline creation", tile_logger):
+            dsm_pipeline_obj = pdal.Pipeline(json.dumps(dsm_pipeline))
 
-    # Execute the DSM pipeline
-    dsm_execution_start = time.time()
-    if reclassify:
-        dsm_pipeline_obj.execute()
-    else:
-        dsm_pipeline_obj.execute_streaming(chunk_size=1000000)
-    dsm_execution_time = time.time() - dsm_execution_start
-    tile_logger.info(f"DSM pipeline execution: {dsm_execution_time:.3f}s")
+        # Execute the DSM pipeline
+        with timed("DSM pipeline execution", tile_logger):
+            if reclassify:
+                dsm_pipeline_obj.execute()
+            else:
+                dsm_pipeline_obj.execute_streaming(chunk_size=1000000)
 
-    # Check DSM file size and properties
-    try:
-        dsm_file_size = os.path.getsize(dsm_filename)
-        dsm_file_size_mb = dsm_file_size / 1e6
-        tile_logger.info(f"DSM file size: {dsm_file_size_mb:.1f} MB")
+        # Check DSM file size and properties
+        try:
+            dsm_file_size = os.path.getsize(dsm_filename)
+            dsm_file_size_mb = dsm_file_size / 1e6
+            tile_logger.info(f"DSM file size: {dsm_file_size_mb:.1f} MB")
 
-        # Get DSM raster properties
-        dsm_raster = rio.open_rasterio(dsm_filename, masked=True)
-        dsm_shape = dsm_raster.shape
-        dsm_resolution = dsm_raster.rio.resolution()
-        # Note: DSM raster size (e.g., 306x307) is based on geographic area and resolution
-        # The final web tile will be resized to 256x256 pixels by matplotlib
-        tile_logger.info(f"DSM raster shape: {dsm_shape} (intermediate), resolution: {dsm_resolution}")
-        dsm_raster.close()
-    except Exception as e:
-        tile_logger.debug(f"Could not get DSM file info: {e}")
+            # Get DSM raster properties
+            dsm_raster = rio.open_rasterio(dsm_filename, masked=True)
+            dsm_shape = dsm_raster.shape
+            dsm_resolution = dsm_raster.rio.resolution()
+            # Note: DSM raster size (e.g., 306x307) is based on geographic area and resolution
+            # The final web tile will be resized to 256x256 pixels by matplotlib
+            tile_logger.info(f"DSM raster shape: {dsm_shape} (intermediate), resolution: {dsm_resolution}")
+            dsm_raster.close()
+        except Exception as e:
+            tile_logger.debug(f"Could not get DSM file info: {e}")
 
-    # Note: PDAL Python API doesn't provide detailed stats like the command-line version
-    # The DSM pipeline execution time above includes all operations (reading, gridding, raster creation)
-    tile_logger.info("DSM pipeline execution includes: reading point cloud, gridding to raster, and saving DSM")
+        # Note: PDAL Python API doesn't provide detailed stats like the command-line version
+        # The DSM pipeline execution time above includes all operations (reading, gridding, raster creation)
+        tile_logger.info("DSM pipeline execution includes: reading point cloud, gridding to raster, and saving DSM")
 
-    dsm_pipeline_time = time.time() - dsm_pipeline_start
-    tile_logger.info(f"DSM pipeline completed in {dsm_pipeline_time:.3f}s")
     tile_logger.debug("Done with DSM pipeline")
 
     # Read the DSM data
-    dsm_read_start = time.time()
-    dsm = rio.open_rasterio(dsm_filename, masked=True).squeeze()
-    dsm_read_time = time.time() - dsm_read_start
-    tile_logger.info(f"DSM reading completed in {dsm_read_time:.3f}s")
+    with timed("DSM reading", tile_logger):
+        dsm = rio.open_rasterio(dsm_filename, masked=True).squeeze()
 
-    data_total_time = time.time() - data_start_time
-    tile_logger.info(f"get_3dep_data total time: {data_total_time:.3f}s")
     return dsm
 
 
@@ -944,44 +933,38 @@ To cite this notebook:  Speed, C., Beckley, M., Crosby, C., & Nandigam, V. (2022
 
 
 def process_dsm(dsm, tile_logger):
-    process_start = time.time()
     tile_logger.info("process_dsm started")
 
     # Handle NaN or masked values in DSM
     dsm_filled = np.nan_to_num(dsm, nan=np.nanmean(dsm))
 
     # Apply a Gaussian filter to smooth the DSM
-    gaussian_start = time.time()
-    sigma = 5  # Adjust sigma to control the degree of smoothing
-    smoothed_dsm = gaussian_filter(dsm_filled, sigma=sigma)
-    gaussian_time = time.time() - gaussian_start
-    tile_logger.info(f"Gaussian filter completed in {gaussian_time:.3f}s")
+    with timed("Gaussian filter", tile_logger):
+        sigma = 5  # Adjust sigma to control the degree of smoothing
+        smoothed_dsm = gaussian_filter(dsm_filled, sigma=sigma)
+
 
     # Subtract the smoothed DSM from the original DSM to apply a high-pass filter
     high_pass_dsm = dsm_filled - smoothed_dsm
 
     # Calculate statistics for scaling
-    stats_start = time.time()
-    median = np.median(high_pass_dsm)
-    min_val = np.min(high_pass_dsm)
-    max_val = np.max(high_pass_dsm)
+    with timed("Statistics and scaling", tile_logger):
+        median = np.median(high_pass_dsm)
+        min_val = np.min(high_pass_dsm)
+        max_val = np.max(high_pass_dsm)
 
-    # Calculate the maximum deviation from median
-    max_deviation = max(abs(max_val - median), abs(median - min_val))
+        # Calculate the maximum deviation from median
+        max_deviation = max(abs(max_val - median), abs(median - min_val))
 
-    # Scale the values so median is 0.5 and max deviation maps to 0 or 1
-    scaled_dsm = 0.5 + (high_pass_dsm - median) / (2 * max_deviation)
+        # Scale the values so median is 0.5 and max deviation maps to 0 or 1
+        scaled_dsm = 0.5 + (high_pass_dsm - median) / (2 * max_deviation)
 
-    # Clip values to ensure they stay in [0,1] range
-    scaled_dsm = np.clip(scaled_dsm, 0, 1)
-    stats_time = time.time() - stats_start
-    tile_logger.info(f"Statistics and scaling completed in {stats_time:.3f}s")
+        # Clip values to ensure they stay in [0,1] range
+        scaled_dsm = np.clip(scaled_dsm, 0, 1)
 
     tile_logger.info(f"DSM stats - Min: {min_val:.2f}, Median: {median:.2f}, "
                      f"Max: {max_val:.2f}, Max deviation: {max_deviation:.2f}")
 
-    process_total_time = time.time() - process_start
-    tile_logger.info(f"process_dsm total time: {process_total_time:.3f}s")
     return scaled_dsm
 
 
@@ -1005,7 +988,6 @@ def get_tile_filename(grid_method, zoom, x, y):
 
 
 def save_tile_jpg(high_pass_dsm, zoom, x, y, grid_method, tile_logger, tile_size=256):
-    save_start = time.time()
     tile_logger.info("save_tile_jpg started")
 
     # TODO: These are not always square for some reason, but iD seems to
@@ -1016,16 +998,14 @@ def save_tile_jpg(high_pass_dsm, zoom, x, y, grid_method, tile_logger, tile_size
     tile_logger.debug(f"DSM data shape: {high_pass_dsm.shape} (will be resized to {tile_size}x{tile_size})")
 
     # Time the matplotlib figure creation and rendering
-    fig_start = time.time()
-    fig = Figure(figsize=(tile_size/100, tile_size/100), dpi=100)
-    canvas = FigureCanvasAgg(fig)
-    ax = fig.add_subplot(111)
+    with timed("Figure creation", tile_logger):
+        fig = Figure(figsize=(tile_size/100, tile_size/100), dpi=100)
+        canvas = FigureCanvasAgg(fig)
+        ax = fig.add_subplot(111)
 
-    ax.imshow(high_pass_dsm, cmap='gray', interpolation='nearest')
-    ax.axis('off')
-    fig.subplots_adjust(left=0, right=1, top=1, bottom=0, wspace=0, hspace=0)
-    fig_time = time.time() - fig_start
-    tile_logger.info(f"Figure creation completed in {fig_time:.3f}s")
+        ax.imshow(high_pass_dsm, cmap='gray', interpolation='nearest')
+        ax.axis('off')
+        fig.subplots_adjust(left=0, right=1, top=1, bottom=0, wspace=0, hspace=0)
 
     tile_filename = get_tile_filename(grid_method, zoom, x, y)
 
@@ -1033,16 +1013,13 @@ def save_tile_jpg(high_pass_dsm, zoom, x, y, grid_method, tile_logger, tile_size
     os.makedirs(os.path.dirname(tile_filename), exist_ok=True)
 
     # Time the JPG saving
-    jpg_start = time.time()
-    # Use matplotlib's built-in JPG output with quality control via pil_kwargs
-    canvas.print_jpg(tile_filename, pil_kwargs={'quality': 95,
-                                                'optimize': True})
-    jpg_time = time.time() - jpg_start
-    tile_logger.info(f"JPG saving completed in {jpg_time:.3f}s")
+    with timed("JPG saving", tile_logger):
+        # Use matplotlib's built-in JPG output with quality control via pil_kwargs
+        canvas.print_jpg(tile_filename, pil_kwargs={'quality': 95,
+                                                    'optimize': True})
+
     tile_logger.info(f"Tile saved as {tile_filename}")
 
-    save_total_time = time.time() - save_start
-    tile_logger.info(f"save_tile_jpg total time: {save_total_time:.3f}s")
     return tile_filename
 
 
@@ -1051,7 +1028,6 @@ def generate_tile(grid_method, zoom, x, y):
     Generate a tile for the given parameters.
     Returns the tile data as bytes or None if no data available.
     """
-    gen_start_time = time.time()
     # Create a logger with tile context so every message includes zoom/x/y
     tile_id = f"{zoom}/{x}/{y}"
     tile_logger = logging.LoggerAdapter(logger, {})
@@ -1064,7 +1040,7 @@ def generate_tile(grid_method, zoom, x, y):
 
     # TODO: Support lower zoom levels (but far more LIDAR data to deal with)
     if zoom not in {18, 19}:
-        return None, "Zoom level too low", 400
+        return None, "Zoom level not supported", 400
 
     tile_filename = get_tile_filename(grid_method, zoom, x, y)
     tile_logger.info(f"Checking for existing tile: {tile_filename}")
@@ -1094,21 +1070,14 @@ def generate_tile(grid_method, zoom, x, y):
         return None, "NO_DATA", 200
 
     tile_logger.info("Processing image")
-    image_start = time.time()
-    high_pass_dsm = process_dsm(dsm, tile_logger)
-    image_process_time = time.time() - image_start
-    tile_logger.info("Image processing completed in "
-                     f"{image_process_time:.3f}s")
+    with timed("Image processing", tile_logger):
+        high_pass_dsm = process_dsm(dsm, tile_logger)
 
-    save_start = time.time()
-    save_tile_jpg(high_pass_dsm, zoom, x, y, grid_method, tile_logger, 256)
-    save_time = time.time() - save_start
-    tile_logger.info(f"Tile save completed in {save_time:.3f}s")
+    with timed("Tile save", tile_logger):
+        save_tile_jpg(high_pass_dsm, zoom, x, y, grid_method, tile_logger, 256)
 
     # Read the generated tile
     with open(tile_filename, 'rb') as f:
-        gen_total_time = time.time() - gen_start_time
-        tile_logger.info(f"generate_tile total time: {gen_total_time:.3f}s")
         return f.read(), 'image/jpeg', 200
 
 
@@ -1136,10 +1105,8 @@ def lambda_handler(event, context):
     AWS Lambda handler for tile generation.
     Expects event with pathParameters containing grid_method, zoom, x, y
     """
-    import json
 
     # Start timing the entire request
-    start_time = time.time()
     logger.info("Lambda handler started")
 
     try:
@@ -1164,6 +1131,7 @@ def lambda_handler(event, context):
         # Split y coordinate and extension
         y_str, extension = y_with_ext.rsplit('.', 1)
 
+        # TODO: DRY all these 400 error responses
         # Validate y coordinate is a number
         if not y_str.isdigit():
             return {
@@ -1193,29 +1161,24 @@ def lambda_handler(event, context):
 
         # TODO: RACE CONDITION - Multiple Lambda invocations can generate the same tile simultaneously
         # This wastes compute resources. Need to implement proper distributed locking.
-        # See GitHub issue: [TODO: Add issue number]
-
-        tile_key = f"{grid_method}/{zoom}/{x}/{y}.jpg"
+        # See https://github.com/endolith/usgs-lidar-tile-server/issues/3
 
         # Generate the tile
-        tile_gen_start = time.time()
         logger.info("Starting tile generation")
-        tile_data, content_type, status_code = generate_tile(
-            grid_method, zoom, x, y)
-        tile_gen_time = time.time() - tile_gen_start
-        logger.info(f"Tile generation completed in {tile_gen_time:.3f}s")
+        with timed("Tile generation", logger):
+            tile_data, content_type, status_code = generate_tile(
+                grid_method, zoom, x, y)
 
         if tile_data is None:
             # Check if this is a "no data" case
             if content_type == "NO_DATA":
-                # Return a redirect to the no_data.jpg tile via CloudFront
-                # CloudFront domain must be configured via CLOUDFRONT_DOMAIN environment variable
-                # Set in AWS Lambda console: Configuration > Environment variables
-                # Set locally: export CLOUDFRONT_DOMAIN=your-domain.cloudfront.net
                 cloudfront_domain = os.environ.get('CLOUDFRONT_DOMAIN')
                 if not cloudfront_domain:
-                    raise ValueError("CLOUDFRONT_DOMAIN environment variable "
-                                     "must be set")
+                    raise ValueError(
+                        "CLOUDFRONT_DOMAIN environment variable must be set. "
+                        "Configure via CloudFront domain in AWS Lambda console: "
+                        "Configuration > Environment variables, or set locally: "
+                        "export CLOUDFRONT_DOMAIN=your-domain.cloudfront.net")
                 no_data_url = f"https://{cloudfront_domain}/no_data.jpg"
                 return {
                     'statusCode': 302,
@@ -1237,12 +1200,11 @@ def lambda_handler(event, context):
                 }
 
         # Save tile to S3 for future requests
+        tile_key = f"{grid_method}/{zoom}/{x}/{y}.jpg"
         save_tile_to_s3(tile_data, tile_key)
         logger.info(f"Lambda: Saved tile {tile_key} to S3")
 
         # Return the tile as base64 encoded data
-        total_time = time.time() - start_time
-        logger.info(f"Total Lambda execution time: {total_time:.3f}s")
         return {
             'statusCode': 200,
             'body': base64.b64encode(tile_data).decode('utf-8'),
