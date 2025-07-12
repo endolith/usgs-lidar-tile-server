@@ -1307,26 +1307,19 @@ def embed_metadata_jpg(jpg_path: str, metadata: dict, tile_logger):
     user_comment = "\n".join(lines)
 
     # ------------ Write EXIF ------------
-    try:
-        try:
-            exif_dict = piexif.load(jpg_path)
-        except Exception:
-            exif_dict = {"0th": {}, "Exif": {},
-                         "GPS": {}, "1st": {}, "thumbnail": None}
+    exif_dict = piexif.load(jpg_path)
 
-        zeroth = exif_dict.setdefault("0th", {})
-        exif = exif_dict.setdefault("Exif", {})
+    zeroth = exif_dict.setdefault("0th", {})
+    exif = exif_dict.setdefault("Exif", {})
 
-        zeroth[piexif.ImageIFD.ImageDescription] = img_desc
-        zeroth[piexif.ImageIFD.Software] = f"usgs-lidar-tile-server version {os.environ['SERVER_VERSION']}"
-        zeroth[piexif.ImageIFD.Copyright] = "Public Domain (USGS 3DEP)"
-        exif[piexif.ExifIFD.DateTime] = datetime.now().strftime("%Y:%m:%d %H:%M:%S")
-        exif[piexif.ExifIFD.UserComment] = user_comment.encode("utf-8")
+    zeroth[piexif.ImageIFD.ImageDescription] = img_desc
+    zeroth[piexif.ImageIFD.Software] = f"usgs-lidar-tile-server version {os.environ['SERVER_VERSION']}"
+    zeroth[piexif.ImageIFD.Copyright] = "Public Domain (USGS 3DEP)"
+    exif[piexif.ExifIFD.DateTime] = datetime.now().strftime("%Y:%m:%d %H:%M:%S")
+    exif[piexif.ExifIFD.UserComment] = user_comment.encode("utf-8")
 
-        piexif.insert(piexif.dump(exif_dict), jpg_path)
-        tile_logger.debug("EXIF metadata written")
-    except Exception as exc:
-        tile_logger.error(f"Failed to write EXIF metadata: {exc}")
+    piexif.insert(piexif.dump(exif_dict), jpg_path)
+    tile_logger.debug("EXIF metadata written")
 
 
 if __name__ == '__main__':
