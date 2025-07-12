@@ -705,7 +705,7 @@ def get_3dep_data(zoom, x, y, grid_method, tile_logger):
                 intersecting_polys.append(
                     (names[i], geometries_GCS[i], geometries_EPSG3857[i], urls[i],
                      num_points[i]))
-                tile_logger.debug("Found intersecting dataset: "
+                tile_logger.info("Found intersecting dataset: "
                                   f"{names[i]} with {num_points[i]:,} points")
 
     tile_logger.info(f"{len(intersecting_polys)} intersecting polys in "
