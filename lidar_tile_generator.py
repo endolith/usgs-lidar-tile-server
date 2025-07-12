@@ -801,6 +801,7 @@ def get_3dep_data(zoom, x, y, grid_method, tile_logger):
                 tile_logger.info(f"Point cloud file size: {file_size_mb:.1f} MB")
 
                 # Estimate point count from file size (LAS/LAZ files are ~20-30 bytes per point)
+                # TODO: Why can't we count the actual number of points?
                 estimated_points = int(file_size / 25)  # Rough estimate
                 tile_logger.info(f"Estimated points from file size: {estimated_points:,}")
 
