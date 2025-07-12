@@ -17,3 +17,5 @@ dependencies:
   - flask=3.1.0
   - python-pdal=3.2.2
   - pip
+  - pip:
+    - piexif==1.1.3
