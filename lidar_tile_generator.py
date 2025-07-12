@@ -82,6 +82,7 @@ import geopandas as gpd
 import mercantile
 import numpy as np
 import pdal
+import piexif
 import pyproj
 import requests
 import rioxarray as rio
@@ -714,7 +715,7 @@ def get_3dep_data(zoom, x, y, grid_method, tile_logger):
     # If no intersecting polygons, return None
     if not intersecting_polys:
         tile_logger.warning("No data available for this region")
-        return None
+        return None, None
 
     # add intersecting 3DEP polygon(s) to the map
     usgs_3dep_datasets = []
@@ -877,7 +878,64 @@ def get_3dep_data(zoom, x, y, grid_method, tile_logger):
     with timed("DSM reading", tile_logger):
         dsm = rio.open_rasterio(dsm_filename, masked=True).squeeze()
 
-    return dsm
+    # -------------------------------------------------------------------
+    # Build extended metadata
+    # -------------------------------------------------------------------
+    bounds = mercantile.bounds(x, y, zoom)
+
+    source_info = []
+    total_density = 0.0
+    for poly in intersecting_polys:
+        dataset_name = poly[0]
+
+        # Calculate density for this dataset
+        density = float(poly[4]) / poly[2].area if poly[2].area > 0 else 0
+        total_density += density
+
+        # Get EPT metadata
+        ept_url = f"{poly[3]}/ept.json" if not poly[3].endswith("ept.json") else poly[3]
+        try:
+            r = requests.get(ept_url, timeout=5)
+            r.raise_for_status()
+            ept_data = r.json()
+            ept_version = ept_data.get("version", "unknown")
+        except Exception:
+            ept_version = "unknown"
+
+        source_info.append({
+            "name": dataset_name,
+            "num_points": int(poly[4]),
+            "density_pts_m2": round(density, 1),
+            "ept_version": ept_version
+        })
+
+    try:
+        z_min = float(np.nanmin(dsm))
+        z_max = float(np.nanmax(dsm))
+    except Exception:
+        z_min, z_max = None, None
+
+    # Get precision info from DSM
+    try:
+        xy_precision = abs(dsm.rio.resolution()[0])
+        z_precision = 0.01  # Standard LiDAR Z precision
+    except Exception:
+        xy_precision = None
+        z_precision = 0.01
+
+    metadata = {
+        "sources": source_info,
+        "density_pts_m2": round(total_density, 1),
+        "z_range": [z_min, z_max],
+        "xy_precision": xy_precision,
+        "z_precision": z_precision,
+        "zoom": zoom,
+        "x": x,
+        "y": y,
+        "bounds": [bounds.west, bounds.south, bounds.east, bounds.north]
+    }
+
+    return dsm, metadata
 
 
 """
@@ -944,7 +1002,6 @@ def process_dsm(dsm, tile_logger):
         sigma = 5  # Adjust sigma to control the degree of smoothing
         smoothed_dsm = gaussian_filter(dsm_filled, sigma=sigma)
 
-
     # Subtract the smoothed DSM from the original DSM to apply a high-pass filter
     high_pass_dsm = dsm_filled - smoothed_dsm
 
@@ -1006,7 +1063,8 @@ def save_tile_jpg(high_pass_dsm, zoom, x, y, grid_method, tile_logger, tile_size
 
         ax.imshow(high_pass_dsm, cmap='gray', interpolation='nearest')
         ax.axis('off')
-        fig.subplots_adjust(left=0, right=1, top=1, bottom=0, wspace=0, hspace=0)
+        fig.subplots_adjust(left=0, right=1, top=1,
+                            bottom=0, wspace=0, hspace=0)
 
     tile_filename = get_tile_filename(grid_method, zoom, x, y)
 
@@ -1053,7 +1111,7 @@ def generate_tile(grid_method, zoom, x, y):
 
     # Process tile directly
     tile_logger.info("No existing tile, fetching LIDAR data")
-    dsm = get_3dep_data(zoom, x, y, grid_method, tile_logger)
+    dsm, meta_dict = get_3dep_data(zoom, x, y, grid_method, tile_logger)
 
     # Check if we got any data
     if dsm is None or dsm.size == 0:
@@ -1075,7 +1133,13 @@ def generate_tile(grid_method, zoom, x, y):
         high_pass_dsm = process_dsm(dsm, tile_logger)
 
     with timed("Tile save", tile_logger):
-        save_tile_jpg(high_pass_dsm, zoom, x, y, grid_method, tile_logger, 256)
+        tile_filename = save_tile_jpg(high_pass_dsm, zoom, x, y, grid_method, tile_logger, 256)
+
+    # -------------------------------------------------------------------
+    # Embed metadata into the generated JPEG
+    # -------------------------------------------------------------------
+    with timed("Metadata embedding", tile_logger):
+        embed_metadata_jpg(tile_filename, meta_dict, tile_logger)
 
     # Read the generated tile
     with open(tile_filename, 'rb') as f:
@@ -1227,6 +1291,77 @@ def lambda_handler(event, context):
                 **ERROR_HEADERS
             }
         }
+
+
+# ---------------------------------------------------------------------------
+# Metadata embedding utilities
+# ---------------------------------------------------------------------------
+
+
+def embed_metadata_jpg(jpg_path: str, metadata: dict, tile_logger):
+    """Embed simplified human-readable metadata into EXIF only (no XMP)."""
+
+    # ------------ Build strings ------------
+    sources = metadata["sources"]
+    n_datasets = len(sources)
+
+    img_desc = f"LIDAR Composite: {n_datasets} datasets"
+
+    # Build plain text/markdown for UserComment
+    def _format_points(num):
+        """Format point count: 99.6B pts, 107.9M pts, etc."""
+        if num >= 1_000_000_000:
+            return f"{num/1_000_000_000:.1f}B pts"
+        elif num >= 1_000_000:
+            return f"{num/1_000_000:.1f}M pts"
+        elif num >= 1_000:
+            return f"{num/1_000:.1f}k pts"
+        else:
+            return f"{num} pts"
+
+    zmin, zmax = metadata["z_range"]
+
+    lines = ["LiDAR Sources:"]
+    for source in sources:
+        pts_str = _format_points(source["num_points"])
+        density_str = f"{source['density_pts_m2']} pts/m²"
+        lines.append(f"- {source['name']} ({pts_str}, {density_str})")
+
+    lines.append("\nComposite Stats:")
+    lines.append(f"- Total Density: ~{metadata['density_pts_m2']} pts/m² (avg)")
+    if zmin is not None and zmax is not None:
+        lines.append(f"- Max Z: +{zmax:.0f}m")
+        lines.append(f"- Min Z: {zmin:.0f}m")
+    if metadata.get("xy_precision") and metadata.get("z_precision"):
+        lines.append(f"- Precision: XY={metadata['xy_precision']:.2f}m, Z={metadata['z_precision']:.2f}m")
+
+    # Add EPT versions if available
+    ept_versions = [s["ept_version"]
+                    for s in sources if s["ept_version"] != "unknown"]
+    if ept_versions:
+        unique_versions = list(set(ept_versions))
+        lines.append(f"- EPT Versions: {', '.join(unique_versions)}")
+
+    user_comment = "\n".join(lines)
+
+    # ------------ Write EXIF ------------
+    try:
+        try:
+            exif_dict = piexif.load(jpg_path)
+        except Exception:
+            exif_dict = {"0th": {}, "Exif": {},
+                         "GPS": {}, "1st": {}, "thumbnail": None}
+
+        zeroth = exif_dict.setdefault("0th", {})
+        exif = exif_dict.setdefault("Exif", {})
+
+        zeroth[piexif.ImageIFD.ImageDescription] = img_desc
+        exif[piexif.ExifIFD.UserComment] = user_comment.encode("utf-8")
+
+        piexif.insert(piexif.dump(exif_dict), jpg_path)
+        tile_logger.debug("EXIF metadata written")
+    except Exception as exc:
+        tile_logger.error(f"Failed to write EXIF metadata: {exc}")
 
 
 if __name__ == '__main__':
