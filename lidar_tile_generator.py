@@ -1302,7 +1302,11 @@ def embed_metadata_jpg(jpg_path: str, metadata: dict, tile_logger):
     lines.append("\nProcessing:")
     lines.append(f"- GDAL Method: {metadata['grid_method']}")
     lines.append(f"- Avg Density: {metadata['density_pts_m2']} pts/m2")
-    lines.append(f"- Elevation Range: {zmin:.0f}m to +{zmax:.0f}m")
+    # Format elevation range with consistent sign display
+    # Both min and max can be positive or negative (relative to sea level)
+    zmin_str = f"{zmin:+.0f}m" if zmin >= 0 else f"{zmin:.0f}m"
+    zmax_str = f"{zmax:+.0f}m" if zmax >= 0 else f"{zmax:.0f}m"
+    lines.append(f"- Elevation Range: {zmin_str} to {zmax_str}")
 
     user_comment = "\n".join(lines)
 
