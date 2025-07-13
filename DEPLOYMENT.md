@@ -220,6 +220,7 @@ The tile server uses a serverless architecture:
 Before deploying, test locally using the Runtime Interface Emulator:
 
 1. **Set environment variables** (PowerShell):
+
    ```powershell
    $env:AWS_ACCESS_KEY_ID="your_access_key_id"
    $env:AWS_SECRET_ACCESS_KEY="your_secret_access_key"
@@ -227,6 +228,7 @@ Before deploying, test locally using the Runtime Interface Emulator:
    ```
 
 2. **Run local test**:
+
    ```bash
    test_lambda.bat
    ```

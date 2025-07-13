@@ -72,7 +72,7 @@ The local test will:
 
 - ✅ Lambda function works correctly
 - ✅ API Gateway event parsing
-- ✅ Multiple grid methods (min, idw)
+- ✅ All GDAL grid methods (min, max, idw, mean, count, stdev)
 - ✅ Geospatial dependencies (PDAL, GDAL) are installed
 - ✅ LIDAR data download and processing
 - ✅ S3 integration and caching
@@ -88,63 +88,30 @@ This test verifies the Lambda function works in the exact same environment as AW
 
 ## Expected Output
 
-The test runs two scenarios:
+The test runs multiple scenarios:
 
-### 1. Normal tile request (Statue of Liberty area)
-```text
-============================================================
-Testing: Normal tile request (Statue of Liberty)
-============================================================
-Event: {
-  "pathParameters": {
-    "grid_method": "min",
-    "zoom": "18",
-    "x": "77154",
-    "y": "98583.jpg"
-  },
-  "httpMethod": "GET",
-  "path": "/min/18/77154/98583.jpg",
-  "headers": {
-    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
-  }
-}
-✅ Lambda function executed successfully!
-Status Code: 200
-Headers: {'Content-Type': 'image/jpeg', 'Content-Encoding': 'base64', 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'GET, OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type', 'Cache-Control': 'public, max-age=86400'}
-✅ Response is base64 encoded (tile data)
-✅ Tile saved as test_lambda_tile.jpg (11620 bytes)
-```
+### 1. Normal tile requests (Statue of Liberty area)
+
+Tests all six GDAL grid methods:
+
+- **min**: Minimum elevation values
+- **max**: Maximum elevation values
+- **idw**: Inverse Distance Weighted interpolation
+- **mean**: Average elevation values
+- **count**: Number of points per cell
+- **stdev**: Standard deviation of elevation values
+
+Each method generates a unique tile file (e.g., `test_lambda_tile_min.jpg`, `test_lambda_tile_max.jpg`, etc.)
 
 ### 2. No data tile request (Null Island, outside US)
-```text
-============================================================
-Testing: No data tile request (Null Island, outside US)
-============================================================
-Event: {
-  "pathParameters": {
-    "grid_method": "idw",
-    "zoom": "18",
-    "x": "0",
-    "y": "0.jpg"
-  },
-  "httpMethod": "GET",
-  "path": "/idw/18/0/0.jpg",
-  "headers": {
-    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
-  }
-}
-✅ Lambda function executed successfully!
-Status Code: 302
-Headers: {'Location': 'https://your-cloudfront-domain.cloudfront.net/no_data.jpg', 'Cache-Control': 'public, max-age=86400', 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'GET, OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type'}
-✅ Redirect response (no data tile)
-Location: https://your-cloudfront-domain.cloudfront.net/no_data.jpg
-```
+
+Tests the no-data redirect functionality for areas without LIDAR coverage.
 
 **Success indicators:**
 
 - Status Code: 200 (for valid tiles) or 302 (for no data)
 - Response is base64 encoded (tile data) or redirect (no data)
-- Tile file created with size > 0 bytes (for valid tiles)
+- Six unique tile files created with size > 0 bytes (one for each grid method)
 
 ## Container Architecture
 
@@ -288,7 +255,12 @@ docker-compose run shell
 
 ## Files Created
 
-- `test_lambda_tile.jpg` - Generated test tile
+- `test_lambda_tile_min.jpg` - Generated test tile (minimum elevation)
+- `test_lambda_tile_max.jpg` - Generated test tile (maximum elevation)
+- `test_lambda_tile_idw.jpg` - Generated test tile (inverse distance weighted)
+- `test_lambda_tile_mean.jpg` - Generated test tile (average elevation)
+- `test_lambda_tile_count.jpg` - Generated test tile (point count)
+- `test_lambda_tile_stdev.jpg` - Generated test tile (standard deviation)
 - Docker images (can be cleaned up with `docker system prune`)
 
 ## Next Steps

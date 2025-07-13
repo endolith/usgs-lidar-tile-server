@@ -12,40 +12,45 @@ def test_lambda_local():
     """Test the Lambda function running locally with RIE"""
 
     # Test events
-    test_events = [
-        {
-            "name": "Normal tile request (Statue of Liberty)",
+    test_events = []
+
+    # Add test cases for each GDAL grid method
+    grid_methods = ['min', 'max', 'idw', 'mean', 'count', 'stdev']
+    for method in grid_methods:
+        test_events.append({
+            "name": f"Normal tile request - {method} method (Statue of Liberty)",
             "event": {
                 "pathParameters": {
-                    "grid_method": "min",
+                    "grid_method": method,
                     "zoom": "18",
                     "x": "77154",
                     "y": "98583.jpg"
                 },
                 "httpMethod": "GET",
-                "path": "/min/18/77154/98583.jpg",
+                "path": f"/{method}/18/77154/98583.jpg",
                 "headers": {
                     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
                 }
             }
-        },
-        {
-            "name": "No data tile request (Null Island, outside US)",
-            "event": {
-                "pathParameters": {
-                    "grid_method": "idw",
-                    "zoom": "18",
-                    "x": "0",
-                    "y": "0.jpg"
-                },
-                "httpMethod": "GET",
-                "path": "/idw/18/0/0.jpg",
-                "headers": {
-                    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
-                }
+        })
+
+    # Add no-data test case
+    test_events.append({
+        "name": "No data tile request (Null Island, outside US)",
+        "event": {
+            "pathParameters": {
+                "grid_method": "idw",
+                "zoom": "18",
+                "x": "0",
+                "y": "0.jpg"
+            },
+            "httpMethod": "GET",
+            "path": "/idw/18/0/0.jpg",
+            "headers": {
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
             }
         }
-    ]
+    })
 
     for test_case in test_events:
         test_name = test_case["name"]
@@ -75,10 +80,12 @@ def test_lambda_local():
                     # Decode and save the tile
                     import base64
                     tile_data = base64.b64decode(result['body'])
-                    with open('test_lambda_tile.jpg', 'wb') as f:
+                    # Save with method name in filename
+                    grid_method = test_event['pathParameters']['grid_method']
+                    filename = f'test_lambda_tile_{grid_method}.jpg'
+                    with open(filename, 'wb') as f:
                         f.write(tile_data)
-                    print("✅ Tile saved as test_lambda_tile.jpg "
-                          f"({len(tile_data)} bytes)")
+                    print(f"✅ Tile saved as {filename} ({len(tile_data)} bytes)")
                 elif result.get('statusCode') == 302:
                     print(f"✅ Redirect response (no data tile)")
                     print("Location: "
