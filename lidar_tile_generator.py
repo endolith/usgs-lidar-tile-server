@@ -896,14 +896,16 @@ def get_3dep_data(zoom, x, y, grid_method, tile_logger):
             "density_pts_m2": round(density, 1)
         })
 
-    # Get elevation range from DSM
+    # Get elevation statistics from DSM
     z_min = float(np.nanmin(dsm))
     z_max = float(np.nanmax(dsm))
+    z_median = float(np.nanmedian(dsm))
 
     metadata = {
         "sources": source_info,
         "density_pts_m2": round(total_density, 1),
         "z_range": [z_min, z_max],
+        "z_median": z_median,
         "grid_method": grid_method
     }
 
@@ -1302,11 +1304,14 @@ def embed_metadata_jpg(jpg_path: str, metadata: dict, tile_logger):
     lines.append("\nProcessing:")
     lines.append(f"- GDAL Method: {metadata['grid_method']}")
     lines.append(f"- Avg Density: {metadata['density_pts_m2']} pts/m2")
-    # Format elevation range with consistent sign display
-    # Both min and max can be positive or negative (relative to sea level)
+    # Format elevation statistics with consistent sign display
+    # All values can be positive or negative (relative to sea level)
     zmin_str = f"{zmin:+.0f}m" if zmin >= 0 else f"{zmin:.0f}m"
     zmax_str = f"{zmax:+.0f}m" if zmax >= 0 else f"{zmax:.0f}m"
+    zmedian = metadata["z_median"]
+    zmedian_str = f"{zmedian:+.0f}m" if zmedian >= 0 else f"{zmedian:.0f}m"
     lines.append(f"- Elevation Range: {zmin_str} to {zmax_str}")
+    lines.append(f"- Median Elevation: {zmedian_str}")
 
     user_comment = "\n".join(lines)
 
