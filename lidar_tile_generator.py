@@ -1331,7 +1331,7 @@ def embed_metadata_jpg(jpg_path: str, metadata: dict, tile_logger):
         exif = exif_dict.setdefault("Exif", {})
 
         zeroth[piexif.ImageIFD.ImageDescription] = img_desc
-        zeroth[piexif.ImageIFD.Software] = "usgs-lidar-tile-server version 67e2b012"
+        zeroth[piexif.ImageIFD.Software] = f"usgs-lidar-tile-server version {os.environ['SERVER_VERSION']}"
         zeroth[piexif.ImageIFD.Copyright] = "Public Domain (USGS 3DEP)"
         exif[piexif.ExifIFD.DateTime] = datetime.now().strftime("%Y:%m:%d %H:%M:%S")
         exif[piexif.ExifIFD.UserComment] = user_comment.encode("utf-8")
