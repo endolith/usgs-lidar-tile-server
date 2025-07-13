@@ -4,14 +4,14 @@ Python-based Lambda function that downloads and processes USGS 3DEP LIDAR point 
 
 ## Features
 
-- 🗺️ **Web mapping tiles**: 256x256 JPG tiles in standard web mapping format
-- 🌍 **USGS 3DEP data**: Based on raw LIDAR point cloud data
-  - 📊 **Multiple methods**: Support for min, max, mean, IDW, count, and stdev gridding
-- 🚀 **Serverless**: AWS Lambda with automatic scaling
-  - 🐳 **Container-based**: Simple deployment using Docker containers
-- 💾 **S3 caching**: Tiles cached in S3 for fast subsequent access
-- ✅ **Flexible format support**: API Gateway passes full path including extensions, Lambda validates formats
-- 🔄 **No-data handling**: Automatic redirects to explanatory tile for areas without LIDAR data
+- **Web mapping tiles**: 256x256 JPG tiles in standard web mapping format
+- **USGS 3DEP data**: Processes raw LIDAR point cloud data
+  - **Multiple gridding methods**: min, max, mean, IDW, count, stdev
+  - **EXIF metadata**: Dataset information and elevation statistics embedded in tiles
+- **Serverless**: AWS Lambda with automatic scaling
+  - **Container-based**: Docker deployment
+- **S3 caching**: Tiles cached for subsequent access
+- **No-data handling**: Redirects to explanatory tile for areas without LIDAR data
 
 ## Disclaimer
 
@@ -90,6 +90,19 @@ Where:
 - `x`, `y`: Tile coordinates
 
 Example: `/idw/18/77050/12321.jpg`
+
+## Tile Metadata
+
+Tiles include EXIF metadata with: server image git commit hash, datasets used to create the tile, point density, elevation statistics, timestamp of tile generation
+
+## Grid Methods
+
+- **`min`**: Lowest elevation in each grid cell (ground level or buildings hidden by vegetation)
+- **`max`**: Highest elevation in each grid cell (buildings not covered by vegetation)
+- **`mean`**: Average elevation in each grid cell
+- **`idw`**: Inverse Distance Weighted interpolation
+- **`count`**: Number of LIDAR points in each grid cell
+- **`stdev`**: Elevation standard deviation in each grid cell (vertical features shown as bright lines)
 
 ## Coordinate System
 
