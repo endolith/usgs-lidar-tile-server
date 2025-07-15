@@ -67,12 +67,12 @@ For ease-of-use, it is suggested to launch and execute these notebooks on <a hre
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/OpenTopography/OT_3DEP_Workflows/blob/main/notebooks/01_3DEP_Generate_DEM_User_AOI.ipynb)
 """
 
-import io
 import json
 import math
 import os
 import pickle
 
+import boto3
 import geopandas as gpd
 import mercantile
 import numpy as np
@@ -80,13 +80,34 @@ import pdal
 import pyproj
 import requests
 import rioxarray as rio
-from flask import Flask, Response, send_file
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
 from rasterio.enums import Resampling
 from scipy.ndimage import gaussian_filter
 from shapely.geometry import box
 from shapely.ops import transform
+
+# S3 setup for Lambda
+s3 = boto3.client('s3')
+BUCKET_NAME = os.environ.get('S3_BUCKET_NAME', 'endolith-usgs-lidar-tiles')
+
+# Common headers for tile responses
+# Cache for 24 hours during development
+# TODO: change to 'public, max-age=31536000' (1 year) for production
+# since LIDAR data is static and won't change
+TILE_HEADERS = {
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Methods': 'GET, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type',
+    'Cache-Control': 'public, max-age=86400'  # Cache for 24 hours
+}
+
+# Basic headers for error responses (no caching, just CORS)
+ERROR_HEADERS = {
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Methods': 'GET, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type'
+}
 
 """
 **If using Option 1 (Google Colab), proceed to Library Imports**
@@ -659,8 +680,14 @@ def get_3dep_data(zoom, x, y, grid_method):
     print(f'{zoom}/{x}/{y}: Using full resolution with approximately '
           f'{int(math.ceil(num_pts_est/1e6)*1e6):,} points.')
 
-    pc_filename = f"pointclouds/{zoom}/{x}/{y}.laz"
-    dsm_filename = f"dsms/{grid_method}/{zoom}/{x}/{y}.tif"
+    # Use /tmp for Lambda ephemeral storage, or local paths for development
+    if os.getenv('AWS_LAMBDA_FUNCTION_NAME'):
+        base_path = '/tmp'
+    else:
+        base_path = '.'
+
+    pc_filename = f"{base_path}/pointclouds/{zoom}/{x}/{y}.laz"
+    dsm_filename = f"{base_path}/dsms/{grid_method}/{zoom}/{x}/{y}.tif"
 
     if os.path.exists(pc_filename):
         print(f"{zoom}/{x}/{y}: Using existing point cloud data: {pc_filename}")
@@ -804,9 +831,16 @@ def get_tile_filename(grid_method, zoom, x, y):
     center_lat = (bounds.north + bounds.south) / 2
     center_lon = (bounds.east + bounds.west) / 2
     print(f"Tile {zoom}/{x}/{y} center: {center_lat:.6f}, {center_lon:.6f}")
+
+    # Use /tmp for Lambda ephemeral storage, or local paths for development
+    if os.getenv('AWS_LAMBDA_FUNCTION_NAME'):
+        base_path = '/tmp'
+    else:
+        base_path = '.'
+
     # Use folder structure that matches URL:
-    # http://server/tiles/{grid_method}/{zoom}/{x}/{y}.jpg
-    return f'tiles/{grid_method}/{zoom}/{x}/{y}.jpg'
+    # http://server/{grid_method}/{zoom}/{x}/{y}.jpg
+    return f'{base_path}/{grid_method}/{zoom}/{x}/{y}.jpg'
 
 
 def save_tile_jpg(high_pass_dsm, zoom, x, y, grid_method, tile_size=256):
@@ -833,27 +867,6 @@ def save_tile_jpg(high_pass_dsm, zoom, x, y, grid_method, tile_size=256):
 
     print(f"{zoom}/{x}/{y}: Tile saved as {tile_filename}")
     return tile_filename
-
-
-app = Flask(__name__)
-
-# Common headers for tile responses
-# Cache for 24 hours during development
-# TODO: change to 'public, max-age=31536000' (1 year) for production
-# since LIDAR data is static and won't change
-TILE_HEADERS = {
-    'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Methods': 'GET, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type',
-    'Cache-Control': 'public, max-age=86400'  # Cache for 24 hours
-}
-
-# Basic headers for error responses (no caching, just CORS)
-ERROR_HEADERS = {
-    'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Methods': 'GET, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type'
-}
 
 
 def generate_tile(grid_method, zoom, x, y):
@@ -891,31 +904,23 @@ def generate_tile(grid_method, zoom, x, y):
         return f.read(), 'image/jpeg', 200
 
 
-@app.route('/')
-def index():
-    """Serve documentation page for the LIDAR tile server."""
-    with open('tiles/index.html', 'r', encoding='utf-8') as f:
-        return f.read()
+def tile_exists_in_s3(key):
+    """Check if a tile exists in S3."""
+    try:
+        s3.head_object(Bucket=BUCKET_NAME, Key=key)
+        return True
+    except:
+        return False
 
 
-@app.route('/tiles/<string:grid_method>/<int:zoom>/<int:x>/<int:y>.jpg')
-def serve_tile(grid_method, zoom, x, y):
-    tile_data, content_type, status_code = generate_tile(
-        grid_method, zoom, x, y)
-
-    if tile_data is None:
-        # Return error response with proper headers
-        return Response(content_type, status=status_code, headers=ERROR_HEADERS)
-
-    response = send_file(
-        io.BytesIO(tile_data),
-        mimetype=content_type
+def save_tile_to_s3(tile_data, key):
+    """Save tile data to S3."""
+    s3.put_object(
+        Bucket=BUCKET_NAME,
+        Key=key,
+        Body=tile_data,
+        ContentType='image/jpeg'
     )
-
-    # Add CORS headers for web mapping applications
-    response.headers.update(TILE_HEADERS)
-
-    return response
 
 
 def lambda_handler(event, context):
@@ -926,6 +931,13 @@ def lambda_handler(event, context):
     import base64
     import json
 
+    # Explain the warnings that will appear
+    print("="*60)
+    print("NOTE: You may see PDAL warnings about 'draco' plugin not found.")
+    print("These warnings are harmless - draco is an optional compression")
+    print("plugin that PDAL can use but isn't required for our tile generation.")
+    print("="*60)
+
     try:
         # Extract parameters from API Gateway event
         path_params = event.get('pathParameters', {})
@@ -935,6 +947,17 @@ def lambda_handler(event, context):
         y = int(path_params.get('y'))
 
         print(f"Lambda: Generating tile {grid_method}/{zoom}/{x}/{y}")
+
+        # Check if tile already exists in S3
+        tile_key = f"{grid_method}/{zoom}/{x}/{y}.jpg"
+        if tile_exists_in_s3(tile_key):
+            print(f"Lambda: Tile {tile_key} already exists in S3")
+            # TODO: Return redirect to S3 or fetch and return the tile
+            # For now, regenerate to avoid CloudFront/S3 consistency issues
+            pass
+
+        # TODO: RACE CONDITION - Multiple Lambda invocations can generate the same tile simultaneously
+        # This wastes compute resources. Consider implementing distributed locking or S3 conditional writes.
 
         # Generate the tile
         tile_data, content_type, status_code = generate_tile(
@@ -949,6 +972,10 @@ def lambda_handler(event, context):
                     **ERROR_HEADERS
                 }
             }
+
+        # Save tile to S3 for future requests
+        save_tile_to_s3(tile_data, tile_key)
+        print(f"Lambda: Saved tile {tile_key} to S3")
 
         # Return the tile as base64 encoded data
         return {
@@ -975,28 +1002,35 @@ def lambda_handler(event, context):
 
 
 if __name__ == '__main__':
-    # Create base directories if they don't exist
-    base_dirs = ['tiles', 'dsms', 'pointclouds']
-    for dir in base_dirs:
-        if not os.path.exists(dir):
-            os.makedirs(dir)
-            print(f"Created directory: {dir}")
+    # This is only for local development - Lambda doesn't need these directories
+    # since it uses ephemeral storage and files are lost between invocations
 
-    # Create subdirectories for each grid method
-    grid_methods = ['min', 'max', 'mean', 'idw']
-    for method in grid_methods:
-        # Create tiles/{method} directory
-        tiles_subdir = f'tiles/{method}'
-        if not os.path.exists(tiles_subdir):
-            os.makedirs(tiles_subdir)
-            print(f"Created directory: {tiles_subdir}")
+    # For local development, create directories if they don't exist
+    if os.getenv('AWS_LAMBDA_FUNCTION_NAME') is None:
+        print("Local development mode - creating directories...")
 
-        # Create dsms/{method} directory
-        dsms_subdir = f'dsms/{method}'
-        if not os.path.exists(dsms_subdir):
-            os.makedirs(dsms_subdir)
-            print(f"Created directory: {dsms_subdir}")
+        # Create base directories if they don't exist
+        base_dirs = ['dsms', 'pointclouds']
+        for dir in base_dirs:
+            if not os.path.exists(dir):
+                os.makedirs(dir)
+                print(f"Created directory: {dir}")
 
-    # Run HTTPS server with mkcert certificates
-    app.run(host='0.0.0.0', port=5000, debug=True,
-            ssl_context=('cert.pem', 'key.pem'))
+        # Create subdirectories for each grid method
+        grid_methods = ['min', 'max', 'mean', 'idw']
+        for method in grid_methods:
+            # Create {method} directory for tiles
+            tiles_subdir = f'{method}'
+            if not os.path.exists(tiles_subdir):
+                os.makedirs(tiles_subdir)
+                print(f"Created directory: {tiles_subdir}")
+
+            # Create dsms/{method} directory
+            dsms_subdir = f'dsms/{method}'
+            if not os.path.exists(dsms_subdir):
+                os.makedirs(dsms_subdir)
+                print(f"Created directory: {dsms_subdir}")
+
+        print("Directories created successfully!")
+    else:
+        print("Lambda environment - skipping directory creation")
