@@ -67,7 +67,6 @@ For ease-of-use, it is suggested to launch and execute these notebooks on <a hre
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/OpenTopography/OT_3DEP_Workflows/blob/main/notebooks/01_3DEP_Generate_DEM_User_AOI.ipynb)
 """
 
-import io
 import json
 import math
 import os
@@ -81,7 +80,6 @@ import pdal
 import pyproj
 import requests
 import rioxarray as rio
-from flask import Flask, Response, send_file
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
 from rasterio.enums import Resampling
@@ -92,6 +90,24 @@ from shapely.ops import transform
 # S3 setup for Lambda
 s3 = boto3.client('s3')
 BUCKET_NAME = os.environ.get('S3_BUCKET_NAME', 'endolith-usgs-lidar-tiles')
+
+# Common headers for tile responses
+# Cache for 24 hours during development
+# TODO: change to 'public, max-age=31536000' (1 year) for production
+# since LIDAR data is static and won't change
+TILE_HEADERS = {
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Methods': 'GET, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type',
+    'Cache-Control': 'public, max-age=86400'  # Cache for 24 hours
+}
+
+# Basic headers for error responses (no caching, just CORS)
+ERROR_HEADERS = {
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Methods': 'GET, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type'
+}
 
 """
 **If using Option 1 (Google Colab), proceed to Library Imports**
@@ -853,27 +869,6 @@ def save_tile_jpg(high_pass_dsm, zoom, x, y, grid_method, tile_size=256):
     return tile_filename
 
 
-app = Flask(__name__)
-
-# Common headers for tile responses
-# Cache for 24 hours during development
-# TODO: change to 'public, max-age=31536000' (1 year) for production
-# since LIDAR data is static and won't change
-TILE_HEADERS = {
-    'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Methods': 'GET, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type',
-    'Cache-Control': 'public, max-age=86400'  # Cache for 24 hours
-}
-
-# Basic headers for error responses (no caching, just CORS)
-ERROR_HEADERS = {
-    'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Methods': 'GET, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type'
-}
-
-
 def generate_tile(grid_method, zoom, x, y):
     """
     Generate a tile for the given parameters.
@@ -907,33 +902,6 @@ def generate_tile(grid_method, zoom, x, y):
     # Read the generated tile
     with open(tile_filename, 'rb') as f:
         return f.read(), 'image/jpeg', 200
-
-
-@app.route('/')
-def index():
-    """Serve documentation page for the LIDAR tile server."""
-    with open('tiles/index.html', 'r', encoding='utf-8') as f:
-        return f.read()
-
-
-@app.route('/tiles/<string:grid_method>/<int:zoom>/<int:x>/<int:y>.jpg')
-def serve_tile(grid_method, zoom, x, y):
-    tile_data, content_type, status_code = generate_tile(
-        grid_method, zoom, x, y)
-
-    if tile_data is None:
-        # Return error response with proper headers
-        return Response(content_type, status=status_code, headers=ERROR_HEADERS)
-
-    response = send_file(
-        io.BytesIO(tile_data),
-        mimetype=content_type
-    )
-
-    # Add CORS headers for web mapping applications
-    response.headers.update(TILE_HEADERS)
-
-    return response
 
 
 def tile_exists_in_s3(key):
