@@ -1,0 +1,18 @@
+services:
+  # Test the Lambda function locally
+  test:
+    build: .
+    environment:
+      - S3_BUCKET_NAME=endolith-usgs-lidar-tiles
+    command: ["conda", "run", "-n", "lidar", "python", "test_local.py"]
+
+  # Interactive shell for debugging
+  shell:
+    build: .
+    environment:
+      - S3_BUCKET_NAME=endolith-usgs-lidar-tiles
+    volumes:
+      - .:/app
+    stdin_open: true
+    tty: true
+    command: bash
