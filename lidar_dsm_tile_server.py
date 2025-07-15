@@ -664,8 +664,14 @@ def get_3dep_data(zoom, x, y, grid_method):
     print(f'{zoom}/{x}/{y}: Using full resolution with approximately '
           f'{int(math.ceil(num_pts_est/1e6)*1e6):,} points.')
 
-    pc_filename = f"pointclouds/{zoom}/{x}/{y}.laz"
-    dsm_filename = f"dsms/{grid_method}/{zoom}/{x}/{y}.tif"
+    # Use /tmp for Lambda ephemeral storage, or local paths for development
+    if os.getenv('AWS_LAMBDA_FUNCTION_NAME'):
+        base_path = '/tmp'
+    else:
+        base_path = '.'
+
+    pc_filename = f"{base_path}/pointclouds/{zoom}/{x}/{y}.laz"
+    dsm_filename = f"{base_path}/dsms/{grid_method}/{zoom}/{x}/{y}.tif"
 
     if os.path.exists(pc_filename):
         print(f"{zoom}/{x}/{y}: Using existing point cloud data: {pc_filename}")
@@ -810,9 +816,15 @@ def get_tile_filename(grid_method, zoom, x, y):
     center_lon = (bounds.east + bounds.west) / 2
     print(f"Tile {zoom}/{x}/{y} center: {center_lat:.6f}, {center_lon:.6f}")
 
+    # Use /tmp for Lambda ephemeral storage, or local paths for development
+    if os.getenv('AWS_LAMBDA_FUNCTION_NAME'):
+        base_path = '/tmp'
+    else:
+        base_path = '.'
+
     # Use folder structure that matches URL:
-    # http://server/tiles/{grid_method}/{zoom}/{x}/{y}.jpg
-    return f'tiles/{grid_method}/{zoom}/{x}/{y}.jpg'
+    # http://server/{grid_method}/{zoom}/{x}/{y}.jpg
+    return f'{base_path}/{grid_method}/{zoom}/{x}/{y}.jpg'
 
 
 def save_tile_jpg(high_pass_dsm, zoom, x, y, grid_method, tile_size=256):
