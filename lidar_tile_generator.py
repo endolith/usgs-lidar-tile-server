@@ -1324,7 +1324,9 @@ def embed_metadata_jpg(jpg_path: str, metadata: dict, tile_logger):
     zeroth[piexif.ImageIFD.ImageDescription] = img_desc
     zeroth[piexif.ImageIFD.Software] = f"usgs-lidar-tile-server (commit {os.environ['SERVER_VERSION']})"
     zeroth[piexif.ImageIFD.Copyright] = "Public Domain (USGS 3DEP)"
+
     exif[piexif.ExifIFD.DateTimeDigitized] = datetime.now().strftime("%Y:%m:%d %H:%M:%S")
+    exif[piexif.ExifIFD.OffsetTimeDigitized] = '+00:00'
     # TODO: maybe use DateTimeOriginal for the date of the LIDAR data?
     exif[piexif.ExifIFD.UserComment] = user_comment.encode("utf-8")
 
