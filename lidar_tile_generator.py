@@ -1328,7 +1328,11 @@ def embed_metadata_jpg(jpg_path: str, metadata: dict, tile_logger):
     exif[piexif.ExifIFD.DateTimeDigitized] = datetime.now().strftime("%Y:%m:%d %H:%M:%S")
     exif[piexif.ExifIFD.OffsetTimeDigitized] = '+00:00'
     # TODO: maybe use DateTimeOriginal for the date of the LIDAR data?
-    exif[piexif.ExifIFD.UserComment] = user_comment.encode("utf-8")
+
+    # EXIF UserComment with UNICODE charset requires UCS-2 encoding (UTF-16BE) with 8-byte prefix
+    # See: https://dev.exiv2.org/issues/662
+    encoded_text = user_comment.encode("utf-16-be")  # UCS-2 encoding (no BOM)
+    exif[piexif.ExifIFD.UserComment] = b"UNICODE\0" + encoded_text
 
     piexif.insert(piexif.dump(exif_dict), jpg_path)
     tile_logger.debug("EXIF metadata written")
