@@ -1301,7 +1301,7 @@ def embed_metadata_jpg(jpg_path: str, metadata: dict, tile_logger):
         density_str = f"{source['density_pts_m2']} pts/m2"
         lines.append(f"- {source['name']} ({pts_str}, {density_str})")
 
-    lines.append("\nProcessing:")
+    lines.append("\nDetails:")
     lines.append(f"- GDAL Method: {metadata['grid_method']}")
     lines.append(f"- Avg Density: {metadata['density_pts_m2']} pts/m2")
     # Format elevation statistics with consistent sign display
