@@ -99,24 +99,37 @@ flowchart TD
 
 Where:
 
-- `grid_method`: `min`, `max`, `mean`, `idw`, `count`, or `stdev`
+- `grid_method`: `min`, `max`, `mean`, `idw`, `stdev`, or `count`
 - `zoom`: Zoom level (currently 18-19)
 - `x`, `y`: Tile coordinates
 
 Example: `/idw/18/77050/12321.jpg`
 
-## Tile Metadata
-
-Tiles include EXIF metadata with: server image git commit hash, datasets used to create the tile, point density, elevation statistics, timestamp of tile generation
-
 ## Grid Methods
+
+The main focus is on the `min` method, which reveals ground features hidden by vegetation that aren't visible in the standard hillshade.  The other supported methods have some use, too, though:
 
 - **`min`**: Lowest elevation in each grid cell (ground level or buildings hidden by vegetation)
 - **`max`**: Highest elevation in each grid cell (buildings not covered by vegetation)
 - **`mean`**: Average elevation in each grid cell
 - **`idw`**: Inverse Distance Weighted interpolation
-- **`count`**: Number of LIDAR points in each grid cell
 - **`stdev`**: Elevation standard deviation in each grid cell (vertical features shown as bright lines)
+- **`count`**: Number of LIDAR points in each grid cell
+
+Examples of each for the Statue of Liberty:
+
+| Grid Method | Example Tile | Description |
+|-------------|--------------|--------------|
+| `min` | ![min](https://dwd5050r2ul4y.cloudfront.net/min/18/77154/98583.jpg) | Shows the base of the statue and the flat ground under the trees, and the indentations from the colonnade level on the pedestal. |
+| `max` | ![max](https://dwd5050r2ul4y.cloudfront.net/max/18/77154/98583.jpg) | Shows the treetops and the arms and head of the statue, and top of the pedestal. |
+| `mean` | ![mean](https://dwd5050r2ul4y.cloudfront.net/mean/18/77154/98583.jpg) | Not super useful, but shows some features from both `min` and `max`. |
+| `idw` | ![idw](https://dwd5050r2ul4y.cloudfront.net/idw/18/77154/98583.jpg) | Essentially the same as `mean` |
+| `stdev` | ![stdev](https://dwd5050r2ul4y.cloudfront.net/stdev/18/77154/98583.jpg) | Shows vertical edges of building as white lines, flat ground as gray. |
+| `count` | ![count](https://dwd5050r2ul4y.cloudfront.net/count/18/77154/98583.jpg) | Shows where the LIDAR scans ended |
+
+## Tile Metadata
+
+Tiles include EXIF metadata with: server image git commit hash, datasets used to create the tile, point density, elevation statistics, timestamp of tile generation
 
 ## Coordinate System
 
