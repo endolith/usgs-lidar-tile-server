@@ -44,7 +44,7 @@ docker run -d -v "$env:USERPROFILE\.aws-lambda-rie:/aws-lambda" -v "$env:USERPRO
 python test_lambda_local.py
 ```
 
-**For detailed local testing instructions, see [LOCAL_TESTING.md](LOCAL_TESTING.md)**
+For detailed local testing instructions, see [LOCAL_TESTING.md](LOCAL_TESTING.md)
 
 ### Deployment
 
