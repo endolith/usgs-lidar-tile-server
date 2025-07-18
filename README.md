@@ -58,32 +58,37 @@ docker push YOUR_ACCOUNT.dkr.ecr.REGION.amazonaws.com/lidar-tile-generator:lates
 
 ## Architecture
 
-```text
-┌─────────────────┐    ┌─────────────────┐    ┌─────────────────┐
-│   Web Client    │    │   CloudFront    │    │   S3 Bucket     │
-│   (iD, QGIS)    │ ↔  │   (CDN)         │ ↔  │   (Tile Cache)  │
-└─────────────────┘    └─────────────────┘    └─────────────────┘
-                                ↕
-                       ┌─────────────────┐
-                       │   API Gateway   │
-                       │   (REST API)    │
-                       └─────────────────┘
-                                ↕
-                       ┌─────────────────┐
-                       │   AWS Lambda    │
-                       │   (Zoom level   |
-                       |   authorizer)   │
-                       └─────────────────┘
-                                ↕
-                       ┌─────────────────┐
-                       │   AWS Lambda    │
-                       │   (Container)   │
-                       └─────────────────┘
-                                ↑
-                       ┌─────────────────┐
-                       │   USGS 3DEP     │
-                       │   (LIDAR Data)  │
-                       └─────────────────┘
+```mermaid
+flowchart TD
+    WebClient -->|Request Tile| TileCache
+    TileCache -->|Deliver Tile| WebClient
+
+    subgraph AWS["AWS Infrastructure"]
+        TileCache[CloudFront Tile Cache]
+        TileBucket[(S3 Tile Bucket)]
+        APIGateway[API Gateway]
+        AuthorizerLambda[Authorizer Lambda]
+        ContainerLambda[Container Lambda]
+        USGSCache[CloudFront USGS Cache]
+    end
+
+    TileCache -->|Cache Hit| TileBucket
+    TileBucket -->|Serve Tile| TileCache
+
+    TileCache -->|Cache Miss| APIGateway
+
+    APIGateway -->|Authorize| AuthorizerLambda
+    AuthorizerLambda -->|Reject| TileCache
+    AuthorizerLambda -->|Approve| ContainerLambda
+
+    ContainerLambda -->|Save Tile| TileBucket
+    ContainerLambda -->|Return Tile| TileCache
+
+    ContainerLambda -->|Fetch Data| USGSCache
+    USGSCache -->|Return Data| ContainerLambda
+
+    USGSCache -->|Cache Miss| USGSS3[(USGS 3DEP S3)]
+    USGSS3 -->|Return Data| USGSCache
 ```
 
 ## Tile URL Format
