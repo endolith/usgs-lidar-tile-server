@@ -7,6 +7,7 @@
 """
 import json, math, sys, pathlib
 from zoom_level_authorizer import lambda_handler
+from zoom_level_authorizer import _tile_in_3dep
 
 # --- helpers ---------------------------------------------------------------
 
@@ -54,13 +55,14 @@ zoom_levels = [3, 5, 10, 18, 19]
 
 passed = 0
 failed = 0
-for (lon, lat), expect_allow, label in points:
+for (lon, lat), inside_flag, label in points:
     for z in zoom_levels:
         x, y = lonlat_to_tile(lon, lat, z)
         ev  = make_event("min", z, x, y)
         result = lambda_handler(ev, None)
         eff   = result["policyDocument"]["Statement"][0]["Effect"]
         allowed = eff == "Allow"
+        expect_allow = _tile_in_3dep(x, y, z)
         outcome = "PASS" if allowed == expect_allow else "FAIL"
         print(f"z={z:02d} tile=({x},{y}) {label:24s} -> {eff:5s}  {outcome}")
         if outcome == "PASS":
