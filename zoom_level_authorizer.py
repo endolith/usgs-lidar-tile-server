@@ -92,7 +92,7 @@ def lambda_handler(event, context):
         zoom_level = int(zoom_level_str)
 
         # Define the explicitly supported zoom levels.
-        supported_zoom_levels = [18, 19]
+        supported_zoom_levels = range(21)
 
         # Check if the extracted zoom level is in the supported list.
         if zoom_level not in supported_zoom_levels:
