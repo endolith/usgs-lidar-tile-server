@@ -13,21 +13,30 @@ Python-based AWS Lambda function and server configuration that downloads USGS 3D
 - **S3 caching**: Tiles cached for subsequent access
 - **No-data handling**: Redirects to explanatory tile for areas without LIDAR data
 
+### Advantages over other tile sources
+
+| Others | This project |  |
+|----------------|---------------------|----------------|
+| ![Statue of Liberty removed in USGS Hillshade](https://elevation.nationalmap.gov/arcgis/services/3DEPElevation/ImageServer/WMSServer?FORMAT=image/jpeg&VERSION=1.3.0&SERVICE=WMS&REQUEST=GetMap&LAYERS=3DEPElevation:Hillshade%20Gray&STYLES=&CRS=EPSG:3857&WIDTH=256&HEIGHT=256&BBOX=-8242663.381012878,4966572.34916626,-8242510.506956329,4966725.223222808) | ![Statue of Liberty min](https://dwd5050r2ul4y.cloudfront.net/min/18/77154/98583.jpg) | USGS DEM erases buildings and interpolates the missing hole, while this keeps them, for accurate tracing in OSM. |
+| ![Trapps shadowy in USGS Hillshade](https://elevation.nationalmap.gov/arcgis/services/3DEPElevation/ImageServer/WMSServer?FORMAT=image/jpeg&VERSION=1.3.0&SERVICE=WMS&REQUEST=GetMap&LAYERS=3DEPElevation:Hillshade%20Gray&STYLES=&CRS=EPSG:3857&WIDTH=256&HEIGHT=256&BBOX=-8258027.22369606,5122198.138733217,-8257950.786667785,5122274.575761491) | ![Trapps min](https://dwd5050r2ul4y.cloudfront.net/min/19/154107/195131.jpg) | USGS Hillshade sometimes hides cliff details in completely black shadows |
+| ![Rumney low-res in USGS Hillshade](https://elevation.nationalmap.gov/arcgis/services/3DEPElevation/ImageServer/WMSServer?FORMAT=image/jpeg&VERSION=1.3.0&SERVICE=WMS&REQUEST=GetMap&LAYERS=3DEPElevation:Hillshade%20Gray&STYLES=&CRS=EPSG:3857&WIDTH=256&HEIGHT=256&BBOX=-7996841.8980819695,5434825.584376068,-7996689.024025421,5434978.458432616) | ![Rumney min](https://dwd5050r2ul4y.cloudfront.net/min/18/78762/95520.jpg) | This has higher resolution in some areas (but missing data in others) |
+| ![Trapps smeared in Esri World Imagery](https://services.arcgisonline.com/arcgis/rest/services/World_Imagery/MapServer/tile/18/97563/77055?blankTile=false) | ![Trapps min](https://dwd5050r2ul4y.cloudfront.net/min/18/77055/97563.jpg) | Satellite imagery of cliffs is often skewed by the angle of the satellite camera and difficult to tell where the cliff is.  LIDAR scans from helicopters have ~1 m accuracy. |
+
 ## Disclaimer
 
-Geospatial stuff and web stuff are not my area of expertise, and this was written with a lot of help from AI.  I just wanted it to exist and couldn't find anything that already did what I want.
+Geospatial stuff and web stuff are not my area of expertise, and this was written with a lot of help from AI.  I just wanted it to exist and couldn't find anything that already did what I want.  It may have major problems with the processing, server security practices, etc.
 
 ## Quick Start
 
 ### Local Testing
 
-**Step 1: Install RIE locally**
+#### Step 1: Install RIE locally
 
 ```powershell
 Invoke-WebRequest -OutFile "$env:USERPROFILE\.aws-lambda-rie\aws-lambda-rie" https://github.com/aws/aws-lambda-runtime-interface-emulator/releases/latest/download/aws-lambda-rie
 ```
 
-**Step 2: Build and test**
+#### Step 2: Build and test
 
 ```bash
 docker build -t lidar-tile-generator .
