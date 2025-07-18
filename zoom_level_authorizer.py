@@ -40,9 +40,16 @@ def _intersects(r1, r2) -> bool:
                 lat1_max <= lat2_min or lat2_max <= lat1_min)
 
 def _tile_in_3dep(x: int, y: int, z: int) -> bool:
-    """True if the (z,x,y) tile overlaps ANY 3DEP rectangle."""
-    tile_rect = _tile_bounds_lonlat(x, y, z)
-    return any(_intersects(tile_rect, r) for r in _3DEP_REGIONS)
+    """Return True if ANY part of the Web-Mercator tile overlaps a 3DEP region.
+
+    We use simple axis-aligned bounding-box intersection in lon/lat.  This
+    guarantees no rejection of genuinely overlapping tiles.  It may
+    occasionally over-include (especially at very low zooms) which is
+    acceptable and far cheaper than full geometry tests.
+    """
+
+    tile_rect = _tile_bounds_lonlat(x, y, z)  # (lon_min, lon_max, lat_min, lat_max)
+    return any(_intersects(tile_rect, region) for region in _3DEP_REGIONS)
 
 
 def lambda_handler(event, context):
@@ -85,7 +92,7 @@ def lambda_handler(event, context):
         zoom_level = int(zoom_level_str)
 
         # Define the explicitly supported zoom levels.
-        supported_zoom_levels = [18, 19]
+        supported_zoom_levels = range(21)
 
         # Check if the extracted zoom level is in the supported list.
         if zoom_level not in supported_zoom_levels:

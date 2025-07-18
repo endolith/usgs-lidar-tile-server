@@ -431,6 +431,8 @@ def make_DEM_pipeline(extent_epsg3857, usgs_3dep_dataset_name, pc_resolution, de
                                        pc_outType)
 
     if demType == 'dsm':
+        # Get the bounds of the AOI to ensure the raster covers the full tile
+        bounds = extent_epsg3857.bounds
         dem_stage = {
             "type": "writers.gdal",
             "filename": f"{dem_outName}.{dem_outExt}",
@@ -438,6 +440,7 @@ def make_DEM_pipeline(extent_epsg3857, usgs_3dep_dataset_name, pc_resolution, de
             "nodata": -9999,
             "output_type": gridMethod,
             "resolution": float(dem_resolution),
+            "bounds": f"([{bounds[0]}, {bounds[2]}], [{bounds[1]}, {bounds[3]}])",
             "gdalopts": "COMPRESS=LZW,TILED=YES,blockxsize=256,blockysize=256,COPY_SRC_OVERVIEWS=YES"
         }
 
@@ -450,6 +453,8 @@ def make_DEM_pipeline(extent_epsg3857, usgs_3dep_dataset_name, pc_resolution, de
 
         dem_pipeline['pipeline'].append(groundfilter_stage)
 
+        # Get the bounds of the AOI to ensure the raster covers the full tile
+        bounds = extent_epsg3857.bounds
         dem_stage = {
             "type": "writers.gdal",
             "filename": f"{dem_outName}.{dem_outExt}",
@@ -457,6 +462,7 @@ def make_DEM_pipeline(extent_epsg3857, usgs_3dep_dataset_name, pc_resolution, de
             "nodata": -9999,
             "output_type": gridMethod,
             "resolution": float(dem_resolution),
+            "bounds": f"([{bounds[0]}, {bounds[2]}], [{bounds[1]}, {bounds[3]}])",
             "gdalopts": "COMPRESS=LZW,TILED=YES,blockxsize=256,blockysize=256,COPY_SRC_OVERVIEWS=YES"
         }
 
@@ -830,7 +836,7 @@ def get_3dep_data(zoom, x, y, grid_method, tile_logger):
     dsm_resolution = 0.5  # TODO: Vary with point cloud resolution?
     with timed("DSM pipeline configuration", tile_logger):
         dsm_pipeline = make_DEM_pipeline(
-            AOI_EPSG3857_wkt, usgs_3dep_datasets, pointcloud_resolution,
+            AOI_EPSG3857, usgs_3dep_datasets, pointcloud_resolution,
             dsm_resolution, filterNoise=False, reclassify=reclassify, savePointCloud=False,
             outCRS=3857, pc_outName=pc_filename[:-4], pc_outType='laz',
             demType='dsm', gridMethod=grid_method,
@@ -1022,10 +1028,8 @@ def get_tile_filename(grid_method, zoom, x, y):
 def save_tile_jpg(high_pass_dsm, zoom, x, y, grid_method, tile_logger, tile_size=256):
     tile_logger.info("save_tile_jpg started")
 
-    # TODO: These are not always square for some reason, but iD seems to
-    # stretch them to square on its own
-
-    # The DSM data shape (e.g., 306x307) is based on geographic area and resolution
+    # The DSM data shape should now be consistent with the tile boundary
+    # due to explicit bounds specification in the GDAL writer
     # We resize it to standard 256x256 web mapping tile size
     tile_logger.debug(f"DSM data shape: {high_pass_dsm.shape} (will be resized to {tile_size}x{tile_size})")
 
