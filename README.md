@@ -1,6 +1,6 @@
 # usgs-lidar-tile-generator
 
-Python-based Lambda function that downloads and processes USGS 3DEP LIDAR point clouds into DEMs (DSM) and generates [slippy map](https://en.wikipedia.org/wiki/Tiled_web_map) tiles. Intended to reveal hidden terrain features (building edges, cliffs) under vegetation in OpenStreetMap iD Editor.
+Python-based AWS Lambda function and server configuration that downloads USGS 3DEP LIDAR point clouds, processes them into Digital Surface Model (DSM) rasters, and generates [slippy map](https://en.wikipedia.org/wiki/Tiled_web_map) tiles. Intended to reveal terrain features (buildings, cliffs) that would otherwise be hidden under vegetation, in OpenStreetMap iD Editor.
 
 ## Features
 
@@ -13,21 +13,30 @@ Python-based Lambda function that downloads and processes USGS 3DEP LIDAR point 
 - **S3 caching**: Tiles cached for subsequent access
 - **No-data handling**: Redirects to explanatory tile for areas without LIDAR data
 
+### Advantages over other tile sources
+
+| Others | This project |  |
+|----------------|---------------------|----------------|
+| ![Statue of Liberty removed in USGS Hillshade](https://elevation.nationalmap.gov/arcgis/services/3DEPElevation/ImageServer/WMSServer?FORMAT=image/jpeg&VERSION=1.3.0&SERVICE=WMS&REQUEST=GetMap&LAYERS=3DEPElevation:Hillshade%20Gray&STYLES=&CRS=EPSG:3857&WIDTH=256&HEIGHT=256&BBOX=-8242663.381012878,4966572.34916626,-8242510.506956329,4966725.223222808) | ![Statue of Liberty min](https://dwd5050r2ul4y.cloudfront.net/min/18/77154/98583.jpg) | USGS DEM erases buildings and interpolates the missing hole, while this keeps them, for accurate tracing in OSM. |
+| ![Trapps shadowy in USGS Hillshade](https://elevation.nationalmap.gov/arcgis/services/3DEPElevation/ImageServer/WMSServer?FORMAT=image/jpeg&VERSION=1.3.0&SERVICE=WMS&REQUEST=GetMap&LAYERS=3DEPElevation:Hillshade%20Gray&STYLES=&CRS=EPSG:3857&WIDTH=256&HEIGHT=256&BBOX=-8258027.22369606,5122198.138733217,-8257950.786667785,5122274.575761491) | ![Trapps min](https://dwd5050r2ul4y.cloudfront.net/min/19/154107/195131.jpg) | USGS Hillshade sometimes hides cliff details in completely black shadows |
+| ![Rumney low-res in USGS Hillshade](https://elevation.nationalmap.gov/arcgis/services/3DEPElevation/ImageServer/WMSServer?FORMAT=image/jpeg&VERSION=1.3.0&SERVICE=WMS&REQUEST=GetMap&LAYERS=3DEPElevation:Hillshade%20Gray&STYLES=&CRS=EPSG:3857&WIDTH=256&HEIGHT=256&BBOX=-7996841.8980819695,5434825.584376068,-7996689.024025421,5434978.458432616) | ![Rumney min](https://dwd5050r2ul4y.cloudfront.net/min/18/78762/95520.jpg) | This has higher resolution in some areas (but missing data in others) |
+| ![Trapps smeared in Esri World Imagery](https://services.arcgisonline.com/arcgis/rest/services/World_Imagery/MapServer/tile/18/97563/77055?blankTile=false) | ![Trapps min](https://dwd5050r2ul4y.cloudfront.net/min/18/77055/97563.jpg) | Satellite imagery of cliffs is often skewed by the angle of the satellite camera and difficult to tell where the cliff is.  LIDAR scans from helicopters have ~1 m accuracy. |
+
 ## Disclaimer
 
-Geospatial stuff and web stuff are not my area of expertise, and this was written with a lot of help from AI.  I just wanted it to exist and couldn't find anything that already did what I want.
+Geospatial stuff and web stuff are not my area of expertise, and this was written with a lot of help from AI.  I just wanted it to exist and couldn't find anything that already did what I want.  It may have major problems with the processing, server security practices, etc.
 
 ## Quick Start
 
 ### Local Testing
 
-**Step 1: Install RIE locally**
+#### Step 1: Install RIE locally
 
 ```powershell
 Invoke-WebRequest -OutFile "$env:USERPROFILE\.aws-lambda-rie\aws-lambda-rie" https://github.com/aws/aws-lambda-runtime-interface-emulator/releases/latest/download/aws-lambda-rie
 ```
 
-**Step 2: Build and test**
+#### Step 2: Build and test
 
 ```bash
 docker build -t lidar-tile-generator .
@@ -35,7 +44,7 @@ docker run -d -v "$env:USERPROFILE\.aws-lambda-rie:/aws-lambda" -v "$env:USERPRO
 python test_lambda_local.py
 ```
 
-**For detailed local testing instructions, see [LOCAL_TESTING.md](LOCAL_TESTING.md)**
+For detailed local testing instructions, see [LOCAL_TESTING.md](LOCAL_TESTING.md)
 
 ### Deployment
 
@@ -49,32 +58,37 @@ docker push YOUR_ACCOUNT.dkr.ecr.REGION.amazonaws.com/lidar-tile-generator:lates
 
 ## Architecture
 
-```text
-┌─────────────────┐    ┌─────────────────┐    ┌─────────────────┐
-│   Web Client    │    │   CloudFront    │    │   S3 Bucket     │
-│   (iD, QGIS)    │ ↔  │   (CDN)         │ ↔  │   (Tile Cache)  │
-└─────────────────┘    └─────────────────┘    └─────────────────┘
-                                ↕
-                       ┌─────────────────┐
-                       │   API Gateway   │
-                       │   (REST API)    │
-                       └─────────────────┘
-                                ↕
-                       ┌─────────────────┐
-                       │   AWS Lambda    │
-                       │   (Zoom level   |
-                       |   authorizer)   │
-                       └─────────────────┘
-                                ↕
-                       ┌─────────────────┐
-                       │   AWS Lambda    │
-                       │   (Container)   │
-                       └─────────────────┘
-                                ↑
-                       ┌─────────────────┐
-                       │   USGS 3DEP     │
-                       │   (LIDAR Data)  │
-                       └─────────────────┘
+```mermaid
+flowchart TD
+    WebClient -->|Request Tile| TileCache
+    TileCache -->|Deliver Tile| WebClient
+
+    subgraph AWS["AWS Infrastructure"]
+        TileCache[CloudFront Tile Cache]
+        TileBucket[(S3 Tile Bucket)]
+        APIGateway[API Gateway]
+        AuthorizerLambda[Authorizer Lambda]
+        ContainerLambda[Container Lambda]
+        USGSCache[CloudFront USGS Cache]
+    end
+
+    TileCache -->|Cache Hit| TileBucket
+    TileBucket -->|Serve Tile| TileCache
+
+    TileCache -->|Cache Miss| APIGateway
+
+    APIGateway -->|Authorize| AuthorizerLambda
+    AuthorizerLambda -->|Reject| TileCache
+    AuthorizerLambda -->|Approve| ContainerLambda
+
+    ContainerLambda -->|Save Tile| TileBucket
+    ContainerLambda -->|Return Tile| TileCache
+
+    ContainerLambda -->|Fetch Data| USGSCache
+    USGSCache -->|Return Data| ContainerLambda
+
+    USGSCache -->|Cache Miss| USGSS3[(USGS 3DEP S3)]
+    USGSS3 -->|Return Data| USGSCache
 ```
 
 ## Tile URL Format
@@ -85,24 +99,37 @@ docker push YOUR_ACCOUNT.dkr.ecr.REGION.amazonaws.com/lidar-tile-generator:lates
 
 Where:
 
-- `grid_method`: `min`, `max`, `mean`, `idw`, `count`, or `stdev`
+- `grid_method`: `min`, `max`, `mean`, `idw`, `stdev`, or `count`
 - `zoom`: Zoom level (currently 18-19)
 - `x`, `y`: Tile coordinates
 
 Example: `/idw/18/77050/12321.jpg`
 
-## Tile Metadata
-
-Tiles include EXIF metadata with: server image git commit hash, datasets used to create the tile, point density, elevation statistics, timestamp of tile generation
-
 ## Grid Methods
+
+The main focus is on the `min` method, which reveals ground features hidden by vegetation that aren't visible in the standard hillshade.  The other supported methods have some use, too, though:
 
 - **`min`**: Lowest elevation in each grid cell (ground level or buildings hidden by vegetation)
 - **`max`**: Highest elevation in each grid cell (buildings not covered by vegetation)
 - **`mean`**: Average elevation in each grid cell
 - **`idw`**: Inverse Distance Weighted interpolation
-- **`count`**: Number of LIDAR points in each grid cell
 - **`stdev`**: Elevation standard deviation in each grid cell (vertical features shown as bright lines)
+- **`count`**: Number of LIDAR points in each grid cell
+
+Examples of each for the Statue of Liberty:
+
+| Grid Method | Example Tile | Description |
+|-------------|--------------|--------------|
+| `min` | ![min](https://dwd5050r2ul4y.cloudfront.net/min/18/77154/98583.jpg) | Shows the base of the statue and the flat ground under the trees, and the indentations from the colonnade level on the pedestal. |
+| `max` | ![max](https://dwd5050r2ul4y.cloudfront.net/max/18/77154/98583.jpg) | Shows the treetops and the arms and head of the statue, and top of the pedestal. |
+| `mean` | ![mean](https://dwd5050r2ul4y.cloudfront.net/mean/18/77154/98583.jpg) | Not super useful, but shows some features from both `min` and `max`. |
+| `idw` | ![idw](https://dwd5050r2ul4y.cloudfront.net/idw/18/77154/98583.jpg) | Essentially the same as `mean` |
+| `stdev` | ![stdev](https://dwd5050r2ul4y.cloudfront.net/stdev/18/77154/98583.jpg) | Shows vertical edges of building as white lines, flat ground as gray. |
+| `count` | ![count](https://dwd5050r2ul4y.cloudfront.net/count/18/77154/98583.jpg) | Shows where the LIDAR scans ended |
+
+## Tile Metadata
+
+Tiles include EXIF metadata with: server image git commit hash, datasets used to create the tile, point density, elevation statistics, timestamp of tile generation
 
 ## Coordinate System
 
