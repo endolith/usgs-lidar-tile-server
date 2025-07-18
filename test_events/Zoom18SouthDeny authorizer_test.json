@@ -1,0 +1,18 @@
+{
+    "type": "REQUEST",
+    "methodArn": "arn:aws:execute-api:us-east-2:123456789012:h102z86dm4/prod/GET/min/18/120000/130000.jpg",
+    "resource": "/min/{zoom}/{x}/{y}",
+    "path": "/min/18/120000/130000.jpg",
+    "httpMethod": "GET",
+    "headers": {},
+    "queryStringParameters": null,
+    "pathParameters": {
+      "grid_method": "min",
+      "zoom": "18",
+      "x": "120000",
+      "y": "130000.jpg"
+    },
+    "requestContext": {
+      "accountId": "123456789012"
+    }
+  }
