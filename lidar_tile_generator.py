@@ -126,6 +126,9 @@ logger = logging.getLogger(__name__)
 s3 = boto3.client('s3')
 BUCKET_NAME = os.environ.get('S3_BUCKET_NAME', 'endolith-usgs-lidar-tiles')
 
+# Configuration constants
+TILE_EXPANSION_FACTOR = 0.2  # 20% expansion for seamless tiles (adjust as needed)
+
 # Common headers for tile responses
 # Cache for 24 hours during development
 # TODO: change to 'public, max-age=31536000' (1 year) for production
@@ -677,12 +680,18 @@ possible). If you perform such tests, please let us know what you find!
 """
 
 
-def tile_to_aoi(zoom, x, y):
+def tile_to_aoi(zoom, x, y, expand_factor=0.1):
     """
-    Example usage:
+    Convert tile coordinates to AOI polygon, optionally expanded for filtering.
 
-    zoom, x, y = 15, 9643, 12321  # Example tile coordinates
-    AOI_GCS, AOI_EPSG3857 = tile_to_aoi(zoom, x, y)
+    Args:
+        zoom: Zoom level
+        x: Tile x coordinate
+        y: Tile y coordinate
+        expand_factor: Factor to expand the AOI (0.1 = 10% expansion on each side)
+
+    Returns:
+        AOI_EPSG3857: Shapely polygon in EPSG:3857
     """
     # Convert tile coordinates to bounding box
     bounds = mercantile.bounds(x, y, zoom)
@@ -693,6 +702,13 @@ def tile_to_aoi(zoom, x, y):
     # Convert to EPSG:3857 (Web Mercator)
     aoi_3857 = gcs_to_proj(aoi_polygon)
 
+    # Expand the polygon by the specified factor
+    if expand_factor > 0:
+        # Calculate buffer distance based on tile width
+        tile_width = aoi_3857.bounds[2] - aoi_3857.bounds[0]
+        buffer_distance = tile_width * expand_factor
+        aoi_3857 = aoi_3857.buffer(buffer_distance)
+
     return aoi_3857
 
 
@@ -701,14 +717,20 @@ def get_3dep_data(zoom, x, y, grid_method, tile_logger):
 
     reclassify = False
 
-    AOI_EPSG3857 = tile_to_aoi(zoom, x, y)
-    tile_logger.info(f"AOI bounds: {AOI_EPSG3857.bounds}")
+    # Get expanded AOI for data fetching (to avoid edge effects in filtering)
+    # We'll fetch data from a larger area, then crop back to the original tile
+    AOI_EPSG3857_expanded = tile_to_aoi(zoom, x, y, expand_factor=TILE_EXPANSION_FACTOR)
+    # Get original AOI for final bounds specification
+    AOI_EPSG3857_original = tile_to_aoi(zoom, x, y, expand_factor=0)
+
+    tile_logger.info(f"Expanded AOI bounds: {AOI_EPSG3857_expanded.bounds}")
+    tile_logger.info(f"Original AOI bounds: {AOI_EPSG3857_original.bounds}")
 
     # Time the dataset intersection search
     intersecting_polys = []
     with timed("Dataset intersection search", tile_logger):
         for i, geom in enumerate(geometries_EPSG3857):
-            if geom.intersects(AOI_EPSG3857):
+            if geom.intersects(AOI_EPSG3857_expanded):
                 intersecting_polys.append(
                     (names[i], geometries_GCS[i], geometries_EPSG3857[i], urls[i],
                      num_points[i]))
@@ -731,12 +753,12 @@ def get_3dep_data(zoom, x, y, grid_method, tile_logger):
 
         # estimate total points using ratio of area and point count
         # TODO: Is this correct?
-        est_points = int((AOI_EPSG3857.area/poly[2].area)*(poly[4]))
+        est_points = int((AOI_EPSG3857_expanded.area/poly[2].area)*(poly[4]))
         number_pts_est.append(est_points)
         tile_logger.debug(f"Dataset {poly[0]} estimated points: "
                           f"{est_points:,}")
 
-    AOI_EPSG3857_wkt = AOI_EPSG3857.wkt
+    AOI_EPSG3857_wkt = AOI_EPSG3857_expanded.wkt
 
     # sum the estimates of the number of points from each 3DEP dataset within the AOI
     num_pts_est = sum(number_pts_est)
@@ -832,11 +854,11 @@ def get_3dep_data(zoom, x, y, grid_method, tile_logger):
                 tile_logger.debug(f"Could not get cached file size: {e}")
     tile_logger.debug("Done with point cloud pipeline")
 
-    # Create DSM pipeline
+    # Create DSM pipeline - use expanded AOI for bounds to get extra context
     dsm_resolution = 0.5  # TODO: Vary with point cloud resolution?
     with timed("DSM pipeline configuration", tile_logger):
         dsm_pipeline = make_DEM_pipeline(
-            AOI_EPSG3857, usgs_3dep_datasets, pointcloud_resolution,
+            AOI_EPSG3857_expanded, usgs_3dep_datasets, pointcloud_resolution,
             dsm_resolution, filterNoise=False, reclassify=reclassify, savePointCloud=False,
             outCRS=3857, pc_outName=pc_filename[:-4], pc_outType='laz',
             demType='dsm', gridMethod=grid_method,
@@ -971,7 +993,7 @@ To cite this notebook:  Speed, C., Beckley, M., Crosby, C., & Nandigam, V. (2022
 """
 
 
-def process_dsm(dsm, tile_logger):
+def process_dsm(dsm, zoom, x, y, tile_logger):
     tile_logger.info("process_dsm started")
 
     # Handle NaN or masked values in DSM
@@ -985,25 +1007,46 @@ def process_dsm(dsm, tile_logger):
     # Subtract the smoothed DSM from the original DSM to apply a high-pass filter
     high_pass_dsm = dsm_filled - smoothed_dsm
 
-    # Calculate statistics for scaling
-    with timed("Statistics and scaling", tile_logger):
-        median = np.median(high_pass_dsm)
-        min_val = np.min(high_pass_dsm)
-        max_val = np.max(high_pass_dsm)
+    # Crop back to original tile bounds to avoid edge effects
+    with timed("Cropping to original tile bounds", tile_logger):
+        # Get original tile bounds
+        original_bounds = mercantile.bounds(x, y, zoom)
+        original_aoi = box(original_bounds.west, original_bounds.south,
+                          original_bounds.east, original_bounds.north)
+        original_aoi_3857 = gcs_to_proj(original_aoi)
 
-        # Calculate the maximum deviation from median
-        max_deviation = max(abs(max_val - median), abs(median - min_val))
+        # Crop the DSM to the original tile bounds
+        cropped_dsm = dsm.rio.clip([original_aoi_3857], from_disk=True)
 
-        # Scale the values so median is 0.5 and max deviation maps to 0 or 1
-        scaled_dsm = 0.5 + (high_pass_dsm - median) / (2 * max_deviation)
+        # Extract the data and apply the same filtering to the cropped area
+        cropped_data = cropped_dsm.values
+        if len(cropped_data.shape) == 3:
+            cropped_data = cropped_data.squeeze()
 
-        # Clip values to ensure they stay in [0,1] range
-        scaled_dsm = np.clip(scaled_dsm, 0, 1)
+        # Handle NaN values in cropped data
+        cropped_filled = np.nan_to_num(cropped_data, nan=np.nanmean(cropped_data))
 
-    tile_logger.info(f"DSM stats - Min: {min_val:.2f}, Median: {median:.2f}, "
-                     f"Max: {max_val:.2f}, Max deviation: {max_deviation:.2f}")
+        # Apply Gaussian filter to cropped data
+        cropped_smoothed = gaussian_filter(cropped_filled, sigma=sigma)
 
-    return scaled_dsm
+        # Apply high-pass filter to cropped data
+        cropped_high_pass = cropped_filled - cropped_smoothed
+
+        # Calculate statistics for scaling on the cropped data
+        cropped_median = np.median(cropped_high_pass)
+        cropped_min = np.min(cropped_high_pass)
+        cropped_max = np.max(cropped_high_pass)
+        cropped_max_deviation = max(abs(cropped_max - cropped_median),
+                                  abs(cropped_median - cropped_min))
+
+        # Scale the cropped high-pass data
+        final_scaled = 0.5 + (cropped_high_pass - cropped_median) / (2 * cropped_max_deviation)
+        final_scaled = np.clip(final_scaled, 0, 1)
+
+        tile_logger.info(f"Cropped DSM stats - Min: {cropped_min:.2f}, Median: {cropped_median:.2f}, "
+                       f"Max: {cropped_max:.2f}, Max deviation: {cropped_max_deviation:.2f}")
+
+        return final_scaled
 
 
 def get_tile_filename(grid_method, zoom, x, y):
@@ -1108,7 +1151,7 @@ def generate_tile(grid_method, zoom, x, y):
 
     tile_logger.info("Processing image")
     with timed("Image processing", tile_logger):
-        high_pass_dsm = process_dsm(dsm, tile_logger)
+        high_pass_dsm = process_dsm(dsm, zoom, x, y, tile_logger)
 
     with timed("Tile save", tile_logger):
         tile_filename = save_tile_jpg(high_pass_dsm, zoom, x, y, grid_method, tile_logger, 256)
