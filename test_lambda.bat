@@ -5,19 +5,32 @@ echo ========================================
 REM Container name: lidar-tile-generator-container (used for stop/logs commands)
 
 echo.
-echo Step 1: Stopping and removing any existing containers...
+echo Step 1: Waiting for Docker Desktop to be ready...
+REM Wait for Docker to be available by checking if docker info command succeeds
+REM This ensures Docker Desktop is fully started before proceeding
+:wait_for_docker
+docker info >nul 2>&1
+if errorlevel 1 (
+    echo Docker Desktop is not ready yet. Waiting 5 seconds...
+    timeout /t 5 /nobreak >nul
+    goto wait_for_docker
+)
+echo Docker Desktop is ready!
+
+echo.
+echo Step 2: Stopping and removing any existing containers...
 REM Stop and remove container by name to avoid conflicts
 docker stop lidar-tile-generator-container 2>nul
 docker rm lidar-tile-generator-container 2>nul
 
 echo.
-echo Step 2: Getting git commit hash for version...
+echo Step 3: Getting git commit hash for version...
 REM Get the current git commit hash to use as version identifier
 for /f "tokens=*" %%i in ('git rev-parse --short HEAD') do set GIT_COMMIT=%%i
 echo Using git commit: %GIT_COMMIT%
 
 echo.
-echo Step 3: Building container...
+echo Step 4: Building container...
 REM --platform linux/amd64 required because mercantile/geopandas only support x86_64 (GDAL/PDAL support ARM64 but Python wrappers don't)
 REM --provenance=false tells Docker not to add extra metadata that Lambda doesn't like
 REM -t lidar-tile-generator tags the image with our name
@@ -25,7 +38,7 @@ REM --build-arg SERVER_VERSION=%GIT_COMMIT% passes the git commit hash as build 
 docker build --platform linux/amd64 --provenance=false --build-arg SERVER_VERSION=%GIT_COMMIT% -t lidar-tile-generator .
 
 echo.
-echo Step 4: Starting Lambda container with RIE...
+echo Step 5: Starting Lambda container with RIE...
 REM Start container in background and capture logs to a file
 REM -d runs container in detached mode (background)
 REM --name lidar-tile-generator-container assigns a specific name for easy reference
@@ -48,18 +61,18 @@ REM You can also set these as environment variables and use %AWS_ACCESS_KEY_ID% 
 docker run -d --name lidar-tile-generator-container -v "%USERPROFILE%\.aws-lambda-rie:/aws-lambda" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie -e AWS_ACCESS_KEY_ID=%AWS_ACCESS_KEY_ID% -e AWS_SECRET_ACCESS_KEY=%AWS_SECRET_ACCESS_KEY% -e AWS_DEFAULT_REGION=us-east-2 -e CLOUDFRONT_DOMAIN=%CLOUDFRONT_DOMAIN% lidar-tile-generator conda run --no-capture-output -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler
 
 echo.
-echo Step 5: Waiting for container to start...
+echo Step 6: Waiting for container to start...
 REM timeout /t 5 /nobreak waits 5 seconds for container to fully initialize
 REM /nobreak prevents user from skipping the wait with Ctrl+C
 timeout /t 5 /nobreak >nul
 
 echo.
-echo Step 6: Testing Lambda function...
+echo Step 7: Testing Lambda function...
 REM This runs our test script that sends API Gateway events to the Lambda function
 python test_lambda_local.py
 
 echo.
-echo Step 7: Showing container logs...
+echo Step 8: Showing container logs...
 REM Show full container logs for complete timing information
 echo.
 echo ====================================================================
