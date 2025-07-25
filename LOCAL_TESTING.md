@@ -6,23 +6,60 @@
 2. **Git** - To clone/download the project
 3. **AWS CLI** - Configured with credentials for S3 access
 
+## Testing Options
+
+### Option 1: Direct Python Testing (Recommended for Development)
+
+#### Prerequisites
+
+- Conda environment with all dependencies (GDAL, PDAL, etc.)
+- AWS credentials configured
+
+#### Quick Test
+
+```powershell
+# Set required environment variable
+$env:SERVER_VERSION="local-test"
+
+# Test all grid methods
+python test_multiple_methods.py
+```
+
+This generates tiles directly without Docker, testing the complete pipeline with real LIDAR data.
+
+### What it tests
+
+- ✅ All GDAL grid methods (min, max, idw, mean, count, stdev)
+- ✅ LIDAR data download and processing
+- ✅ DSM processing and high-pass filtering
+- ✅ Tile generation and saving
+- ✅ EXIF metadata embedding
+
+### Output
+
+- Creates `direct_test_tile_{method}.jpg` files for each grid method
+- Saves tiles to `./{method}/18/77154/98583.jpg` directories
+- Tests Statue of Liberty area (zoom 18, tile 77154/98583)
+
+### Option 2: Docker Testing (Recommended for Production Verification)
+
 ## Quick Start
 
-### Test Lambda Function Locally
+### Test Lambda Function Locally (Docker Method)
 
-**Step 1: Install RIE locally**
+#### Step 1: Install RIE locally
 
 ```powershell
 Invoke-WebRequest -OutFile "$env:USERPROFILE\.aws-lambda-rie\aws-lambda-rie" https://github.com/aws/aws-lambda-runtime-interface-emulator/releases/latest/download/aws-lambda-rie
 ```
 
-**Step 2: Build the container**
+#### Step 2: Build the container
 
 ```bash
 docker build --platform linux/amd64 --provenance=false -t lidar-tile-generator .
 ```
 
-**Step 3: Run with RIE (IMPORTANT: --entrypoint must come BEFORE image name)**
+#### Step 3: Run with RIE (IMPORTANT: --entrypoint must come BEFORE image name)
 
 **CRITICAL: Pass AWS credentials as environment variables (required for conda environment)**
 
@@ -37,7 +74,7 @@ docker run -d -v "$env:USERPROFILE\.aws-lambda-rie:/aws-lambda" -p 9000:8080 --e
 - The conda environment requires environment variables for AWS credentials (file mounting and AWS_PROFILE don't work)
 - The Lambda function requires AWS credentials to access S3 for tile caching
 
-**Step 4: Test the Lambda function**
+#### Step 4: Test the Lambda function
 
 ```bash
 python test_lambda_local.py
@@ -68,7 +105,7 @@ The local test will:
 5. **Save test images** - Creates `test_lambda_tile.jpg` files you can view
 6. **Save to S3** - Caches tiles in S3 for future requests
 
-**What this test verifies:**
+#### What this test verifies
 
 - ✅ Lambda function works correctly
 - ✅ API Gateway event parsing
@@ -78,7 +115,7 @@ The local test will:
 - ✅ S3 integration and caching
 - ✅ HTTP response formatting
 
-**What this test does NOT verify:**
+#### What this test does NOT verify
 
 - ❌ CloudFront/API Gateway integration
 - ❌ Production deployment behavior
@@ -107,7 +144,7 @@ Each method generates a unique tile file (e.g., `test_lambda_tile_min.jpg`, `tes
 
 Tests the no-data redirect functionality for areas without LIDAR coverage.
 
-**Success indicators:**
+#### Success indicators
 
 - Status Code: 200 (for valid tiles) or 302 (for no data)
 - Response is base64 encoded (tile data) or redirect (no data)
@@ -115,34 +152,33 @@ Tests the no-data redirect functionality for areas without LIDAR coverage.
 
 ## Container Architecture
 
-```text
-┌─────────────────────────────────────────────────────────────┐
-│                    Your Local Machine                       │
-├─────────────────────────────────────────────────────────────┤
-│  ┌─────────────────┐    ┌─────────────────┐                │
-│  │   Docker Run    │    │   Lambda        │                │
-│  │   with RIE      │───►│   Container     │                │
-│  └─────────────────┘    └─────────────────┘                │
-│                                   │                        │
-│                                   ▼                        │
-│                          ┌─────────────────┐                │
-│                          │  Runtime        │                │
-│                          │  Interface      │                │
-│                          │  Emulator       │                │
-│                          └─────────────────┘                │
-│                                   │                        │
-│                                   ▼                        │
-│                          ┌─────────────────┐                │
-│                          │  lambda_handler │                │
-│                          │  Function       │                │
-│                          └─────────────────┘                │
-│                                   │                        │
-│                                   ▼                        │
-│                          ┌─────────────────┐                │
-│                          │  test_lambda_   │                │
-│                          │  tile.jpg       │                │
-│                          └─────────────────┘                │
-└─────────────────────────────────────────────────────────────┘
+```mermaid
+flowchart TD
+    subgraph Local["Local Development"]
+        PythonTest[Python Test Script]
+        CondaEnv[Conda Environment]
+        LocalFiles[Local Tile Files]
+    end
+
+    subgraph AWS["AWS Services"]
+        USGSS3[(USGS 3DEP S3)]
+        S3Cache[(S3 Tile Cache)]
+    end
+
+    PythonTest -->|Uses| CondaEnv
+    CondaEnv -->|Downloads| USGSS3
+    CondaEnv -->|Saves| LocalFiles
+
+    subgraph Docker["Docker Testing"]
+        DockerContainer[Docker Container]
+        RIE[Runtime Interface Emulator]
+        LambdaHandler[Lambda Handler]
+    end
+
+    DockerContainer -->|Runs| RIE
+    RIE -->|Simulates| LambdaHandler
+    LambdaHandler -->|Downloads| USGSS3
+    LambdaHandler -->|Saves| S3Cache
 ```
 
 ## Troubleshooting
@@ -216,7 +252,7 @@ This allows the Lambda function to:
 - Generate and save tiles successfully
 - Test the complete workflow locally
 
-**If you see "Unable to locate credentials" errors:**
+#### If you see "Unable to locate credentials" errors
 
 - Make sure AWS CLI is configured: `aws configure list`
 - **SOLUTION**: The conda environment requires AWS credentials as environment variables. Use the PowerShell script above to read credentials from files and pass them as environment variables
