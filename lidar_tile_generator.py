@@ -997,7 +997,7 @@ def process_dsm(dsm, zoom, x, y, tile_logger):
     tile_logger.info("process_dsm started")
 
     # Handle NaN or masked values in DSM
-    dsm_filled = np.nan_to_num(dsm, nan=np.nanmean(dsm))
+    dsm_filled = dsm.fillna(dsm.mean())
 
     # Apply a Gaussian filter to smooth the DSM
     with timed("Gaussian filter", tile_logger):
