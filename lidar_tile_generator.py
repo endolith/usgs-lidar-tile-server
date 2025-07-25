@@ -1004,8 +1004,8 @@ def process_dsm(dsm, zoom, x, y, tile_logger):
         sigma = 5  # Adjust sigma to control the degree of smoothing
         smoothed_dsm = gaussian_filter(dsm_filled, sigma=sigma)
 
-    # Subtract the smoothed DSM from the original DSM to apply a high-pass filter
-    high_pass_dsm = dsm_filled - smoothed_dsm
+        # Subtract the smoothed DSM from the original DSM to apply a high-pass filter
+        high_pass_dsm = dsm_filled - smoothed_dsm
 
     # Crop back to original tile bounds to avoid edge effects
     with timed("Cropping to original tile bounds", tile_logger):
@@ -1015,36 +1015,24 @@ def process_dsm(dsm, zoom, x, y, tile_logger):
                           original_bounds.east, original_bounds.north)
         original_aoi_3857 = gcs_to_proj(original_aoi)
 
-        # Crop the DSM to the original tile bounds
-        cropped_dsm = dsm.rio.clip([original_aoi_3857], from_disk=True)
+        # Crop the high-pass filtered DSM to the original tile bounds
+        cropped_high_pass_dsm = high_pass_dsm.rio.clip([original_aoi_3857], from_disk=True)
 
-        # Extract the data and apply the same filtering to the cropped area
-        cropped_data = cropped_dsm.values
+        # Extract the data
+        cropped_data = cropped_high_pass_dsm.values
         if len(cropped_data.shape) == 3:
             cropped_data = cropped_data.squeeze()
 
-        # Handle NaN values in cropped data
-        cropped_filled = np.nan_to_num(cropped_data, nan=np.nanmean(cropped_data))
+        # Normalize the cropped high-pass data to the range [-1, 1]
+        cropped_data -= np.median(cropped_data)
+        cropped_data /= np.max(np.abs(cropped_data))
 
-        # Apply Gaussian filter to cropped data
-        cropped_smoothed = gaussian_filter(cropped_filled, sigma=sigma)
+        # Scale the normalized data to the range [0, 1]
+        final_scaled = (cropped_data + 1) / 2
 
-        # Apply high-pass filter to cropped data
-        cropped_high_pass = cropped_filled - cropped_smoothed
-
-        # Calculate statistics for scaling on the cropped data
-        cropped_median = np.median(cropped_high_pass)
-        cropped_min = np.min(cropped_high_pass)
-        cropped_max = np.max(cropped_high_pass)
-        cropped_max_deviation = max(abs(cropped_max - cropped_median),
-                                  abs(cropped_median - cropped_min))
-
-        # Scale the cropped high-pass data
-        final_scaled = 0.5 + (cropped_high_pass - cropped_median) / (2 * cropped_max_deviation)
-        final_scaled = np.clip(final_scaled, 0, 1)
-
-        tile_logger.info(f"Cropped DSM stats - Min: {cropped_min:.2f}, Median: {cropped_median:.2f}, "
-                       f"Max: {cropped_max:.2f}, Max deviation: {cropped_max_deviation:.2f}")
+        tile_logger.info(f"Cropped DSM stats - Max: {np.max(cropped_data):.2f}, "
+                         f"Min: {np.min(cropped_data):.2f}, "
+                         f"Median: {np.median(cropped_data):.2f}")
 
         return final_scaled
 
@@ -1082,7 +1070,7 @@ def save_tile_jpg(high_pass_dsm, zoom, x, y, grid_method, tile_logger, tile_size
         canvas = FigureCanvasAgg(fig)
         ax = fig.add_subplot(111)
 
-        ax.imshow(high_pass_dsm, cmap='gray', interpolation='nearest')
+        ax.imshow(high_pass_dsm, cmap='gray', interpolation='nearest', vmin=0, vmax=1)
         ax.axis('off')
         fig.subplots_adjust(left=0, right=1, top=1,
                             bottom=0, wspace=0, hspace=0)
