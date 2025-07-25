@@ -150,7 +150,7 @@ Tests the no-data redirect functionality for areas without LIDAR coverage.
 - Response is base64 encoded (tile data) or redirect (no data)
 - Six unique tile files created with size > 0 bytes (one for each grid method)
 
-## Container Architecture
+## Direct Python Testing Architecture
 
 ```mermaid
 flowchart TD
@@ -162,22 +162,31 @@ flowchart TD
 
     subgraph AWS["AWS Services"]
         USGSS3[(USGS 3DEP S3)]
-        S3Cache[(S3 Tile Cache)]
     end
 
     PythonTest -->|Uses| CondaEnv
-    CondaEnv -->|Downloads| USGSS3
+    USGSS3 -->|Provides LIDAR Data| CondaEnv
     CondaEnv -->|Saves| LocalFiles
+```
 
-    subgraph Docker["Docker Testing"]
+## Docker Testing Architecture
+
+```mermaid
+flowchart TD
+    subgraph Local["Local Machine"]
         DockerContainer[Docker Container]
         RIE[Runtime Interface Emulator]
         LambdaHandler[Lambda Handler]
     end
 
+    subgraph AWS["AWS Services"]
+        USGSS3[(USGS 3DEP S3)]
+        S3Cache[(S3 Tile Cache)]
+    end
+
     DockerContainer -->|Runs| RIE
     RIE -->|Simulates| LambdaHandler
-    LambdaHandler -->|Downloads| USGSS3
+    USGSS3 -->|Provides LIDAR Data| LambdaHandler
     LambdaHandler -->|Saves| S3Cache
 ```
 
