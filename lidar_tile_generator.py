@@ -112,6 +112,28 @@ if os.getenv('AWS_LAMBDA_FUNCTION_NAME'):
     os.environ['PROJ_LIB'] = '/opt/conda/envs/lidar/share/proj'
     os.environ['HOME'] = '/tmp'  # Set HOME directory for Lambda
 
+# -----------------------------------------------------------------------------
+# GDAL parallelism
+# -----------------------------------------------------------------------------
+# Enable multithreaded GDAL operations where supported (e.g. rasterisation in
+# PDAL's writers.gdal, gdal_translate-like resampling, etc.).  Setting the
+# configuration option GDAL_NUM_THREADS to 'ALL_CPUS' requests that GDAL use all
+# available logical CPUs for per-block processing.  This can significantly speed
+# up the tiny proportion of our pipeline that hands data off to GDAL.  Pure
+# point-cloud filters remain governed by PDAL's own --threads option.
+#
+# We use setdefault so that any value provided by the surrounding environment
+# (for example in docker-compose, Lambda environment variables, or the user’s
+# shell) takes precedence.
+#
+# Reference: https://gdal.org/user/configoptions.html#global-configuration-options
+os.environ.setdefault('GDAL_NUM_THREADS', 'ALL_CPUS')
+
+# TODO: Evaluate using the pdal-parallelizer project
+#       (https://pdal-parallelizer.readthedocs.io/en/latest/) to distribute
+#       point-cloud computation itself across multiple processes.
+
+
 # Configure logging for Lambda
 logging.basicConfig(
     level=logging.INFO,
