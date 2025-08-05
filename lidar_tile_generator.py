@@ -132,6 +132,10 @@ os.environ.setdefault('GDAL_NUM_THREADS', 'ALL_CPUS')
 # TODO: Evaluate using the pdal-parallelizer project
 #       (https://pdal-parallelizer.readthedocs.io/en/latest/) to distribute
 #       point-cloud computation itself across multiple processes.
+#
+# Note: We've already enabled PDAL threading (8 threads) for point cloud
+#       processing and DSM generation, plus GDAL threading for rasterization.
+#       This provides significant speed-up for single-tile generation in Lambda.
 
 
 # Configure logging for Lambda
@@ -827,6 +831,11 @@ def get_3dep_data(zoom, x, y, grid_method, tile_logger):
                 filterNoise=False, reclassify=reclassify, savePointCloud=True,
                 outCRS=3857, pc_outName=pc_filename[:-4], pc_outType='laz')
 
+            # Enable PDAL threading for point cloud processing
+            # With 10GB Lambda memory, we have significant CPU resources available
+            # This will parallelize filters, reprojection, and other PDAL operations
+            pc_pipeline['threads'] = 8  # Use 8 threads for point cloud processing
+
     # SMRF reclassification needs every point in memory, so those runs use
     # execute(); otherwise execute_streaming() keeps memory use bounded.
     tile_logger.info("Executing pointcloud pipeline")
@@ -892,6 +901,9 @@ def get_3dep_data(zoom, x, y, grid_method, tile_logger):
 
         # Create DSM pipeline object
         with timed("DSM pipeline creation", tile_logger):
+            # Enable PDAL threading for DSM generation
+            # This will parallelize the writers.gdal rasterization step
+            dsm_pipeline['threads'] = 8  # Use 8 threads for DSM generation
             dsm_pipeline_obj = pdal.Pipeline(json.dumps(dsm_pipeline))
 
         # Execute the DSM pipeline
