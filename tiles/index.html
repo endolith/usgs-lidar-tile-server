@@ -91,17 +91,19 @@
 
         <h3>Parameters</h3>
         <ul>
-            <li><strong>grid_method</strong>: One of <code>min</code>, <code>max</code>, <code>mean</code>, or <code>idw</code></li>
+            <li><strong>grid_method</strong>: One of <code>min</code>, <code>max</code>, <code>mean</code>, <code>idw</code>, <code>stdev</code>, or <code>count</code></li>
             <li><strong>zoom</strong>: Zoom level (currently supports 18-19)</li>
             <li><strong>x, y</strong>: Tile coordinates in the slippy map format</li>
         </ul>
 
         <h3>Grid Methods</h3>
         <ul>
-            <li><code>min</code>: Minimum elevation in each cell</li>
-            <li><code>max</code>: Maximum elevation in each cell</li>
+            <li><code>min</code>: Minimum elevation in each cell (ground level or buildings hidden by vegetation)</li>
+            <li><code>max</code>: Maximum elevation in each cell (overhanging cliffs)</li>
             <li><code>mean</code>: Average elevation in each cell</li>
             <li><code>idw</code>: Inverse Distance Weighted interpolation</li>
+            <li><code>stdev</code>: Elevation standard deviation in each cell (vertical features shown as bright lines)</li>
+            <li><code>count</code>: Number of LIDAR points in each cell</li>
         </ul>
 
         <h2>🔗 Example URLs</h2>
