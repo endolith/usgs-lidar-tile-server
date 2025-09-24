@@ -171,7 +171,15 @@
 
         <h2>🗺️ Live Map Demo</h2>
 
-        <p>Try out the LIDAR tiles in this interactive map. Use the controls below to switch between different grid methods:</p>
+        <p>Try out the LIDAR tiles in this interactive map. Use the controls below to switch between different example locations and grid methods:</p>
+
+        <div class="map-controls">
+            <button onclick="centerMap(40.6892,  -74.0445, 19)">Statue of Liberty</button>
+            <button onclick="centerMap(37.8270, -122.4230, 18)">Alcatraz</button>
+            <button onclick="centerMap(41.7398,  -74.2156, 19)">Peterskill</button>
+            <button onclick="centerMap(39.0256,  -83.4302, 19)">Serpent Mound</button>
+            <button onclick="centerMap(37.7731,  -83.6855, 18)">Natural Bridge</button>
+        </div>
 
         <div class="map-controls">
             <button id="minBtn" onclick="switchLayer('min')" class="active">Min Elevation</button>
@@ -195,6 +203,10 @@
             <li>Mapbox GL JS</li>
             <li>Any other web mapping library that supports XYZ tile layers</li>
         </ul>
+
+        <h3>OpenStreetMap iD Editor</h3>
+        <p>Custom Background URL:</p>
+        <pre><code>https://dwd5050r2ul4y.cloudfront.net/min/{zoom}/{x}/{y}.jpg</code></pre>
 
         <h3>Leaflet.js Example</h3>
         <pre><code>L.tileLayer('https://dwd5050r2ul4y.cloudfront.net/idw/{z}/{x}/{y}.jpg', {
@@ -291,6 +303,11 @@
                 btn.classList.remove('active');
             });
             document.getElementById(method + 'Btn').classList.add('active');
+        }
+
+        // Function to center map on specific locations
+        function centerMap(lat, lng, zoom) {
+            map.setView([lat, lng], zoom);
         }
 
         // Update zoom level display
