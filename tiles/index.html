@@ -205,8 +205,20 @@
         </ul>
 
         <h3>OpenStreetMap iD Editor</h3>
-        <p>Custom Background URL:</p>
+        <p><a href="https://learnosm.org/en/beginner/id-editor/#configuring-the-background-layer">Create a Custom Background</a> URL with <code>min</code> grid method:</p>
         <pre><code>https://dwd5050r2ul4y.cloudfront.net/min/{zoom}/{x}/{y}.jpg</code></pre>
+
+        <h3>OsmAnd</h3>
+        <p>Click here from your phone to automatically install a map with the given grid method:
+            <a href="http://osmand.net/add-tile-source?name=USGS LIDAR min&min_zoom=18&max_zoom=19&url_template=https://dwd5050r2ul4y.cloudfront.net/min/{0}/{1}/{2}.jpg">min</a>,
+            <a href="http://osmand.net/add-tile-source?name=USGS LIDAR max&min_zoom=18&max_zoom=19&url_template=https://dwd5050r2ul4y.cloudfront.net/max/{0}/{1}/{2}.jpg">max</a>,
+            <a href="http://osmand.net/add-tile-source?name=USGS LIDAR mean&min_zoom=18&max_zoom=19&url_template=https://dwd5050r2ul4y.cloudfront.net/mean/{0}/{1}/{2}.jpg">mean</a>,
+            <a href="http://osmand.net/add-tile-source?name=USGS LIDAR idw&min_zoom=18&max_zoom=19&url_template=https://dwd5050r2ul4y.cloudfront.net/idw/{0}/{1}/{2}.jpg">idw</a>,
+            <a href="http://osmand.net/add-tile-source?name=USGS LIDAR stdev&min_zoom=18&max_zoom=19&url_template=https://dwd5050r2ul4y.cloudfront.net/stdev/{0}/{1}/{2}.jpg">stdev</a>,
+            <a href="http://osmand.net/add-tile-source?name=USGS LIDAR count&min_zoom=18&max_zoom=19&url_template=https://dwd5050r2ul4y.cloudfront.net/count/{0}/{1}/{2}.jpg">count</a>.</p>
+        <p>Alternatively, you can <a href="https://osmand.net/docs/user/map/raster-maps/#add-new-online-raster-map-source">manually create a custom Map Source</a> using <code>min</code> grid method with this URL, for instance:
+        </p>
+        <pre><code>https://dwd5050r2ul4y.cloudfront.net/min/{0}/{1}/{2}.jpg</code></pre>
 
         <h3>Leaflet.js Example</h3>
         <pre><code>L.tileLayer('https://dwd5050r2ul4y.cloudfront.net/idw/{z}/{x}/{y}.jpg', {
