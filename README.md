@@ -6,7 +6,7 @@ Python-based AWS Lambda function and server configuration that downloads USGS 3D
 
 - **Web mapping tiles**: 256x256 JPG tiles in standard web mapping format
 - **USGS 3DEP data**: Processes raw LIDAR point cloud data
-  - **Multiple gridding methods**: min, max, mean, IDW, count, stdev
+  - **Multiple gridding methods**: min, max, stdev, mean, IDW, count
   - **EXIF metadata**: Dataset information and elevation statistics embedded in tiles
 - **Serverless**: AWS Lambda with automatic scaling
   - **Container-based**: Docker deployment
@@ -100,7 +100,7 @@ flowchart TD
 
 Where:
 
-- `grid_method`: `min`, `max`, `mean`, `idw`, `stdev`, or `count`
+- `grid_method`: `min`, `max`, `stdev`, `mean`, `idw`, or `count`
 - `zoom`: Zoom level (currently 18-19)
 - `x`, `y`: Tile coordinates
 
@@ -112,9 +112,9 @@ The main focus is on the `min` method, which reveals ground features hidden by v
 
 - **`min`**: Lowest elevation in each grid cell (ground level or buildings hidden by vegetation)
 - **`max`**: Highest elevation in each grid cell (buildings not covered by vegetation)
+- **`stdev`**: Elevation standard deviation in each grid cell (vertical features shown as bright lines)
 - **`mean`**: Average elevation in each grid cell
 - **`idw`**: Inverse Distance Weighted interpolation
-- **`stdev`**: Elevation standard deviation in each grid cell (vertical features shown as bright lines)
 - **`count`**: Number of LIDAR points in each grid cell
 
 Examples of each for the Statue of Liberty:
@@ -123,9 +123,9 @@ Examples of each for the Statue of Liberty:
 |-------------|--------------|--------------|
 | `min` | ![min](https://dwd5050r2ul4y.cloudfront.net/min/18/77154/98583.jpg) | Shows the base of the statue and the flat ground under the trees, and the indentations from the colonnade level on the pedestal. |
 | `max` | ![max](https://dwd5050r2ul4y.cloudfront.net/max/18/77154/98583.jpg) | Shows the treetops and the arms and head of the statue, and top of the pedestal. |
+| `stdev` | ![stdev](https://dwd5050r2ul4y.cloudfront.net/stdev/18/77154/98583.jpg) | Shows vertical edges of building as white lines, flat ground as gray. |
 | `mean` | ![mean](https://dwd5050r2ul4y.cloudfront.net/mean/18/77154/98583.jpg) | Not super useful, but shows some features from both `min` and `max`. |
 | `idw` | ![idw](https://dwd5050r2ul4y.cloudfront.net/idw/18/77154/98583.jpg) | Essentially the same as `mean` |
-| `stdev` | ![stdev](https://dwd5050r2ul4y.cloudfront.net/stdev/18/77154/98583.jpg) | Shows vertical edges of building as white lines, flat ground as gray. |
 | `count` | ![count](https://dwd5050r2ul4y.cloudfront.net/count/18/77154/98583.jpg) | Shows where the LIDAR scans ended |
 
 ## Tile Metadata
