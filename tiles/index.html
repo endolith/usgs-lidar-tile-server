@@ -135,6 +135,33 @@
         <p>This server provides elevation data tiles generated from USGS 3DEP LIDAR data.
         Tiles are processed using high-pass filtering to highlight terrain features.</p>
 
+
+        <h2>🗺️ Live Map Demo</h2>
+
+        <p>Try out the LIDAR tiles in this interactive map. Use the controls below to switch between different example locations and grid methods:</p>
+
+        <div class="map-controls">
+            <button onclick="centerMap(40.6892,  -74.0445, 19)">Statue of Liberty</button>
+            <button onclick="centerMap(37.8270, -122.4230, 18)">Alcatraz</button>
+            <button onclick="centerMap(41.7398,  -74.2156, 19)">Peterskill</button>
+            <button onclick="centerMap(39.0256,  -83.4302, 19)">Serpent Mound</button>
+            <button onclick="centerMap(37.7731,  -83.6855, 18)">Natural Bridge</button>
+        </div>
+
+        <div class="map-controls">
+            <button id="minBtn" onclick="switchLayer('min')" class="active">Min Elevation</button>
+            <button id="maxBtn" onclick="switchLayer('max')">Max Elevation</button>
+            <button id="stdevBtn" onclick="switchLayer('stdev')">Standard Deviation</button>
+            <button id="meanBtn" onclick="switchLayer('mean')">Mean Elevation</button>
+            <button id="idwBtn" onclick="switchLayer('idw')">IDW Interpolation</button>
+            <button id="countBtn" onclick="switchLayer('count')">Point Count</button>
+        </div>
+
+        <div id="map">
+            <div class="zoom-indicator" id="zoomIndicator">Zoom: 18</div>
+        </div>
+
+
         <h2>📋 Usage</h2>
 
         <h3>Tile URL Format</h3>
@@ -169,31 +196,6 @@
             <code>https://dwd5050r2ul4y.cloudfront.net/idw/19/154060/195133.jpg</code>
         </div>
 
-        <h2>🗺️ Live Map Demo</h2>
-
-        <p>Try out the LIDAR tiles in this interactive map. Use the controls below to switch between different example locations and grid methods:</p>
-
-        <div class="map-controls">
-            <button onclick="centerMap(40.6892,  -74.0445, 19)">Statue of Liberty</button>
-            <button onclick="centerMap(37.8270, -122.4230, 18)">Alcatraz</button>
-            <button onclick="centerMap(41.7398,  -74.2156, 19)">Peterskill</button>
-            <button onclick="centerMap(39.0256,  -83.4302, 19)">Serpent Mound</button>
-            <button onclick="centerMap(37.7731,  -83.6855, 18)">Natural Bridge</button>
-        </div>
-
-        <div class="map-controls">
-            <button id="minBtn" onclick="switchLayer('min')" class="active">Min Elevation</button>
-            <button id="maxBtn" onclick="switchLayer('max')">Max Elevation</button>
-            <button id="stdevBtn" onclick="switchLayer('stdev')">Standard Deviation</button>
-            <button id="meanBtn" onclick="switchLayer('mean')">Mean Elevation</button>
-            <button id="idwBtn" onclick="switchLayer('idw')">IDW Interpolation</button>
-            <button id="countBtn" onclick="switchLayer('count')">Point Count</button>
-        </div>
-
-        <div id="map">
-            <div class="zoom-indicator" id="zoomIndicator">Zoom: 18</div>
-        </div>
-
         <h2>🗺️ Integration with Web Maps</h2>
 
         <p>This tile server follows the standard slippy map tile format and can be used with:</p>
@@ -215,7 +217,7 @@
             <a href="http://osmand.net/add-tile-source?name=USGS LIDAR stdev&min_zoom=18&max_zoom=19&url_template=https://dwd5050r2ul4y.cloudfront.net/stdev/{0}/{1}/{2}.jpg">stdev</a>,
             <a href="http://osmand.net/add-tile-source?name=USGS LIDAR mean&min_zoom=18&max_zoom=19&url_template=https://dwd5050r2ul4y.cloudfront.net/mean/{0}/{1}/{2}.jpg">mean</a>,
             <a href="http://osmand.net/add-tile-source?name=USGS LIDAR idw&min_zoom=18&max_zoom=19&url_template=https://dwd5050r2ul4y.cloudfront.net/idw/{0}/{1}/{2}.jpg">idw</a>,
-            <a href="http://osmand.net/add-tile-source?name=USGS LIDAR count&min_zoom=18&max_zoom=19&url_template=https://dwd5050r2ul4y.cloudfront.net/count/{0}/{1}/{2}.jpg">count</a>.</p>
+            <a href="http://osmand.net/add-tile-source?name=USGS LIDAR count&min_zoom=18&max_zoom=19&url_template=https://dwd5050r2ul4y.cloudfront.net/count/{0}/{1}/{2}.jpg">count</a>.  (Not currently working?)</p>
         <p>Alternatively, you can <a href="https://osmand.net/docs/user/map/raster-maps/#add-new-online-raster-map-source">manually create a custom Map Source</a> using <code>min</code> grid method with this URL, for instance:
         </p>
         <pre><code>https://dwd5050r2ul4y.cloudfront.net/min/{0}/{1}/{2}.jpg</code></pre>
