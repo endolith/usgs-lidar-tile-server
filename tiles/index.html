@@ -142,7 +142,7 @@
 
         <h3>Parameters</h3>
         <ul>
-            <li><strong>grid_method</strong>: One of <code>min</code>, <code>max</code>, <code>mean</code>, <code>idw</code>, <code>stdev</code>, or <code>count</code></li>
+            <li><strong>grid_method</strong>: One of <code>min</code>, <code>max</code>, <code>stdev</code>, <code>mean</code>, <code>idw</code>, or <code>count</code></li>
             <li><strong>zoom</strong>: Zoom level (currently supports 18-19)</li>
             <li><strong>x, y</strong>: Tile coordinates in the slippy map format</li>
         </ul>
@@ -151,9 +151,9 @@
         <ul>
             <li><code>min</code>: Minimum elevation in each cell (ground level or buildings hidden by vegetation)</li>
             <li><code>max</code>: Maximum elevation in each cell (overhanging cliffs)</li>
+            <li><code>stdev</code>: Elevation standard deviation in each cell (vertical features shown as bright lines)</li>
             <li><code>mean</code>: Average elevation in each cell</li>
             <li><code>idw</code>: Inverse Distance Weighted interpolation</li>
-            <li><code>stdev</code>: Elevation standard deviation in each cell (vertical features shown as bright lines)</li>
             <li><code>count</code>: Number of LIDAR points in each cell</li>
         </ul>
 
@@ -184,9 +184,9 @@
         <div class="map-controls">
             <button id="minBtn" onclick="switchLayer('min')" class="active">Min Elevation</button>
             <button id="maxBtn" onclick="switchLayer('max')">Max Elevation</button>
+            <button id="stdevBtn" onclick="switchLayer('stdev')">Standard Deviation</button>
             <button id="meanBtn" onclick="switchLayer('mean')">Mean Elevation</button>
             <button id="idwBtn" onclick="switchLayer('idw')">IDW Interpolation</button>
-            <button id="stdevBtn" onclick="switchLayer('stdev')">Standard Deviation</button>
             <button id="countBtn" onclick="switchLayer('count')">Point Count</button>
         </div>
 
@@ -212,9 +212,9 @@
         <p>Click here from your phone to automatically install a map with the given grid method:
             <a href="http://osmand.net/add-tile-source?name=USGS LIDAR min&min_zoom=18&max_zoom=19&url_template=https://dwd5050r2ul4y.cloudfront.net/min/{0}/{1}/{2}.jpg">min</a>,
             <a href="http://osmand.net/add-tile-source?name=USGS LIDAR max&min_zoom=18&max_zoom=19&url_template=https://dwd5050r2ul4y.cloudfront.net/max/{0}/{1}/{2}.jpg">max</a>,
+            <a href="http://osmand.net/add-tile-source?name=USGS LIDAR stdev&min_zoom=18&max_zoom=19&url_template=https://dwd5050r2ul4y.cloudfront.net/stdev/{0}/{1}/{2}.jpg">stdev</a>,
             <a href="http://osmand.net/add-tile-source?name=USGS LIDAR mean&min_zoom=18&max_zoom=19&url_template=https://dwd5050r2ul4y.cloudfront.net/mean/{0}/{1}/{2}.jpg">mean</a>,
             <a href="http://osmand.net/add-tile-source?name=USGS LIDAR idw&min_zoom=18&max_zoom=19&url_template=https://dwd5050r2ul4y.cloudfront.net/idw/{0}/{1}/{2}.jpg">idw</a>,
-            <a href="http://osmand.net/add-tile-source?name=USGS LIDAR stdev&min_zoom=18&max_zoom=19&url_template=https://dwd5050r2ul4y.cloudfront.net/stdev/{0}/{1}/{2}.jpg">stdev</a>,
             <a href="http://osmand.net/add-tile-source?name=USGS LIDAR count&min_zoom=18&max_zoom=19&url_template=https://dwd5050r2ul4y.cloudfront.net/count/{0}/{1}/{2}.jpg">count</a>.</p>
         <p>Alternatively, you can <a href="https://osmand.net/docs/user/map/raster-maps/#add-new-online-raster-map-source">manually create a custom Map Source</a> using <code>min</code> grid method with this URL, for instance:
         </p>
