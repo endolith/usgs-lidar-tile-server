@@ -178,7 +178,7 @@ Tiles are generated in **EPSG:3857 (Web Mercator / Pseudo-Mercator)** projection
 
 ### Lambda Settings
 
-- **Memory**: 3008 MB (maximum for better performance)
+- **Memory**: 10240 MB (maximum for better performance)
 - **Timeout**: 900 seconds (15 minutes)
 
 ## No-Data Handling
