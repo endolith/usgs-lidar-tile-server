@@ -10,7 +10,7 @@ The tile server uses a serverless architecture:
 - **S3**: Stores generated tile images
 - **API Gateway**: Routes requests to Lambda
 - **Lambda**: Generates tiles from USGS 3DEP LIDAR data
-- **Lambda Authorizer**: Validates zoom levels before Lambda invocation
+- **CloudFront viewer-request function** (`tileRequestValidator.js`): Validates zoom levels at the edge (and redirects bare grid-method paths to `/`). Replaces the former API Gateway Lambda authorizer.
 
 ## Prerequisites
 
@@ -109,52 +109,23 @@ The tile server uses a serverless architecture:
    }
    ```
 
-## Step 6: Create Lambda Authorizer
+## Step 6: Create CloudFront Function (zoom validation)
 
-### Create the Authorizer Lambda Function
+Zoom checks run at CloudFront (viewer request) using `tileRequestValidator.js` in this repo. Malformed paths and unsupported zoom levels get **404 Not Found** at the edge with a small JSON body (this is URL validation, not user authorization). Supported zoom levels are **18** and **19**.
 
-1. **Go to Lambda Console** → **Create function**
-2. **Basic Information**:
-   - **Function name**: `ZoomLevelAuthorizer`
-   - **Runtime**: `Python 3.11`
-   - **Architecture**: `x86_64`
-   - **Execution role**: `Create a new role with basic Lambda permissions`
+The function also **302-redirects** bare grid-method base URLs (`/min`, `/min/`, `/max`, …) to `/`, which the Lambda authorizer did not do.
 
-3. **Add the authorizer code** (see `zoom_level_authorizer.py` in this repo)
+1. **Go to CloudFront Console** → **Functions** → **Create function**
+2. **Name**: e.g. `lidar-tile-request-validator`
+3. **Paste** the contents of `tileRequestValidator.js` (CloudFront Functions use the same `function handler(event) { ... }` shape).
+4. **Save** → **Publish** (must publish before association).
+5. After you create the distribution (Step 8), **associate** the function:
+   - Open the distribution → **Behaviors** → edit the relevant behavior (often **Default (*)**).
+   - **Function associations** → **Viewer request** → select your function.
 
-4. **Create IAM Policy** for API Gateway to invoke the authorizer:
+You can remove the **API Gateway Lambda authorizer** from the GET method (**Authorization** → `NONE`) once the CloudFront association is live. Then delete the `ZoomLevelAuthorizer` Lambda if nothing else invokes it.
 
-   ```json
-   {
-       "Version": "2012-10-17",
-       "Statement": [
-           {
-               "Effect": "Allow",
-               "Action": "lambda:InvokeFunction",
-               "Resource": "arn:aws:lambda:us-east-2:123456789012:function:ZoomLevelAuthorizer",
-               "Condition": {
-                   "ArnLike": {
-                       "AWS:SourceArn": "arn:aws:execute-api:us-east-2:123456789012:*"
-                   }
-               }
-           }
-       ]
-   }
-   ```
-
-5. **Attach policy** to the authorizer's execution role
-
-### Create API Gateway Authorizer
-
-1. **Go to API Gateway Console** → **Authorizers**
-2. **Create Authorizer**:
-   - **Authorizer name**: `ZoomLevelAuthorizer`
-   - **Authorizer type**: `Lambda`
-   - **Lambda function**: Select `ZoomLevelAuthorizer`
-   - **Lambda invoke role**: Select your role
-   - **Lambda event payload**: `Request`
-   - **Identity sources**: Select `Context` from dropdown and enter `$context.path` in the textbox
-   - **Authorization caching TTL**: `300 seconds`
+**Bypassing CloudFront:** API Gateway gives your REST API its own HTTPS hostname, e.g. `https://h102z86dm4.execute-api.us-east-2.amazonaws.com/prod/...`. Anything that calls that host goes **straight to API Gateway**—no CloudFront distribution, no viewer-request function. Only requests to your **CloudFront domain** (e.g. `https://dwd5050r2ul4y.cloudfront.net/...`) run `tileRequestValidator.js`. If the raw `execute-api` URL is public and authorization is `NONE`, unsupported zooms can still reach the tile Lambda; keep that URL private or restrict access if that matters.
 
 ## Step 7: Create API Gateway
 
@@ -174,7 +145,7 @@ The tile server uses a serverless architecture:
 2. **Create GET method** on `/{grid_method}/{zoom}/{x}/{y}`:
    - **Integration type**: `Lambda Function`
    - **Lambda Function**: `lidar-tile-generator`
-   - **Authorization**: `ZoomLevelAuthorizer`
+   - **Authorization**: `NONE` (zoom validation is enforced by the CloudFront viewer-request function in Step 6)
    - **Enable CORS**: Yes
 
 3. **Create OPTIONS method** for CORS preflight requests
@@ -242,27 +213,29 @@ Before deploying, test locally using the Runtime Interface Emulator:
 - `https://your-cloudfront-domain.cloudfront.net/min/19/77030/97566.jpg`
 - `https://your-cloudfront-domain.cloudfront.net/max/18/77028/97564.jpg`
 
-### Invalid Requests (Should Be Rejected)
+### Invalid URLs (404 from CloudFront edge)
 
 - `https://your-cloudfront-domain.cloudfront.net/min/17/77030/97566.jpg` (unsupported zoom)
 - `https://your-cloudfront-domain.cloudfront.net/min/19/77030/97566.png` (unsupported format)
+
+Requests that pass zoom validation but fail format checks may still reach the tile Lambda and get an error there.
 
 ## Configuration Summary
 
 ### Lambda Functions
 
 - **Main Function**: `lidar-tile-generator` (3008 MB, 900s timeout)
-- **Authorizer**: `ZoomLevelAuthorizer` (Python 3.11)
 
 ### API Gateway
 
 - **API**: `lidar-tile-generator-api` (h102z86dm4)
 - **Stage**: `prod`
-- **Authorizer**: `ZoomLevelAuthorizer` with `$context.path` identity source
+- **GET** `/{grid_method}/{zoom}/{x}/{y}`: no Lambda authorizer (zoom enforced at CloudFront)
 
 ### CloudFront
 
 - **Distribution**: `LidarTilesDistribution`
+- **Viewer-request function**: zoom validation + base-path redirects (`tileRequestValidator.js`)
 - **Origin Group**: `LIDAR-Tiles-With-Lambda` with S3 + API Gateway failover
 - **Cache Policy**: `Managed-CachingOptimized`
 
@@ -277,8 +250,7 @@ Before deploying, test locally using the Runtime Interface Emulator:
 
 ## Performance Optimizations
 
-1. **Lambda Authorizer**: Rejects invalid zoom levels before Lambda invocation
+1. **CloudFront viewer-request function**: Returns **404** for malformed tile paths and unsupported zoom levels at the edge (no Lambda authorizer invoke)
 2. **CloudFront Caching**: Caches tiles at edge locations
 3. **S3 Origin**: Serves existing tiles directly from S3
 4. **Failover**: API Gateway Lambda generates missing tiles on-demand
-5. **Authorization Caching**: 300-second TTL for authorizer results

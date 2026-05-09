@@ -68,7 +68,6 @@ flowchart TD
         TileCache[CloudFront Tile Cache]
         TileBucket[(S3 Tile Bucket)]
         APIGateway[API Gateway]
-        AuthorizerLambda[Authorizer Lambda]
         ContainerLambda[Container Lambda]
         USGSCache[CloudFront USGS Cache]
     end
@@ -78,9 +77,7 @@ flowchart TD
 
     TileCache -->|Cache Miss| APIGateway
 
-    APIGateway -->|Authorize| AuthorizerLambda
-    AuthorizerLambda -->|Reject| TileCache
-    AuthorizerLambda -->|Approve| ContainerLambda
+    APIGateway --> ContainerLambda
 
     ContainerLambda -->|Save Tile| TileBucket
     ContainerLambda -->|Return Tile| TileCache
@@ -91,6 +88,8 @@ flowchart TD
     USGSCache -->|Cache Miss| USGSS3[(USGS 3DEP S3)]
     USGSS3 -->|Return Data| USGSCache
 ```
+
+Unsupported zoom levels and other invalid tile paths return **404** from a **CloudFront viewer-request function** (`tileRequestValidator.js`) before caching or origin selection; see [DEPLOYMENT.md](DEPLOYMENT.md).
 
 ## Tile URL Format
 
