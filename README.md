@@ -61,10 +61,13 @@ docker push YOUR_ACCOUNT.dkr.ecr.REGION.amazonaws.com/lidar-tile-generator:lates
 
 ```mermaid
 flowchart TD
-    WebClient -->|Request Tile| TileCache
+    WebClient -->|Request Tile| ViewerRequest[CloudFront viewer-request function]
+    ViewerRequest -->|404 invalid path / zoom| WebClient
+    ViewerRequest -->|continue| TileCache
     TileCache -->|Deliver Tile| WebClient
 
     subgraph AWS["AWS Infrastructure"]
+        ViewerRequest
         TileCache[CloudFront Tile Cache]
         TileBucket[(S3 Tile Bucket)]
         APIGateway[API Gateway]
@@ -89,7 +92,7 @@ flowchart TD
     USGSS3 -->|Return Data| USGSCache
 ```
 
-Unsupported zoom levels and other invalid tile paths return **404** from a **CloudFront viewer-request function** (`tileRequestValidator.js`) before caching or origin selection; see [DEPLOYMENT.md](DEPLOYMENT.md).
+Implemented as `tileRequestValidator.js` (see [DEPLOYMENT.md](DEPLOYMENT.md)). Invalid tile paths and unsupported zoom levels get **404** at this step.
 
 ## Tile URL Format
 
