@@ -39,7 +39,7 @@ function handler(event) {
             };
         }
 
-        // Validate zoom segment is all digits (positive integer) – no letters, no decimal point
+        // Validate zoom segment is all digits (positive integer) - no letters, no decimal point
         if (!/^\d+$/.test(zoomSegment)) {
             console.log('Zoom not integer: ' + zoomSegment);
             return {
