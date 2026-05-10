@@ -61,13 +61,13 @@ docker push YOUR_ACCOUNT.dkr.ecr.REGION.amazonaws.com/lidar-tile-generator:lates
 
 ```mermaid
 flowchart TD
-    WebClient -->|Request Tile| TileUrlGate[Reject invalid tile URLs]
-    TileUrlGate -->|404| WebClient
-    TileUrlGate -->|ok| TileCache
+    WebClient -->|Request Tile| ViewerRequest[CloudFront viewer-request function]
+    ViewerRequest -->|404 invalid path / zoom| WebClient
+    ViewerRequest -->|continue| TileCache
     TileCache -->|Deliver Tile| WebClient
 
     subgraph AWS["AWS Infrastructure"]
-        TileUrlGate
+        ViewerRequest
         TileCache[CloudFront Tile Cache]
         TileBucket[(S3 Tile Bucket)]
         APIGateway[API Gateway]
@@ -75,10 +75,9 @@ flowchart TD
         USGSCache[CloudFront USGS Cache]
     end
 
-    TileCache -->|Cache Hit| TileBucket
-    TileBucket -->|Serve Tile| TileCache
-
-    TileCache -->|Cache Miss| APIGateway
+    TileCache -->|Edge Cache Miss<br/>Origin Group| TileBucket
+    TileBucket -->|S3 has tile| TileCache
+    TileBucket -->|404 - not yet generated| APIGateway
 
     APIGateway --> ContainerLambda
 
