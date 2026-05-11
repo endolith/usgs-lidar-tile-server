@@ -25,6 +25,7 @@
             margin-left: 0.75rem;
         }
         .status-redirect { background: #d4edda; color: #155724; }
+        .status-nodata { background: #d1ecf1; color: #0c5460; }
         .status-allow { background: #cce5ff; color: #004085; }
         .status-deny { background: #f8d7da; color: #721c24; }
         .status-404 { background: #fff3cd; color: #856404; }
@@ -98,7 +99,8 @@
     <h1>🗺️ LIDAR Tile Server – Test Suite</h1>
     <p>All tests target <code>https://dwd5050r2ul4y.cloudfront.net</code><br>
     ✅ <strong>Expected behaviour</strong>: 
-        <span class="status status-redirect">302 Redirect</span> → root,
+        <span class="status status-redirect">302 → /</span> (base-path redirect),
+        <span class="status status-nodata">302 → /no_data.jpg</span> (outside 3DEP coverage),
         <span class="status status-allow">200 Tile</span> (image),
         <span class="status status-404">404 Not Found</span> (JSON error),
         <span class="status status-deny">403 Deny / Auth error</span> (should NOT appear after fix).
@@ -153,6 +155,54 @@
                 <a class="test-link" href="https://dwd5050r2ul4y.cloudfront.net/mean/18/77154/98583.jpg" target="_blank">/mean/18/77154/98583.jpg</a>
                 <a class="test-link" href="https://dwd5050r2ul4y.cloudfront.net/idw/18/77154/98583.jpg" target="_blank">/idw/18/77154/98583.jpg</a>
                 <a class="test-link" href="https://dwd5050r2ul4y.cloudfront.net/count/18/77154/98583.jpg" target="_blank">/count/18/77154/98583.jpg</a>
+            </div>
+        </div>
+        <div class="test-group">
+            <h3>3DEP coverage edges – must NOT be geofenced away</h3>
+            <p class="expected">These are inside 3DEP coverage (Hawaii, Alaska, PR, Guam) and should reach the origin like any other valid tile, not redirect to /no_data.jpg.</p>
+            <div class="links">
+                <a class="test-link" href="https://dwd5050r2ul4y.cloudfront.net/min/18/16121/115183.jpg" target="_blank">/min/18/16121/115183.jpg (Honolulu, HI)</a>
+                <a class="test-link" href="https://dwd5050r2ul4y.cloudfront.net/min/18/23505/68495.jpg" target="_blank">/min/18/23505/68495.jpg (Fairbanks, AK)</a>
+                <a class="test-link" href="https://dwd5050r2ul4y.cloudfront.net/min/18/82932/117383.jpg" target="_blank">/min/18/82932/117383.jpg (San Juan, PR)</a>
+                <a class="test-link" href="https://dwd5050r2ul4y.cloudfront.net/min/18/236475/121164.jpg" target="_blank">/min/18/236475/121164.jpg (Hagåtña, Guam)</a>
+            </div>
+        </div>
+    </div>
+
+    <div class="card">
+        <h2>🌊 Outside 3DEP coverage – should <span class="status status-nodata">302 → /no_data.jpg</span></h2>
+        <p class="expected">Valid URL shape, but the tile's lon/lat bounding box doesn't intersect any 3DEP region. The CloudFront Function should short-circuit to /no_data.jpg without invoking the origin Lambda.</p>
+        <div class="test-group">
+            <h3>Oceans</h3>
+            <div class="links">
+                <a class="test-link" href="https://dwd5050r2ul4y.cloudfront.net/min/18/109226/108154.jpg" target="_blank">/min/18/109226/108154.jpg (mid Atlantic)</a>
+                <a class="test-link" href="https://dwd5050r2ul4y.cloudfront.net/min/18/14563/145940.jpg" target="_blank">/min/18/14563/145940.jpg (Pacific S of Hawaii)</a>
+                <a class="test-link" href="https://dwd5050r2ul4y.cloudfront.net/min/18/51700/151503.jpg" target="_blank">/min/18/51700/151503.jpg (Easter Island region)</a>
+            </div>
+        </div>
+        <div class="test-group">
+            <h3>Other continents</h3>
+            <div class="links">
+                <a class="test-link" href="https://dwd5050r2ul4y.cloudfront.net/min/18/132783/90192.jpg" target="_blank">/min/18/132783/90192.jpg (Paris)</a>
+                <a class="test-link" href="https://dwd5050r2ul4y.cloudfront.net/min/18/232791/103218.jpg" target="_blank">/min/18/232791/103218.jpg (Tokyo)</a>
+                <a class="test-link" href="https://dwd5050r2ul4y.cloudfront.net/min/18/241172/157311.jpg" target="_blank">/min/18/241172/157311.jpg (Sydney)</a>
+                <a class="test-link" href="https://dwd5050r2ul4y.cloudfront.net/min/18/215831/99337.jpg" target="_blank">/min/18/215831/99337.jpg (Beijing)</a>
+                <a class="test-link" href="https://dwd5050r2ul4y.cloudfront.net/min/18/101944/20080.jpg" target="_blank">/min/18/101944/20080.jpg (N Greenland, lat 82°)</a>
+            </div>
+        </div>
+        <div class="test-group">
+            <h3>Zoom 19 – same areas</h3>
+            <div class="links">
+                <a class="test-link" href="https://dwd5050r2ul4y.cloudfront.net/min/19/218453/216308.jpg" target="_blank">/min/19/218453/216308.jpg (mid Atlantic)</a>
+                <a class="test-link" href="https://dwd5050r2ul4y.cloudfront.net/min/19/265566/180384.jpg" target="_blank">/min/19/265566/180384.jpg (Paris)</a>
+                <a class="test-link" href="https://dwd5050r2ul4y.cloudfront.net/min/19/465582/206437.jpg" target="_blank">/min/19/465582/206437.jpg (Tokyo)</a>
+            </div>
+        </div>
+        <div class="test-group">
+            <h3>Corners of the Web-Mercator world</h3>
+            <div class="links">
+                <a class="test-link" href="https://dwd5050r2ul4y.cloudfront.net/min/18/0/0.jpg" target="_blank">/min/18/0/0.jpg (top-left corner)</a>
+                <a class="test-link" href="https://dwd5050r2ul4y.cloudfront.net/min/18/262143/262143.jpg" target="_blank">/min/18/262143/262143.jpg (bottom-right corner)</a>
             </div>
         </div>
     </div>
