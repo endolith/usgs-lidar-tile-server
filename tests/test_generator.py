@@ -91,7 +91,7 @@ def test_build_pdal_pipeline_reads_each_dataset(generator):
     )
 
     stages = pipeline["pipeline"]
-    assert len(stages) == 3
+    assert len(stages) == 4
     assert stages[0] == {
         "type": "readers.ept",
         "filename": "https://dsg9qw31ql1tp.cloudfront.net/dataset-a/ept.json",
@@ -103,6 +103,10 @@ def test_build_pdal_pipeline_reads_each_dataset(generator):
         "https://dsg9qw31ql1tp.cloudfront.net/dataset-b/ept.json"
     )
     assert stages[2] == {
+        "type": "filters.ferry",
+        "dimensions": "=>Classification",
+    }
+    assert stages[3] == {
         "type": "filters.reprojection",
         "out_srs": "EPSG:3857",
     }
