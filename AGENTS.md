@@ -1,0 +1,45 @@
+# AGENTS.md
+
+This repository is the USGS 3DEP LiDAR tile server: it downloads LiDAR point clouds, builds digital surface models (DSMs), and serves web-map tiles.
+
+These rules apply to anyone — human or agent — changing the code.
+
+## Before writing code
+
+- **Don't reinvent the wheel.** Check other branches, old PRs and issues, and upstream projects first. If a working implementation exists, port it instead of writing a second, weaker one. Attribute borrowed code and check its license.
+- **Read the documentation** for the APIs and formats you touch (PDAL stages, EPT, CloudFront, GIS formats) before implementing.
+- **Prefer an existing library** over a custom implementation when it fits; propose it rather than silently adding a dependency.
+
+## Code changes
+
+- **Keep diffs minimal and readable.** Reviewers should see only the changes the task requires. Don't move, rename, reorder, or reformat unrelated code, tests, comments, or documentation. If a move or rename is genuinely needed, do it in its own commit and explain why. Don't mix behavior changes with refactoring or renaming: combining them makes the diff unreadable.
+- **Don't rewrite or replace test files wholesale.** Keep existing test names and docstrings; update expectations minimally and append regression cases.
+- **Don't delete, reword, or reformat comments, TODOs, or docs that are still accurate.** Comments explain *why* — intent, edge cases, trade-offs — not *what*. If a comment only restates the code, make the code clearer instead. Historical context that explains current behavior is worth keeping.
+- **Update all affected documentation** in the same change: README, code comments/docstrings, and any guides the change affects.
+- **Verify behavior by running it**, not by reading the diff. When a change is hard to test, say so and give a manual command or example.
+- **Don't hand-edit generated artifacts.**
+
+## Commits
+
+- Make every commit a **small, self-contained, working unit** that completes one coherent idea and nothing else. Its tests, documentation, and related configuration belong in the same commit.
+- **Fold follow-up fixes into the commit that caused them** (`git rebase -i` with `fixup`) instead of stacking "fix" commits.
+- **Write comprehensive messages.** Subject: a concise summary; body: the problem, the chosen approach, and trade-offs. Avoid meta-commentary about the commit process.
+- **Use Conventional Commits** (`feat:`, `fix:`, `docs:`, `test:`, `refactor:`, `perf:`, `build:`, `chore:`).
+- Reference related issues (`Fixes #N`, `Partially addresses #N`).
+- **Never commit agent-generated scratch files** (summary notes, chat dumps, session logs).
+- The human is author; the agent is co-author (`Co-authored-by:` trailer).
+
+## PRs and issues
+
+- **Open a PR for every change.** Do not merge or close PRs or issues; leave that to the maintainer.
+- **Rework an existing PR in place.** Back up the head branch before a force-push.
+- **Prefer small, reviewable PRs.** Split unrelated fixes into separate PRs and cross-link related PRs and issues.
+- **Don't expand a PR's scope** because a reviewer mentioned an out-of-scope issue; fix that separately.
+- PR description: **Background** (what should work), **Problem** (what is wrong), **Visible symptoms**, **What this changes** (scope and non-goals), **Tests**, **Related work**.
+
+## Done checklist
+
+- [ ] Behavior verified (command run, tests, or a clear reason it can't be)
+- [ ] Affected docs updated
+- [ ] No credentials, secrets, or scratch files in the diff
+- [ ] Commits are atomic and their messages explain why
