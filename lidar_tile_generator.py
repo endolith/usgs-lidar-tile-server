@@ -323,6 +323,15 @@ def build_pdal_pipeline(extent_epsg3857, usgs_3dep_dataset_names,
         readers
     }
 
+    # Some USGS EPT sources omit the Classification dimension, which makes the
+    # class-based noise filter fail with "Invalid dimension name". The empty
+    # source creates the dimension when it is missing and leaves existing
+    # values untouched.
+    pointcloud_pipeline['pipeline'].append({
+        "type": "filters.ferry",
+        "dimensions": "=>Classification",
+    })
+
     if filterNoise == True:
 
         # "Low noise" seems to include relevant points below vegetation?
@@ -828,7 +837,7 @@ def get_3dep_data(zoom, x, y, grid_method, tile_logger):
         with timed("Pointcloud pipeline configuration", tile_logger):
             pc_pipeline = build_pdal_pipeline(
                 AOI_EPSG3857_wkt, usgs_3dep_datasets, pointcloud_resolution,
-                filterNoise=False, reclassify=reclassify, savePointCloud=True,
+                filterNoise=True, reclassify=reclassify, savePointCloud=True,
                 outCRS=3857, pc_outName=pc_filename[:-4], pc_outType='laz')
 
             # Enable PDAL threading for point cloud processing
@@ -890,7 +899,7 @@ def get_3dep_data(zoom, x, y, grid_method, tile_logger):
     with timed("DSM pipeline configuration", tile_logger):
         dsm_pipeline = make_DEM_pipeline(
             AOI_EPSG3857_expanded, usgs_3dep_datasets, pointcloud_resolution,
-            dsm_resolution, filterNoise=False, reclassify=reclassify, savePointCloud=False,
+            dsm_resolution, filterNoise=True, reclassify=reclassify, savePointCloud=False,
             outCRS=3857, pc_outName=pc_filename[:-4], pc_outType='laz',
             demType='dsm', gridMethod=grid_method,
             dem_outName=dsm_filename[:-4], dem_outExt='tif', driver="GTiff")
