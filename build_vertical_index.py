@@ -12,15 +12,22 @@ even when the original LAS was in feet. Verified against the USGS Elevation
 Point Query Service (EPQS) for datasets whose LAS declares US survey feet and
 international feet -- the raw EPT Z matched EPQS metres, not feet. So the
 ``src_epsg`` recorded here is the *metre* vertical CRS of the datum; a dataset
-whose source LAS is in feet still maps to the metre code (see VERTICAL_CRS).
+whose source LAS is in feet still maps to the metre code (see FAMILY_EPSG).
 The original unit is kept in the ``unit`` field only as provenance.
 
-The input is the JSON-lines file produced by
-``reports/issue63/scripts/survey_vertical_crs.py`` (one row per dataset,
-holding the raw ``comp_spatialreference`` WKT read from ``ept-sources``).
-This script re-reads that WKT, classifies the vertical datum and unit, maps it
-to an EPSG vertical CRS, and writes the compact index the tile generator
-loads at runtime.
+The input is the JSON-lines file produced by ``survey_vertical_crs.py`` (one
+row per dataset, holding the raw ``comp_spatialreference`` WKT read from
+``ept-sources``). This script re-reads that WKT, classifies the vertical datum
+and unit, maps it to an EPSG vertical CRS, and writes the compact index the
+tile generator loads at runtime.
+
+Regenerating from a clean checkout (the survey reads the published 3DEP
+dataset boundaries and each dataset's ept-sources metadata):
+
+    curl -L -o resources.geojson \\
+        https://raw.githubusercontent.com/hobuinc/usgs-lidar/master/boundaries/resources.geojson
+    python survey_vertical_crs.py --geojson resources.geojson --out vcrs_survey.jsonl
+    python build_vertical_index.py vcrs_survey.jsonl --out vertical_index.json
 
 Usage:
     python build_vertical_index.py vcrs_survey.jsonl [--out vertical_index.json]
@@ -38,24 +45,23 @@ UNIT_RE = re.compile(r'(?:ANGLEUNIT|UNIT)\[\s*"[^"]*"\s*,\s*([0-9.eE+\-]+)')
 US_FOOT = 0.3048006096012192
 INTL_FOOT = 0.3048
 
-# Vertical CRS EPSG codes (verified against proj.db).
-# 3DEP EPT point clouds store Z in metres regardless of the source LAS unit
-# (verified against USGS EPQS), so the foot variants of a datum map to the
-# metre EPSG code: the reader sees metres, not feet. The foot codes
-# (6360 = NAVD88 ftUS, 8228 = NAVD88 intl ft, 5702 = NGVD29 ftUS) must not be
-# used here or each height would be shrunk by 0.3048.
-VERTICAL_CRS = {
-    ('navd88', 'm'): 5703,
-    ('navd88', 'ftUS'): 5703,
-    ('navd88', 'ft'): 5703,
-    ('ngvd29', 'm'): 7968,
-    ('ngvd29', 'ftUS'): 7968,
-    ('prvd02', 'm'): 6641,
-    ('vivd09', 'm'): 6642,
-    ('nmvd03', 'm'): 6640,
-    ('guvd04', 'm'): 6644,
-    ('asvd02', 'm'): 6643,
-    ('egm2008', 'm'): 3855,
+# Metre vertical CRS EPSG code per datum family (verified against proj.db).
+# Keyed by datum family alone, not by the provenance unit: 3DEP EPT point
+# clouds store Z in metres regardless of the source LAS unit (verified against
+# USGS EPQS), so the datum determines the transformation and the foot variants
+# of a datum still map to the metre EPSG code -- the reader sees metres, not
+# feet. The foot codes (6360 = NAVD88 ftUS, 8228 = NAVD88 intl ft,
+# 5702 = NGVD29 ftUS) must not be used here or each height would be shrunk by
+# 0.3048. The original unit is kept in the ``unit`` field only as provenance.
+FAMILY_EPSG = {
+    'navd88': 5703,
+    'ngvd29': 7968,
+    'prvd02': 6641,
+    'vivd09': 6642,
+    'nmvd03': 6640,
+    'guvd04': 6644,
+    'asvd02': 6643,
+    'egm2008': 3855,
 }
 
 # Territories have no NAVD88. Converting their heights to NAVD88 would be a
@@ -85,6 +91,7 @@ FAMILY_TOKENS = [
     ('localmeansealevel', 'LMSL'),
     ('ellipsoid', 'ELLIPSOIDAL'),
     ('northamericanverticaldatum1988', 'NAVD88'),
+    ('navd1988', 'NAVD88'),
     ('navd88', 'NAVD88'),
     ('nationalgeodeticverticaldatum1929', 'NGVD29'),
     ('ngvd29', 'NGVD29'),
@@ -102,7 +109,7 @@ FAMILY_TOKENS = [
 
 
 def norm(text):
-    """Normalise a datum name so 'NAVD_1988' and 'NAVD88' compare equal."""
+    """Lowercase and drop separators, so 'NAVD_1988' becomes 'navd1988'."""
     return re.sub(r'[^a-z0-9]', '', (text or '').lower())
 
 
@@ -176,7 +183,7 @@ def classify(row):
 
     if family in ('NAVD88', 'NGVD29', 'PRVD02', 'VIVD09', 'NMVD03',
                   'GUVD04', 'ASVD02', 'EGM2008') and unit:
-        epsg = VERTICAL_CRS.get((family.lower(), unit))
+        epsg = FAMILY_EPSG.get(family.lower())
         if epsg is not None:
             return {
                 'kind': family.lower(),
@@ -189,7 +196,7 @@ def classify(row):
 
     # Unknown or missing datum. Assume NAVD88 (the 3DEP default) using the
     # unit we could still read, and flag it so the pipeline logs loudly.
-    assumed = VERTICAL_CRS.get(('navd88', unit)) if unit else None
+    assumed = FAMILY_EPSG['navd88'] if unit else None
     note = 'datum unknown'
     if family == 'LMSL':
         note = 'local mean sea level; treated as NAVD88'
