@@ -1,11 +1,19 @@
 """Build vertical_index.json from a vertical-CRS survey of the 3DEP EPT datasets.
 
-For every 3DEP dataset we need to know the vertical datum and the unit of the
-stored heights, because the EPT point cloud only declares its *horizontal*
-CRS (Web Mercator) and leaves the vertical component implicit.  Without this
-the tile generator reprojects heights as if they were already metres of
-NAVD88, which is wrong when a dataset is in feet or is referenced to the
-ellipsoid instead of a tidal datum.
+For every 3DEP dataset we need to know the vertical datum, because the EPT
+point cloud only declares its *horizontal* CRS (Web Mercator) and leaves the
+vertical component implicit. Without this the tile generator cannot tell a
+dataset measured from the ellipsoid (or from a local tidal datum) from one
+measured from NAVD88, and heights from different datums end up mixed inside a
+tile.
+
+The stored values are always metres: the USGS EPT is served with Z in metres
+even when the original LAS was in feet. Verified against the USGS Elevation
+Point Query Service (EPQS) for datasets whose LAS declares US survey feet and
+international feet -- the raw EPT Z matched EPQS metres, not feet. So the
+``src_epsg`` recorded here is the *metre* vertical CRS of the datum; a dataset
+whose source LAS is in feet still maps to the metre code (see VERTICAL_CRS).
+The original unit is kept in the ``unit`` field only as provenance.
 
 The input is the JSON-lines file produced by
 ``reports/issue63/scripts/survey_vertical_crs.py`` (one row per dataset,
@@ -30,13 +38,18 @@ UNIT_RE = re.compile(r'(?:ANGLEUNIT|UNIT)\[\s*"[^"]*"\s*,\s*([0-9.eE+\-]+)')
 US_FOOT = 0.3048006096012192
 INTL_FOOT = 0.3048
 
-# Vertical CRS EPSG codes (verified against proj.db):
+# Vertical CRS EPSG codes (verified against proj.db).
+# 3DEP EPT point clouds store Z in metres regardless of the source LAS unit
+# (verified against USGS EPQS), so the foot variants of a datum map to the
+# metre EPSG code: the reader sees metres, not feet. The foot codes
+# (6360 = NAVD88 ftUS, 8228 = NAVD88 intl ft, 5702 = NGVD29 ftUS) must not be
+# used here or each height would be shrunk by 0.3048.
 VERTICAL_CRS = {
     ('navd88', 'm'): 5703,
-    ('navd88', 'ftUS'): 6360,
-    ('navd88', 'ft'): 8228,
+    ('navd88', 'ftUS'): 5703,
+    ('navd88', 'ft'): 5703,
     ('ngvd29', 'm'): 7968,
-    ('ngvd29', 'ftUS'): 5702,
+    ('ngvd29', 'ftUS'): 7968,
     ('prvd02', 'm'): 6641,
     ('vivd09', 'm'): 6642,
     ('nmvd03', 'm'): 6640,
