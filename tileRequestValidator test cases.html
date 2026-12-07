@@ -1,0 +1,270 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>LIDAR Tile Server Test Suite</title>
+    <style>
+        body {
+            font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+            max-width: 1200px;
+            margin: 2rem auto;
+            padding: 0 1rem;
+            background: #f5f7fb;
+        }
+        h1 {
+            color: #1f2b3e;
+            border-bottom: 2px solid #90b4ce;
+            padding-bottom: 0.5rem;
+        }
+        .status {
+            font-size: 0.85rem;
+            padding: 0.2rem 0.5rem;
+            border-radius: 20px;
+            font-weight: 500;
+            margin-left: 0.75rem;
+        }
+        .status-redirect { background: #d4edda; color: #155724; }
+        .status-nodata { background: #d1ecf1; color: #0c5460; }
+        .status-allow { background: #cce5ff; color: #004085; }
+        .status-deny { background: #f8d7da; color: #721c24; }
+        .status-404 { background: #fff3cd; color: #856404; }
+        .card {
+            background: white;
+            border-radius: 12px;
+            box-shadow: 0 2px 8px rgba(0,0,0,0.05);
+            margin: 1.5rem 0;
+            overflow: hidden;
+        }
+        .card h2 {
+            margin: 0;
+            padding: 1rem 1.5rem;
+            background: #e9ecef;
+            border-bottom: 1px solid #dee2e6;
+            font-size: 1.25rem;
+        }
+        .test-group {
+            padding: 1rem 1.5rem;
+            border-bottom: 1px solid #edf2f7;
+        }
+        .test-group:last-child {
+            border-bottom: none;
+        }
+        .test-group h3 {
+            margin: 0 0 0.5rem 0;
+            font-size: 1rem;
+            color: #2c3e50;
+        }
+        .links {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 0.75rem;
+            align-items: center;
+        }
+        .test-link {
+            background: #f8f9fa;
+            padding: 0.4rem 1rem;
+            border-radius: 30px;
+            font-family: 'SF Mono', 'Courier New', monospace;
+            font-size: 0.85rem;
+            text-decoration: none;
+            color: #0066cc;
+            border: 1px solid #dee2e6;
+            transition: all 0.1s ease;
+        }
+        .test-link:hover {
+            background: #e9ecef;
+            border-color: #adb5bd;
+            text-decoration: underline;
+        }
+        .expected {
+            font-size: 0.8rem;
+            color: #5c6f87;
+            margin-left: 0.5rem;
+        }
+        hr {
+            margin: 1rem 0;
+            border: 0;
+            border-top: 1px solid #e2e8f0;
+        }
+        footer {
+            margin-top: 2rem;
+            text-align: center;
+            font-size: 0.8rem;
+            color: #6c757d;
+        }
+    </style>
+</head>
+<body>
+    <h1>🗺️ LIDAR Tile Server – Test Suite</h1>
+    <p>All tests target <code>https://dwd5050r2ul4y.cloudfront.net</code><br>
+    ✅ <strong>Expected behaviour</strong>: 
+        <span class="status status-redirect">302 → /</span> (base-path redirect),
+        <span class="status status-nodata">302 → /no_data.jpg</span> (outside 3DEP coverage),
+        <span class="status status-allow">200 Tile</span> (image),
+        <span class="status status-404">404 Not Found</span> (JSON error),
+        <span class="status status-deny">403 Deny / Auth error</span> (should NOT appear after fix).
+    </p>
+
+    <div class="card">
+        <h2>🔁 Redirects – base paths (should go to /)</h2>
+        <div class="test-group">
+            <h3>✅ With trailing slash</h3>
+            <div class="links">
+                <a class="test-link" href="https://dwd5050r2ul4y.cloudfront.net/min/" target="_blank">/min/</a>
+                <a class="test-link" href="https://dwd5050r2ul4y.cloudfront.net/max/" target="_blank">/max/</a>
+                <a class="test-link" href="https://dwd5050r2ul4y.cloudfront.net/stdev/" target="_blank">/stdev/</a>
+                <a class="test-link" href="https://dwd5050r2ul4y.cloudfront.net/mean/" target="_blank">/mean/</a>
+                <a class="test-link" href="https://dwd5050r2ul4y.cloudfront.net/idw/" target="_blank">/idw/</a>
+                <a class="test-link" href="https://dwd5050r2ul4y.cloudfront.net/count/" target="_blank">/count/</a>
+            </div>
+        </div>
+        <div class="test-group">
+            <h3>✅ Without trailing slash (should also redirect)</h3>
+            <div class="links">
+                <a class="test-link" href="https://dwd5050r2ul4y.cloudfront.net/min" target="_blank">/min</a>
+                <a class="test-link" href="https://dwd5050r2ul4y.cloudfront.net/max" target="_blank">/max</a>
+                <a class="test-link" href="https://dwd5050r2ul4y.cloudfront.net/stdev" target="_blank">/stdev</a>
+                <a class="test-link" href="https://dwd5050r2ul4y.cloudfront.net/mean" target="_blank">/mean</a>
+                <a class="test-link" href="https://dwd5050r2ul4y.cloudfront.net/idw" target="_blank">/idw</a>
+                <a class="test-link" href="https://dwd5050r2ul4y.cloudfront.net/count" target="_blank">/count</a>
+            </div>
+        </div>
+    </div>
+
+    <div class="card">
+        <h2>🖼️ Valid tile requests (should return JPG image)</h2>
+        <div class="test-group">
+            <h3>Zoom 18 – min method</h3>
+            <div class="links">
+                <a class="test-link" href="https://dwd5050r2ul4y.cloudfront.net/min/18/77154/98583.jpg" target="_blank">/min/18/77154/98583.jpg</a>
+                <a class="test-link" href="https://dwd5050r2ul4y.cloudfront.net/min/18/77055/97563.jpg" target="_blank">/min/18/77055/97563.jpg</a>
+            </div>
+        </div>
+        <div class="test-group">
+            <h3>Zoom 19 – min method</h3>
+            <div class="links">
+                <a class="test-link" href="https://dwd5050r2ul4y.cloudfront.net/min/19/154107/195131.jpg" target="_blank">/min/19/154107/195131.jpg</a>
+            </div>
+        </div>
+        <div class="test-group">
+            <h3>Other methods (max, stdev) – zoom 18</h3>
+            <div class="links">
+                <a class="test-link" href="https://dwd5050r2ul4y.cloudfront.net/max/18/77154/98583.jpg" target="_blank">/max/18/77154/98583.jpg</a>
+                <a class="test-link" href="https://dwd5050r2ul4y.cloudfront.net/stdev/18/77154/98583.jpg" target="_blank">/stdev/18/77154/98583.jpg</a>
+                <a class="test-link" href="https://dwd5050r2ul4y.cloudfront.net/mean/18/77154/98583.jpg" target="_blank">/mean/18/77154/98583.jpg</a>
+                <a class="test-link" href="https://dwd5050r2ul4y.cloudfront.net/idw/18/77154/98583.jpg" target="_blank">/idw/18/77154/98583.jpg</a>
+                <a class="test-link" href="https://dwd5050r2ul4y.cloudfront.net/count/18/77154/98583.jpg" target="_blank">/count/18/77154/98583.jpg</a>
+            </div>
+        </div>
+        <div class="test-group">
+            <h3>3DEP coverage edges – must NOT be geofenced away</h3>
+            <p class="expected">These are inside 3DEP coverage (Hawaii, Alaska, PR, Guam) and should reach the origin like any other valid tile, not redirect to /no_data.jpg.</p>
+            <div class="links">
+                <a class="test-link" href="https://dwd5050r2ul4y.cloudfront.net/min/18/16121/115183.jpg" target="_blank">/min/18/16121/115183.jpg (Honolulu, HI)</a>
+                <a class="test-link" href="https://dwd5050r2ul4y.cloudfront.net/min/18/23505/68495.jpg" target="_blank">/min/18/23505/68495.jpg (Fairbanks, AK)</a>
+                <a class="test-link" href="https://dwd5050r2ul4y.cloudfront.net/min/18/82932/117383.jpg" target="_blank">/min/18/82932/117383.jpg (San Juan, PR)</a>
+                <a class="test-link" href="https://dwd5050r2ul4y.cloudfront.net/min/18/236475/121164.jpg" target="_blank">/min/18/236475/121164.jpg (Hagåtña, Guam)</a>
+            </div>
+        </div>
+    </div>
+
+    <div class="card">
+        <h2>🌊 Outside 3DEP coverage – should <span class="status status-nodata">302 → /no_data.jpg</span></h2>
+        <p class="expected">Valid URL shape, but the tile's lon/lat bounding box doesn't intersect any 3DEP region. The CloudFront Function should short-circuit to /no_data.jpg without invoking the origin Lambda.</p>
+        <div class="test-group">
+            <h3>Oceans</h3>
+            <div class="links">
+                <a class="test-link" href="https://dwd5050r2ul4y.cloudfront.net/min/18/109226/108154.jpg" target="_blank">/min/18/109226/108154.jpg (mid Atlantic)</a>
+                <a class="test-link" href="https://dwd5050r2ul4y.cloudfront.net/min/18/14563/145940.jpg" target="_blank">/min/18/14563/145940.jpg (Pacific S of Hawaii)</a>
+                <a class="test-link" href="https://dwd5050r2ul4y.cloudfront.net/min/18/51700/151503.jpg" target="_blank">/min/18/51700/151503.jpg (Easter Island region)</a>
+            </div>
+        </div>
+        <div class="test-group">
+            <h3>Other continents</h3>
+            <div class="links">
+                <a class="test-link" href="https://dwd5050r2ul4y.cloudfront.net/min/18/132783/90192.jpg" target="_blank">/min/18/132783/90192.jpg (Paris)</a>
+                <a class="test-link" href="https://dwd5050r2ul4y.cloudfront.net/min/18/232791/103218.jpg" target="_blank">/min/18/232791/103218.jpg (Tokyo)</a>
+                <a class="test-link" href="https://dwd5050r2ul4y.cloudfront.net/min/18/241172/157311.jpg" target="_blank">/min/18/241172/157311.jpg (Sydney)</a>
+                <a class="test-link" href="https://dwd5050r2ul4y.cloudfront.net/min/18/215831/99337.jpg" target="_blank">/min/18/215831/99337.jpg (Beijing)</a>
+                <a class="test-link" href="https://dwd5050r2ul4y.cloudfront.net/min/18/101944/20080.jpg" target="_blank">/min/18/101944/20080.jpg (N Greenland, lat 82°)</a>
+            </div>
+        </div>
+        <div class="test-group">
+            <h3>Zoom 19 – same areas</h3>
+            <div class="links">
+                <a class="test-link" href="https://dwd5050r2ul4y.cloudfront.net/min/19/218453/216308.jpg" target="_blank">/min/19/218453/216308.jpg (mid Atlantic)</a>
+                <a class="test-link" href="https://dwd5050r2ul4y.cloudfront.net/min/19/265566/180384.jpg" target="_blank">/min/19/265566/180384.jpg (Paris)</a>
+                <a class="test-link" href="https://dwd5050r2ul4y.cloudfront.net/min/19/465582/206437.jpg" target="_blank">/min/19/465582/206437.jpg (Tokyo)</a>
+            </div>
+        </div>
+        <div class="test-group">
+            <h3>Corners of the Web-Mercator world</h3>
+            <div class="links">
+                <a class="test-link" href="https://dwd5050r2ul4y.cloudfront.net/min/18/0/0.jpg" target="_blank">/min/18/0/0.jpg (top-left corner)</a>
+                <a class="test-link" href="https://dwd5050r2ul4y.cloudfront.net/min/18/262143/262143.jpg" target="_blank">/min/18/262143/262143.jpg (bottom-right corner)</a>
+            </div>
+        </div>
+    </div>
+
+    <div class="card">
+        <h2>🚫 Unsupported zoom levels – should return 404 (NOT 403)</h2>
+        <div class="test-group">
+            <h3>Zoom 17 (below minimum)</h3>
+            <div class="links">
+                <a class="test-link" href="https://dwd5050r2ul4y.cloudfront.net/min/17/77154/98583.jpg" target="_blank">/min/17/77154/98583.jpg</a>
+                <a class="test-link" href="https://dwd5050r2ul4y.cloudfront.net/max/17/77154/98583.jpg" target="_blank">/max/17/77154/98583.jpg</a>
+            </div>
+        </div>
+        <div class="test-group">
+            <h3>Zoom 20 (above maximum)</h3>
+            <div class="links">
+                <a class="test-link" href="https://dwd5050r2ul4y.cloudfront.net/min/20/77154/98583.jpg" target="_blank">/min/20/77154/98583.jpg</a>
+                <a class="test-link" href="https://dwd5050r2ul4y.cloudfront.net/stdev/20/77154/98583.jpg" target="_blank">/stdev/20/77154/98583.jpg</a>
+            </div>
+        </div>
+        <div class="test-group">
+            <h3>Invalid zoom values (non-integer, negative)</h3>
+            <div class="links">
+                <a class="test-link" href="https://dwd5050r2ul4y.cloudfront.net/min/abc/77154/98583.jpg" target="_blank">/min/abc/77154/98583.jpg</a>
+                <a class="test-link" href="https://dwd5050r2ul4y.cloudfront.net/max/-5/77154/98583.jpg" target="_blank">/max/-5/77154/98583.jpg</a>
+                <a class="test-link" href="https://dwd5050r2ul4y.cloudfront.net/mean/18.5/77154/98583.jpg" target="_blank">/mean/18.5/77154/98583.jpg</a>
+            </div>
+        </div>
+    </div>
+
+    <div class="card">
+        <h2>🧪 Edge cases – malformed URLs</h2>
+        <div class="test-group">
+            <h3>Missing parts</h3>
+            <div class="links">
+                <a class="test-link" href="https://dwd5050r2ul4y.cloudfront.net/min/18/" target="_blank">/min/18/</a>
+                <a class="test-link" href="https://dwd5050r2ul4y.cloudfront.net/min/18/77154" target="_blank">/min/18/77154</a>
+                <a class="test-link" href="https://dwd5050r2ul4y.cloudfront.net/min/18/77154/" target="_blank">/min/18/77154/</a>
+            </div>
+        </div>
+        <div class="test-group">
+            <h3>Unknown method</h3>
+            <div class="links">
+                <a class="test-link" href="https://dwd5050r2ul4y.cloudfront.net/foo/18/77154/98583.jpg" target="_blank">/foo/18/77154/98583.jpg</a>
+                <a class="test-link" href="https://dwd5050r2ul4y.cloudfront.net/min/18/77154/98583" target="_blank">/min/18/77154/98583 (no .jpg)</a>
+            </div>
+        </div>
+    </div>
+
+    <div class="card">
+        <h2>🏠 Root and no‑data tile</h2>
+        <div class="test-group">
+            <div class="links">
+                <a class="test-link" href="https://dwd5050r2ul4y.cloudfront.net/" target="_blank">/ (root)</a>
+                <a class="test-link" href="https://dwd5050r2ul4y.cloudfront.net/no_data.jpg" target="_blank">/no_data.jpg (static fallback)</a>
+            </div>
+        </div>
+    </div>
+
+    <footer>
+        ⚡ If any unsupported zoom returns a 403 with "explicit deny", the CloudFront function is not intercepting those requests — check that the function is published and associated to Viewer request.<br>
+        🧪 Last update: after CloudFront function fix (redirects + zoom 404). Test each link and verify behaviour.
+    </footer>
+</body>
+</html>

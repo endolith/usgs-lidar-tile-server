@@ -4,6 +4,12 @@ This repository is the USGS 3DEP LiDAR tile server: it downloads LiDAR point clo
 
 These rules apply to anyone — human or agent — changing the code.
 
+## Writing for the maintainer
+
+- **Explain GIS jargon.** The maintainer is not a GIS specialist — they come from rock climbing and OpenStreetMap. Spell out acronyms on first use (NAVD88, EPT, CRS, DSM, LAS) and explain the idea in plain language ("the heights are measured from a different zero point", not "mixed vertical datums").
+- **Lead with the effect.** Say what a user of the tiles would see before the mechanism behind it.
+- **Stay coherent.** Write the conclusion once. Don't narrate abandoned ideas or reverse a decision mid-message; when a finding changes, say what was wrong and what the evidence is now.
+
 ## Before writing code
 
 - **Don't reinvent the wheel.** Check other branches, old PRs and issues, and upstream projects first. If a working implementation exists, port it instead of writing a second, weaker one. Attribute borrowed code and check its license.

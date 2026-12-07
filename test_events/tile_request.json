@@ -1,0 +1,13 @@
+{
+  "pathParameters": {
+    "grid_method": "idw",
+    "zoom": "18",
+    "x": "77028",
+    "y": "97566.jpg"
+  },
+  "httpMethod": "GET",
+  "path": "/idw/18/77028/97566.jpg",
+  "headers": {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+  }
+}

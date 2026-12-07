@@ -1,0 +1,332 @@
+# Local Testing Guide
+
+## Prerequisites
+
+1. **Docker Desktop** - Download and install from [docker.com](https://www.docker.com/products/docker-desktop/)
+2. **Git** - To clone/download the project
+3. **AWS CLI** - Configured with credentials for S3 access
+
+## Testing Options
+
+### Option 1: Direct Python Testing (Recommended for Development)
+
+#### Prerequisites
+
+- Conda environment with all dependencies (GDAL, PDAL, etc.)
+- AWS credentials configured
+
+#### Quick Test
+
+```powershell
+# Set required environment variable
+$env:SERVER_VERSION="local-test"
+
+# Test all grid methods
+python test_multiple_methods.py
+```
+
+This generates tiles directly without Docker, testing the complete pipeline with real LIDAR data.
+
+**Height conversion needs the PROJ grids.** The generator converts every dataset's heights to one vertical datum (see README, "Vertical Datums"). That needs geoid/EGM2008/VERTCON grid files. Download them once into a directory and point PROJ at it, otherwise PROJ silently leaves heights unconverted:
+
+```bash
+python download_proj_grids.py --proj-dir /path/to/proj-share
+export PROJ_DATA=/path/to/proj-share
+```
+
+### What it tests
+
+- ✅ All GDAL grid methods (min, max, idw, mean, count, stdev)
+- ✅ LIDAR data download and processing
+- ✅ DSM processing and high-pass filtering
+- ✅ Tile generation and saving
+- ✅ EXIF metadata embedding
+
+### Output
+
+- Creates `direct_test_tile_{method}.jpg` files for each grid method
+- Saves tiles to `./{method}/18/77154/98583.jpg` directories
+- Tests Statue of Liberty area (zoom 18, tile 77154/98583)
+
+### Option 2: Docker Testing (Recommended for Production Verification)
+
+## Quick Start
+
+### Test Lambda Function Locally (Docker Method)
+
+#### Step 1: Install RIE locally
+
+```powershell
+Invoke-WebRequest -OutFile "$env:USERPROFILE\.aws-lambda-rie\aws-lambda-rie" https://github.com/aws/aws-lambda-runtime-interface-emulator/releases/latest/download/aws-lambda-rie
+```
+
+#### Step 2: Build the container
+
+```bash
+docker build --platform linux/amd64 --provenance=false -t lidar-tile-generator .
+```
+
+#### Step 3: Run with RIE (IMPORTANT: --entrypoint must come BEFORE image name)
+
+**CRITICAL: Pass AWS credentials as environment variables (required for conda environment)**
+
+```powershell
+# Use environment variables for AWS credentials (required for conda environments)
+docker run -d -v "$env:USERPROFILE\.aws-lambda-rie:/aws-lambda" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie -e AWS_ACCESS_KEY_ID=your_access_key_id -e AWS_SECRET_ACCESS_KEY=your_secret_access_key -e AWS_DEFAULT_REGION=us-east-2 -e CLOUDFRONT_DOMAIN=your-cloudfront-domain.cloudfront.net lidar-tile-generator conda run -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler
+```
+
+**Note**:
+
+- Replace `your_access_key_id`, `your_secret_access_key`, and `your-cloudfront-domain.cloudfront.net` with your actual values
+- The conda environment requires environment variables for AWS credentials (file mounting and AWS_PROFILE don't work)
+- The Lambda function requires AWS credentials to access S3 for tile caching
+
+#### Step 4: Test the Lambda function
+
+```bash
+python test_lambda_local.py
+```
+
+This tests the **exact same Lambda function** that will run on AWS, using the Runtime Interface Emulator.
+
+**Note**: AWS credentials are mounted into the container for S3 access. The function will generate tiles and save them to S3 for caching.
+
+### Interactive Shell for Debugging
+
+```bash
+# Get an interactive shell in the same container
+docker-compose run shell
+
+# Inside the container, you can:
+python -c "from lidar_tile_generator import lambda_handler; print('Lambda handler imported successfully')"
+```
+
+## What the Test Does
+
+The local test will:
+
+1. **Start Lambda container** - Runs the exact same container that will be deployed to AWS
+2. **Use Runtime Interface Emulator** - Simulates AWS Lambda environment locally
+3. **Test Lambda handler** - Calls the actual `lambda_handler` function with API Gateway events
+4. **Generate tiles** - Creates sample tiles using multiple grid methods
+5. **Save test images** - Creates `test_lambda_tile.jpg` files you can view
+6. **Save to S3** - Caches tiles in S3 for future requests
+
+#### What this test verifies
+
+- ✅ Lambda function works correctly
+- ✅ API Gateway event parsing
+- ✅ All GDAL grid methods (min, max, idw, mean, count, stdev)
+- ✅ Geospatial dependencies (PDAL, GDAL) are installed
+- ✅ LIDAR data download and processing
+- ✅ S3 integration and caching
+- ✅ HTTP response formatting
+
+#### What this test does NOT verify
+
+- ❌ CloudFront/API Gateway integration
+- ❌ Production deployment behavior
+- ❌ Load testing or performance
+
+This test verifies the Lambda function works in the exact same environment as AWS Lambda.
+
+## Expected Output
+
+The test runs multiple scenarios:
+
+### 1. Normal tile requests (Statue of Liberty area)
+
+Tests all six GDAL grid methods:
+
+- **min**: Minimum elevation values
+- **max**: Maximum elevation values
+- **idw**: Inverse Distance Weighted interpolation
+- **mean**: Average elevation values
+- **count**: Number of points per cell
+- **stdev**: Standard deviation of elevation values
+
+Each method generates a unique tile file (e.g., `test_lambda_tile_min.jpg`, `test_lambda_tile_max.jpg`, etc.)
+
+### 2. No data tile request (Null Island, outside US)
+
+Tests the no-data redirect functionality for areas without LIDAR coverage.
+
+#### Success indicators
+
+- Status Code: 200 (for valid tiles) or 302 (for no data)
+- Response is base64 encoded (tile data) or redirect (no data)
+- Six unique tile files created with size > 0 bytes (one for each grid method)
+
+## Direct Python Testing Architecture
+
+```mermaid
+flowchart TD
+    subgraph Local["Local Development"]
+        PythonTest[Python Test Script]
+        CondaEnv[Conda Environment]
+        LocalFiles[Local Tile Files]
+    end
+
+    subgraph AWS["AWS Services"]
+        USGSS3[(USGS 3DEP S3)]
+    end
+
+    PythonTest -->|Uses| CondaEnv
+    USGSS3 -->|Provides LIDAR Data| CondaEnv
+    CondaEnv -->|Saves| LocalFiles
+```
+
+## Docker Testing Architecture
+
+```mermaid
+flowchart TD
+    subgraph Local["Local Machine"]
+        DockerContainer[Docker Container]
+        RIE[Runtime Interface Emulator]
+        LambdaHandler[Lambda Handler]
+    end
+
+    subgraph AWS["AWS Services"]
+        USGSS3[(USGS 3DEP S3)]
+        S3Cache[(S3 Tile Cache)]
+    end
+
+    DockerContainer -->|Runs| RIE
+    RIE -->|Simulates| LambdaHandler
+    USGSS3 -->|Provides LIDAR Data| LambdaHandler
+    LambdaHandler -->|Saves| S3Cache
+```
+
+## Troubleshooting
+
+### Container Issues
+
+- Make sure Docker Desktop is running
+- Try `docker system prune` if you run out of space
+- Check Docker Desktop settings for memory allocation (recommend 4GB+)
+
+### Build Issues
+
+- The first build will take 10-20 minutes (downloading base images)
+- Subsequent builds will be faster
+- **Platform requirement**: Must use `--platform linux/amd64` because mercantile/geopandas only support x86_64 (GDAL/PDAL support ARM64 but Python wrappers don't)
+- Check Docker logs: `docker logs <container_id>`
+
+### Connection Issues
+
+If you get connection errors:
+
+```bash
+# Make sure the Lambda container is running
+docker ps
+
+# Check if the container is listening on port 9000
+docker logs <container_id>
+```
+
+### Logging Tips
+
+Python logs (including lines like `INFO: ... total time:` or `INFO: ... completed in`) are written to standard error. By launching the container with:
+
+```bash
+conda run --no-capture-output -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler
+```
+
+(the `--no-capture-output` flag) the logs stream directly to the AWS Lambda Runtime Interface Emulator and end up in `docker logs`.
+
+The supplied `test_lambda.bat` shows the last 200 lines of logs after each test so you can review timing and any other diagnostic information.
+
+If you want real-time streaming logs instead, start the container interactively:
+
+```powershell
+docker run -it --name lidar-tile-generator-debug -v "$env:USERPROFILE\.aws-lambda-rie:/aws-lambda" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie <env vars> lidar-tile-generator conda run --no-capture-output -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler
+```
+
+### Docker Command Syntax
+
+**IMPORTANT**: The `--entrypoint` flag must come BEFORE the image name:
+
+```bash
+# CORRECT:
+docker run -d -v "$env:USERPROFILE\.aws-lambda-rie:/aws-lambda" -v "$env:USERPROFILE\.aws:/root/.aws" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie lidar-tile-generator conda run -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler
+
+# WRONG (will cause "executable file not found" error):
+docker run -d -v "$env:USERPROFILE\.aws-lambda-rie:/aws-lambda" -p 9000:8080 lidar-tile-generator --entrypoint /aws-lambda/aws-lambda-rie "conda run -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler"
+```
+
+### AWS Credentials
+
+For local testing, AWS credentials are mounted into the container:
+
+```powershell
+-v "$env:USERPROFILE\.aws:/root/.aws"
+```
+
+This allows the Lambda function to:
+
+- Access S3 for tile caching
+- Generate and save tiles successfully
+- Test the complete workflow locally
+
+#### If you see "Unable to locate credentials" errors
+
+- Make sure AWS CLI is configured: `aws configure list`
+- **SOLUTION**: The conda environment requires AWS credentials as environment variables. Use the PowerShell script above to read credentials from files and pass them as environment variables
+- **DO NOT** use credentials file mounting (`-v "$env:USERPROFILE\.aws:/root/.aws"`) - it doesn't work with conda environments
+- The Lambda function requires AWS credentials to access S3 for tile caching
+
+### PDAL Warnings
+
+You may see warnings like:
+
+```
+(PDAL Error) Can't load library libpdal_plugin_reader_draco.so
+```
+
+**These warnings are harmless** - draco is an optional compression plugin that PDAL can use but isn't required for our tile generation.
+
+### Import Issues
+
+If you get import errors:
+
+```bash
+# Make sure you're in the right directory
+cd "LIDAR tile server"
+
+# Try the interactive shell for debugging
+docker-compose run shell
+```
+
+## Development Workflow
+
+1. **Test Lambda function**: Run the docker run command above + `python test_lambda_local.py`
+2. **Edit code**: Modify `lidar_tile_generator.py`
+3. **Rebuild**: `docker build -t lidar-tile-generator .` (if needed)
+4. **Test again**: Run the docker run command + `python test_lambda_local.py`
+5. **Debug**: `docker-compose run shell` for interactive debugging
+
+## Files Created
+
+- `test_lambda_tile_min.jpg` - Generated test tile (minimum elevation)
+- `test_lambda_tile_max.jpg` - Generated test tile (maximum elevation)
+- `test_lambda_tile_idw.jpg` - Generated test tile (inverse distance weighted)
+- `test_lambda_tile_mean.jpg` - Generated test tile (average elevation)
+- `test_lambda_tile_count.jpg` - Generated test tile (point count)
+- `test_lambda_tile_stdev.jpg` - Generated test tile (standard deviation)
+- Docker images (can be cleaned up with `docker system prune`)
+
+## Next Steps
+
+If local testing works:
+
+1. **Deploy to AWS** - Follow `DEPLOYMENT.md`
+2. **Test with real coordinates** - Update `test_lambda_local.py` with your areas
+3. **Optimize performance** - Adjust memory/timeout settings
+
+## Advantages of RIE Testing
+
+- ✅ **Identical environment**: Local RIE testing = AWS Lambda
+- ✅ **Real Lambda testing**: Tests the actual `lambda_handler` function
+- ✅ **API Gateway simulation**: Tests with real API Gateway events
+- ✅ **Easy debugging**: Same container, same behavior
+- ✅ **Complete workflow**: Tests tile generation, S3 caching, and response formatting

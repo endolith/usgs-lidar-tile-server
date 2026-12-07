@@ -1,0 +1,264 @@
+"""Build vertical_index.json from a vertical-CRS survey of the 3DEP EPT datasets.
+
+For every 3DEP dataset we need to know the vertical datum, because the EPT
+point cloud only declares its *horizontal* CRS (Web Mercator) and leaves the
+vertical component implicit. Without this the tile generator cannot tell a
+dataset measured from the ellipsoid (or from a local tidal datum) from one
+measured from NAVD88, and heights from different datums end up mixed inside a
+tile.
+
+The stored values are always metres: the USGS EPT is served with Z in metres
+even when the original LAS was in feet. Verified against the USGS Elevation
+Point Query Service (EPQS) for datasets whose LAS declares US survey feet and
+international feet -- the raw EPT Z matched EPQS metres, not feet. So the
+``src_epsg`` recorded here is the *metre* vertical CRS of the datum; a dataset
+whose source LAS is in feet still maps to the metre code (see VERTICAL_CRS).
+The original unit is kept in the ``unit`` field only as provenance.
+
+The input is the JSON-lines file produced by
+``reports/issue63/scripts/survey_vertical_crs.py`` (one row per dataset,
+holding the raw ``comp_spatialreference`` WKT read from ``ept-sources``).
+This script re-reads that WKT, classifies the vertical datum and unit, maps it
+to an EPSG vertical CRS, and writes the compact index the tile generator
+loads at runtime.
+
+Usage:
+    python build_vertical_index.py vcrs_survey.jsonl [--out vertical_index.json]
+"""
+import argparse
+import datetime
+import json
+import re
+import sys
+
+# A vertical unit lives inside VERT_CS[...] and is written as UNIT["...", v].
+# Matching ANGLEUNIT too is harmless because we only look *after* VERT_CS,
+# where the only unit present is the vertical axis unit.
+UNIT_RE = re.compile(r'(?:ANGLEUNIT|UNIT)\[\s*"[^"]*"\s*,\s*([0-9.eE+\-]+)')
+US_FOOT = 0.3048006096012192
+INTL_FOOT = 0.3048
+
+# Vertical CRS EPSG codes (verified against proj.db).
+# 3DEP EPT point clouds store Z in metres regardless of the source LAS unit
+# (verified against USGS EPQS), so the foot variants of a datum map to the
+# metre EPSG code: the reader sees metres, not feet. The foot codes
+# (6360 = NAVD88 ftUS, 8228 = NAVD88 intl ft, 5702 = NGVD29 ftUS) must not be
+# used here or each height would be shrunk by 0.3048.
+VERTICAL_CRS = {
+    ('navd88', 'm'): 5703,
+    ('navd88', 'ftUS'): 5703,
+    ('navd88', 'ft'): 5703,
+    ('ngvd29', 'm'): 7968,
+    ('ngvd29', 'ftUS'): 7968,
+    ('prvd02', 'm'): 6641,
+    ('vivd09', 'm'): 6642,
+    ('nmvd03', 'm'): 6640,
+    ('guvd04', 'm'): 6644,
+    ('asvd02', 'm'): 6643,
+    ('egm2008', 'm'): 3855,
+}
+
+# Territories have no NAVD88. Converting their heights to NAVD88 would be a
+# ballpark guess, so we keep the local tidal datum as the target instead.
+TERRITORY_TARGET = {
+    'prvd02': 6641,
+    'vivd09': 6642,
+    'nmvd03': 6640,
+    'guvd04': 6644,
+    'asvd02': 6643,
+}
+# Ellipsoidal datasets carry no datum of their own, so the target must come
+# from where the data is. Match on the normalised dataset name because the
+# survey records name the territory, not an EPSG code.
+TERRITORY_NAME_TARGET = [
+    ('picnmi', 6640),       # CNMI -> NMVD03
+    ('guam', 6644),         # Guam -> GUVD04
+    ('americansamoa', 6643),  # American Samoa -> ASVD02
+    ('virginislands', 6642),  # US Virgin Islands -> VIVD09
+    ('puertorico', 6641),   # Puerto Rico -> PRVD02
+]
+DEFAULT_TARGET = 5703  # NAVD88 metres, for CONUS and Alaska
+
+# Order matters: check the more specific/authoritative families first.
+FAMILY_TOKENS = [
+    ('egm2008', 'EGM2008'),
+    ('localmeansealevel', 'LMSL'),
+    ('ellipsoid', 'ELLIPSOIDAL'),
+    ('northamericanverticaldatum1988', 'NAVD88'),
+    ('navd88', 'NAVD88'),
+    ('nationalgeodeticverticaldatum1929', 'NGVD29'),
+    ('ngvd29', 'NGVD29'),
+    ('prvd02', 'PRVD02'),
+    ('puertoricoverticaldatum', 'PRVD02'),
+    ('vivd09', 'VIVD09'),
+    ('virginislands', 'VIVD09'),
+    ('guvd04', 'GUVD04'),
+    ('guam', 'GUVD04'),
+    ('asvd02', 'ASVD02'),
+    ('americansamoa', 'ASVD02'),
+    ('nmvd03', 'NMVD03'),
+    ('northernmarianas', 'NMVD03'),
+]
+
+
+def norm(text):
+    """Normalise a datum name so 'NAVD_1988' and 'NAVD88' compare equal."""
+    return re.sub(r'[^a-z0-9]', '', (text or '').lower())
+
+
+def vertical_unit(wkt):
+    """Return 'm', 'ftUS', 'ft', or None for the vertical axis unit."""
+    i = (wkt or '').find('VERT_CS')
+    if i < 0:
+        return None
+    m = UNIT_RE.search(wkt[i:])
+    if not m:
+        return None
+    v = float(m.group(1))
+    if abs(v - 1.0) < 1e-9:
+        return 'm'
+    if abs(v - INTL_FOOT) < 1e-9:
+        return 'ft'
+    if abs(v - US_FOOT) < 1e-6:
+        return 'ftUS'
+    return None
+
+
+def datum_family(row):
+    """Infer the datum family from the dataset's name fields."""
+    blob = norm(row.get('vertical_name')) + ' ' + norm(row.get('vert_datum'))
+    for token, family in FAMILY_TOKENS:
+        if token in blob:
+            return family
+    if 'unknown' in blob or not blob.strip():
+        return None
+    return None
+
+
+def is_ellipsoidal(row):
+    blob = norm(row.get('vertical_name'))
+    return 'ellipsoid' in blob
+
+
+def classify(row):
+    """Return an index record for one survey row."""
+    wkt = row.get('wkt') or ''
+    unit = vertical_unit(wkt)
+    family = datum_family(row)
+
+    # Datasets flagged MIXED by the survey carry more than one vertical CRS
+    # across their LAZ files. The stored WKT is only one representative, so we
+    # cannot split them; fall back to the representative and mark it.
+    mixed = bool(row.get('vertical_classes') and len(row['vertical_classes']) > 1)
+
+    status = row.get('status')
+    if status != 'ok':
+        return {
+            'kind': 'unknown',
+            'unit': unit,
+            'src_epsg': None,
+            'assume': True,
+            'mixed': mixed,
+            'note': f'survey status: {status}',
+        }
+
+    if family == 'ELLIPSOIDAL' or is_ellipsoidal(row):
+        # Heights are ellipsoidal; the datum must be applied with a geoid
+        # model, so no single vertical EPSG describes the source.
+        return {
+            'kind': 'ellipsoidal',
+            'unit': unit or 'm',
+            'src_epsg': None,
+            'assume': False,
+            'mixed': mixed,
+            'note': 'ellipsoidal heights; needs a geoid model',
+        }
+
+    if family in ('NAVD88', 'NGVD29', 'PRVD02', 'VIVD09', 'NMVD03',
+                  'GUVD04', 'ASVD02', 'EGM2008') and unit:
+        epsg = VERTICAL_CRS.get((family.lower(), unit))
+        if epsg is not None:
+            return {
+                'kind': family.lower(),
+                'unit': unit,
+                'src_epsg': epsg,
+                'assume': False,
+                'mixed': mixed,
+                'note': '' if not mixed else 'mixed vertical datums within dataset',
+            }
+
+    # Unknown or missing datum. Assume NAVD88 (the 3DEP default) using the
+    # unit we could still read, and flag it so the pipeline logs loudly.
+    assumed = VERTICAL_CRS.get(('navd88', unit)) if unit else None
+    note = 'datum unknown'
+    if family == 'LMSL':
+        note = 'local mean sea level; treated as NAVD88'
+    elif family:
+        note = f'datum {family} without a known unit; treated as NAVD88'
+    if unit is None:
+        note += '; no vertical unit found, assuming metres'
+    return {
+        'kind': 'unknown',
+        'unit': unit,
+        'src_epsg': assumed or 5703,
+        'assume': True,
+        'mixed': mixed,
+        'note': note,
+    }
+
+
+def target_epsg(name, record):
+    if record['kind'] in TERRITORY_TARGET:
+        return TERRITORY_TARGET[record['kind']]
+    if record['kind'] == 'ellipsoidal':
+        blob = norm(name)
+        for token, epsg in TERRITORY_NAME_TARGET:
+            if token in blob:
+                return epsg
+    return DEFAULT_TARGET
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('survey', help='JSON-lines survey from survey_vertical_crs.py')
+    ap.add_argument('--out', default='vertical_index.json')
+    args = ap.parse_args()
+
+    datasets = {}
+    counts = {}
+    with open(args.survey) as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            row = json.loads(line)
+            rec = classify(row)
+            rec['target_epsg'] = target_epsg(row['name'], rec)
+            datasets[row['name']] = rec
+            key = (rec['kind'], rec['unit'], rec['assume'])
+            counts[key] = counts.get(key, 0) + 1
+
+    index = {
+        '_meta': {
+            'description': (
+                'Vertical datum and unit for every 3DEP dataset. Generated by '
+                'build_vertical_index.py; do not edit by hand. Unknown entries '
+                'are assumed NAVD88 and flagged with assume=true.'
+            ),
+            'generated': datetime.date.today().isoformat(),
+            'n_datasets': len(datasets),
+        },
+        'datasets': datasets,
+    }
+    with open(args.out, 'w') as f:
+        json.dump(index, f, indent=1, sort_keys=True)
+        f.write('\n')
+
+    print(f'wrote {len(datasets)} datasets to {args.out}', file=sys.stderr)
+    for (kind, unit, assume), n in sorted(counts.items(), key=lambda kv: -kv[1]):
+        flag = ' (assumed)' if assume else ''
+        print(f'{n:5d}  {kind:12s} {str(unit):5s}{flag}', file=sys.stderr)
+
+
+if __name__ == '__main__':
+    main()

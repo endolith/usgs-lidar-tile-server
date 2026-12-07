@@ -1,6 +1,223 @@
-# usgs-lidar-tile-server
+# usgs-lidar-tile-generator
 
-Python-based slippy map tile server that downloads and processes USGS 3DEP LIDAR point clouds into DEMs (DSM) and generates tiles. Intended to reveal hidden terrain features (building edges, cliffs) under vegetation in OpenStreetMap iD Editor
+Python-based AWS Lambda function and server configuration that downloads USGS 3DEP LIDAR point clouds, processes them into Digital Surface Model (DSM) rasters, and generates [slippy map](https://en.wikipedia.org/wiki/Tiled_web_map) tiles. Intended to reveal terrain features (buildings, cliffs) that would otherwise be hidden under vegetation, in OpenStreetMap iD Editor.
+
+## Features
+
+- **Web mapping tiles**: 256x256 JPG tiles in standard web mapping format
+- **USGS 3DEP data**: Processes raw LIDAR point cloud data
+  - **Multiple gridding methods**: min, max, stdev, mean, IDW, count
+  - **EXIF metadata**: Dataset information and elevation statistics embedded in tiles
+- **Serverless**: AWS Lambda with automatic scaling
+  - **Container-based**: Docker deployment
+- **S3 caching**: Tiles cached for subsequent access
+- **No-data handling**: Redirects to explanatory tile for areas without LIDAR data
+
+### Advantages over other tile sources
+
+| Others | This project |  |
+|----------------|---------------------|----------------|
+| ![Statue of Liberty removed in USGS Hillshade](https://elevation.nationalmap.gov/arcgis/services/3DEPElevation/ImageServer/WMSServer?FORMAT=image/jpeg&VERSION=1.3.0&SERVICE=WMS&REQUEST=GetMap&LAYERS=3DEPElevation:Hillshade%20Gray&STYLES=&CRS=EPSG:3857&WIDTH=256&HEIGHT=256&BBOX=-8242663.381012878,4966572.34916626,-8242510.506956329,4966725.223222808) | ![Statue of Liberty min](https://dwd5050r2ul4y.cloudfront.net/min/18/77154/98583.jpg) | USGS DEM erases buildings and interpolates the missing hole, while this keeps them, for accurate tracing in OSM. |
+| ![Trapps shadowy in USGS Hillshade](https://elevation.nationalmap.gov/arcgis/services/3DEPElevation/ImageServer/WMSServer?FORMAT=image/jpeg&VERSION=1.3.0&SERVICE=WMS&REQUEST=GetMap&LAYERS=3DEPElevation:Hillshade%20Gray&STYLES=&CRS=EPSG:3857&WIDTH=256&HEIGHT=256&BBOX=-8258027.22369606,5122198.138733217,-8257950.786667785,5122274.575761491) | ![Trapps min](https://dwd5050r2ul4y.cloudfront.net/min/19/154107/195131.jpg) | USGS Hillshade sometimes hides cliff details in completely black shadows |
+| ![Rumney low-res in USGS Hillshade](https://elevation.nationalmap.gov/arcgis/services/3DEPElevation/ImageServer/WMSServer?FORMAT=image/jpeg&VERSION=1.3.0&SERVICE=WMS&REQUEST=GetMap&LAYERS=3DEPElevation:Hillshade%20Gray&STYLES=&CRS=EPSG:3857&WIDTH=256&HEIGHT=256&BBOX=-7996841.8980819695,5434825.584376068,-7996689.024025421,5434978.458432616) | ![Rumney min](https://dwd5050r2ul4y.cloudfront.net/min/18/78762/95520.jpg) | This has higher resolution in some areas (but missing data in others) |
+| ![Trapps smeared in Esri World Imagery](https://services.arcgisonline.com/arcgis/rest/services/World_Imagery/MapServer/tile/18/97563/77055?blankTile=false) | ![Trapps min](https://dwd5050r2ul4y.cloudfront.net/min/18/77055/97563.jpg) | Satellite imagery of cliffs is often skewed by the angle of the satellite camera and difficult to tell where the cliff is.  LIDAR scans from helicopters have ~1 m accuracy. |
+| ![East Marion NYS hillshade](https://elevation.its.ny.gov/arcgis/rest/services/NYS_Statewide_Hillshade/MapServer/export?format=png8&bbox=-8054628.291457519,5032766.815652006,-8054475.41740097,5032919.689708557&bboxSR=3857&imageSR=3857&size=256%2C256&f=image) | ![East Marion min](https://dwd5050r2ul4y.cloudfront.net/min/18/78384/98150.jpg) | Doesn't filter out things over water. |
+
+## Disclaimer
+
+Geospatial stuff and web stuff are not my area of expertise, and this was written with a lot of help from AI.  I just wanted it to exist and couldn't find anything that already did what I want.  It may have major problems with the processing, server security practices, etc.
+
+## Quick Start
+
+### Local Testing
+
+#### Step 1: Install RIE locally
+
+```powershell
+Invoke-WebRequest -OutFile "$env:USERPROFILE\.aws-lambda-rie\aws-lambda-rie" https://github.com/aws/aws-lambda-runtime-interface-emulator/releases/latest/download/aws-lambda-rie
+```
+
+#### Step 2: Build and test
+
+```bash
+docker build -t lidar-tile-generator .
+docker run -d -v "$env:USERPROFILE\.aws-lambda-rie:/aws-lambda" -v "$env:USERPROFILE\.aws:/root/.aws" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie lidar-tile-generator conda run -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler
+python test_lambda_local.py
+```
+
+For detailed local testing instructions, see [LOCAL_TESTING.md](LOCAL_TESTING.md)
+
+### Deployment
+
+```bash
+docker build -t lidar-tile-generator .
+docker tag lidar-tile-generator:latest YOUR_ACCOUNT.dkr.ecr.REGION.amazonaws.com/lidar-tile-generator:latest
+docker push YOUR_ACCOUNT.dkr.ecr.REGION.amazonaws.com/lidar-tile-generator:latest
+```
+
+**For detailed deployment instructions, see [DEPLOYMENT.md](DEPLOYMENT.md)**
+
+## Architecture
+
+```mermaid
+flowchart TD
+    WebClient -->|Request Tile| TileUrlGate[Reject Invalid Tile URLs]
+    TileUrlGate -->|404| WebClient
+    TileUrlGate -->|ok| TileCache
+    TileCache -->|Deliver Tile| WebClient
+
+    subgraph AWS["AWS Infrastructure"]
+        TileUrlGate
+        TileCache[CloudFront Tile Cache]
+        TileBucket[(S3 Tile Bucket)]
+        APIGateway[API Gateway]
+        ContainerLambda[Container Lambda]
+        USGSCache[CloudFront USGS Cache]
+    end
+
+    TileCache -->|Cache Miss| TileBucket
+    TileBucket -->|Has Tile| TileCache
+    TileBucket -->|Missing| APIGateway
+
+    APIGateway --> ContainerLambda
+
+    ContainerLambda -->|Save Tile| TileBucket
+    ContainerLambda -->|Return Tile| TileCache
+
+    ContainerLambda -->|Fetch Data| USGSCache
+    USGSCache -->|Return Data| ContainerLambda
+
+    USGSCache -->|Cache Miss| USGSS3[(USGS 3DEP S3)]
+    USGSS3 -->|Return Data| USGSCache
+```
+
+Implemented as `tileRequestValidator.js` (a CloudFront Function on the **viewer request** event—runs before cache lookup). See [DEPLOYMENT.md](DEPLOYMENT.md).
+
+## Tile URL Format
+
+```text
+/{grid_method}/{zoom}/{x}/{y}.jpg
+```
+
+Where:
+
+- `grid_method`: `min`, `max`, `stdev`, `mean`, `idw`, or `count`
+- `zoom`: Zoom level (currently 18-19)
+- `x`, `y`: Tile coordinates
+
+Example: `/idw/18/77050/12321.jpg`
+
+## Grid Methods
+
+The main focus is on the `min` method, which reveals ground features hidden by vegetation that aren't visible in the standard hillshade.  The other supported methods have some use, too, though:
+
+- **`min`**: Lowest elevation in each grid cell (ground level or buildings hidden by vegetation)
+- **`max`**: Highest elevation in each grid cell (buildings not covered by vegetation)
+- **`stdev`**: Elevation standard deviation in each grid cell (vertical features shown as bright lines)
+- **`mean`**: Average elevation in each grid cell
+- **`idw`**: Inverse Distance Weighted interpolation
+- **`count`**: Number of LIDAR points in each grid cell
+
+Examples of each for the Statue of Liberty:
+
+| Grid Method | Example Tile | Description |
+|-------------|--------------|--------------|
+| `min` | ![min](https://dwd5050r2ul4y.cloudfront.net/min/18/77154/98583.jpg) | Shows the base of the statue and the flat ground under the trees, and the indentations from the colonnade level on the pedestal. |
+| `max` | ![max](https://dwd5050r2ul4y.cloudfront.net/max/18/77154/98583.jpg) | Shows the treetops and the arms and head of the statue, and top of the pedestal. |
+| `stdev` | ![stdev](https://dwd5050r2ul4y.cloudfront.net/stdev/18/77154/98583.jpg) | Shows vertical edges of building as white lines, flat ground as gray. |
+| `mean` | ![mean](https://dwd5050r2ul4y.cloudfront.net/mean/18/77154/98583.jpg) | Not super useful, but shows some features from both `min` and `max`. |
+| `idw` | ![idw](https://dwd5050r2ul4y.cloudfront.net/idw/18/77154/98583.jpg) | Essentially the same as `mean` |
+| `count` | ![count](https://dwd5050r2ul4y.cloudfront.net/count/18/77154/98583.jpg) | Shows where the LIDAR scans ended |
+
+## Tile Metadata
+
+Tiles include EXIF metadata with: server image git commit hash, datasets used to create the tile, point density, elevation statistics, timestamp of tile generation
+
+## Coordinate System
+
+Tiles are generated in **EPSG:3857 (Web Mercator / Pseudo-Mercator)** projection, which is the standard coordinate system used by OpenStreetMap, Google Maps, Bing Maps, etc.
+
+## Technologies Used
+
+- **Python**: Core processing logic
+- **PDAL**: Point cloud data processing
+- **GDAL**: Geospatial data handling
+- **GeoPandas**: Geographic data manipulation
+- **Matplotlib**: Image generation
+- **AWS Lambda**: Serverless compute
+- **Docker**: Container deployment
+- **S3**: Tile caching
+- **CloudFront**: Content delivery
+
+## Development
+
+### Prerequisites
+
+- Docker Desktop
+- AWS CLI (configured with credentials)
+
+### File Structure
+
+```text
+├── lidar_tile_generator.py  # Main Lambda function
+├── vertical_index.json       # Vertical datum/unit of every 3DEP dataset
+├── build_vertical_index.py   # Regenerates vertical_index.json from a survey
+├── download_proj_grids.py    # Fetches the PROJ geoid/VERTCON grid files
+├── Dockerfile                # Container definition
+├── docker-compose.yml        # Interactive shell setup
+├── environment.yml           # Conda environment dependencies
+├── test_lambda_local.py     # Lambda testing script
+├── LOCAL_TESTING.md         # Detailed local testing guide
+└── DEPLOYMENT.md            # Detailed deployment guide
+```
+
+## Configuration
+
+### Environment Variables
+
+- `S3_BUCKET_NAME`: S3 bucket for tile caching
+- `CLOUDFRONT_DOMAIN`: CloudFront distribution domain for no-data tile redirects
+- `GDAL_DATA`: GDAL data path (set automatically in container)
+- `PROJ_LIB`: PROJ library path (set automatically in container)
+- `PROJ_DATA`: Alternative PROJ data path; the height-conversion grids are looked up here first, then in `PROJ_LIB`
+
+### Vertical Datums
+
+The 3DEP surveys measure heights from different zero points (NAVD88, NGVD29, local tidal datums, or the ellipsoid) and, in the original LAS files, sometimes in feet. The EPT point clouds this server reads always store the heights in metres, but the *datum* is still different from dataset to dataset.
+
+`vertical_index.json` records the datum of every 3DEP dataset. Before building a tile, the generator converts every source in that tile to a single datum: NAVD88 metres (`EPSG:5703`) on the US mainland and Alaska, or the local tidal datum in US territories (for example NMVD03 for the Northern Marianas). This keeps overlapping surveys aligned so the DSM does not show a step or spike where they meet (issue #63).
+
+The conversion uses PROJ geoid, EGM2008 and VERTCON grid models. Those grids are downloaded at image build time by `download_proj_grids.py` (about 110 MB) and **must** be present at runtime. If a grid is missing PROJ silently leaves the height unchanged, so the generator logs a warning at startup and per tile when a dataset is assumed rather than looked up.
+
+### Lambda Settings
+
+- **Memory**: 10240 MB (maximum for better performance)
+- **Timeout**: 900 seconds (15 minutes)
+
+## No-Data Handling
+
+When a tile is requested for an area without LIDAR data (e.g., ocean areas, regions outside USGS 3DEP coverage), the Lambda function returns a 302 redirect to a static `no_data.jpg` tile served via CloudFront. This approach:
+
+- **Efficient**: Avoids generating empty tiles and prevents map viewers from trying other zoom levels
+- **User-friendly**: Provides clear visual indication of no data
+- **Cached**: The no-data tile is served directly from CloudFront CDN
+- **Consistent**: Same response for all areas without LIDAR coverage
+- **Storage efficient**: Single no-data tile shared across all areas without coverage
+
+The `no_data.jpg` tile should be uploaded to the S3 bucket root and will be automatically served via CloudFront when no LIDAR data is available for a requested tile. The 302 redirect ensures that map viewers (like iD Editor) will display the no-data tile instead of trying to fetch tiles from other zoom levels.
+
+## Limitations
+
+- **Zoom levels**: Currently limited to 18-19 (high detail)
+- **Data availability**: Depends on USGS 3DEP coverage
+
+## Contributing
+
+1. Fork the repository
+2. Create a feature branch
+3. Make your changes
+4. Test locally (see [LOCAL_TESTING.md](LOCAL_TESTING.md))
+5. Submit a pull request
 
 ## Attribution
 
@@ -9,6 +226,11 @@ This project is based on the [OpenTopography 3DEP Workflows repository](https://
 - Speed, C., Beckley, M., [Crosby, C.](https://orcid.org/0000-0003-2522-4193), & [Nandigam, V.](https://orcid.org/0000-0003-0928-9851) (2022). Reproducible scientific workflows for accessing, processing, and visualizing USGS 3DEP lidar data (Version 1.0.0) [Computer software]. <https://github.com/opentopography/OT_3DEP_Workflows>
 
 The `01_3dep_generate_dem_user_aoi.py` file was saved from the Jupyter notebook [`01_3DEP_Generate_DEM_User_AOI.ipynb`](https://github.com/OpenTopography/OT_3DEP_Workflows/blob/main/notebooks/01_3DEP_Generate_DEM_User_AOI.ipynb) from the original repository (commit 8f2d9bfa91fd582d95bdb30daa5ffbe460900782).
+
+## Acknowledgments
+
+- [USGS 3DEP program](https://www.usgs.gov/3d-elevation-program) for LIDAR data
+- [PDAL community](https://pdal.io/) for point cloud processing tools
 
 ## License
 

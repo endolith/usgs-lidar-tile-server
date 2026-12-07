@@ -211,7 +211,6 @@ __marimo__/
 
 
 # Project-specific file types
-*.html
 *.geojson
 *.tif
 *.png
@@ -228,3 +227,7 @@ __marimo__/
 tiles/
 dsms/
 pointclouds/
+
+# Exception: Allow tiles/index.html to be tracked
+!tiles/index.html
+!tiles/no_data.jpg
