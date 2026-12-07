@@ -15,6 +15,18 @@ RUN conda run -n lidar pip install awslambdaric
 # Copy your code
 COPY lidar_tile_generator.py /app/lidar_tile_generator.py
 
+# The generator needs vertical_index.json (vertical datum and unit of every
+# 3DEP dataset) to convert heights to one datum. It fails at startup if the
+# file is missing, so it must be copied alongside the code.
+COPY vertical_index.json /app/vertical_index.json
+
+# PROJ needs geoid, EGM2008 and VERTCON grid files to actually move heights
+# between vertical datums. Without them PROJ silently leaves Z unchanged, so
+# we bundle the grids in the image. ~110 MB, cached unless the grid list
+# changes.
+COPY download_proj_grids.py /app/download_proj_grids.py
+RUN python /app/download_proj_grids.py --proj-dir /opt/conda/envs/lidar/share/proj
+
 # --- VERSIONING -------------------------------------------------------------
 # CRITICAL: ARG must be declared AFTER all cacheable layers!
 #
@@ -35,7 +47,9 @@ WORKDIR /app
 ENV SERVER_VERSION=$SERVER_VERSION
 LABEL maintainer="endolith" \
       description="USGS LIDAR tile server for generating DSM tiles from 3DEP data" \
-      git-commit="$SERVER_VERSION"
+      git-commit="$SERVER_VERSION" \
+      vertical-datum="All sources convert to NAVD88 metres (EPSG:5703), or the local tidal datum in US territories; PROJ geoid/EGM2008/VERTCON grids are bundled" \
+      vertical-fallback="Datasets missing from vertical_index.json are assumed NAVD88 metres and logged per tile"
 
 # Activate the conda environment and run the Lambda handler
 # Use conda activate instead of conda run to avoid the wrapper that's causing EOFError

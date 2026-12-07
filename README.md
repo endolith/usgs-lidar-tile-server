@@ -160,6 +160,9 @@ Tiles are generated in **EPSG:3857 (Web Mercator / Pseudo-Mercator)** projection
 
 ```text
 ├── lidar_tile_generator.py  # Main Lambda function
+├── vertical_index.json       # Vertical datum/unit of every 3DEP dataset
+├── build_vertical_index.py   # Regenerates vertical_index.json from a survey
+├── download_proj_grids.py    # Fetches the PROJ geoid/VERTCON grid files
 ├── Dockerfile                # Container definition
 ├── docker-compose.yml        # Interactive shell setup
 ├── environment.yml           # Conda environment dependencies
@@ -176,6 +179,15 @@ Tiles are generated in **EPSG:3857 (Web Mercator / Pseudo-Mercator)** projection
 - `CLOUDFRONT_DOMAIN`: CloudFront distribution domain for no-data tile redirects
 - `GDAL_DATA`: GDAL data path (set automatically in container)
 - `PROJ_LIB`: PROJ library path (set automatically in container)
+- `PROJ_DATA`: Alternative PROJ data path; the height-conversion grids are looked up here first, then in `PROJ_LIB`
+
+### Vertical Datums
+
+The 3DEP surveys measure heights from different zero points (NAVD88, NGVD29, local tidal datums, or the ellipsoid) and, in the original LAS files, sometimes in feet. The EPT point clouds this server reads always store the heights in metres, but the *datum* is still different from dataset to dataset.
+
+`vertical_index.json` records the datum of every 3DEP dataset. Before building a tile, the generator converts every source in that tile to a single datum: NAVD88 metres (`EPSG:5703`) on the US mainland and Alaska, or the local tidal datum in US territories (for example NMVD03 for the Northern Marianas). This keeps overlapping surveys aligned so the DSM does not show a step or spike where they meet (issue #63).
+
+The conversion uses PROJ geoid, EGM2008 and VERTCON grid models. Those grids are downloaded at image build time by `download_proj_grids.py` (about 110 MB) and **must** be present at runtime. If a grid is missing PROJ silently leaves the height unchanged, so the generator logs a warning at startup and per tile when a dataset is assumed rather than looked up.
 
 ### Lambda Settings
 

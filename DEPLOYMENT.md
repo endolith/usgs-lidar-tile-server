@@ -52,6 +52,8 @@ Invalid tile URL handling (CloudFront Function) is configured in **Step 6**.
 
    **Note**: Use `docker build` (not `docker buildx build`) for consistency with local testing.
 
+   The build copies `vertical_index.json` into the image and downloads the PROJ geoid/EGM2008/VERTCON grids (about 110 MB, from `https://cdn.proj.org`) into the conda PROJ directory. The build **fails** if a grid cannot be fetched, so a broken network does not produce an image that silently returns unconverted heights.
+
 3. **Tag for ECR**:
 
    ```bash
