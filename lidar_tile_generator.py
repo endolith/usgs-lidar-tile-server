@@ -1049,6 +1049,18 @@ def process_dsm(dsm, zoom, x, y, tile_logger):
     # Handle NaN or masked values in DSM
     dsm_filled = dsm.fillna(dsm.mean())
 
+    # A few extreme returns (birds, wires, low-noise points) can otherwise
+    # dominate the Gaussian high-pass and wash the tile out (issue #11). Clip
+    # elevations to the 0.5/99.5 percentile range *before* smoothing so those
+    # outliers cannot bleed into the surrounding residual.
+    finite = dsm_filled.values[np.isfinite(dsm_filled.values)]
+    if finite.size:
+        p_lo, p_hi = np.percentile(finite, [0.5, 99.5])
+        # Clip even when the bounds are equal: a flat surface with a single
+        # extreme return has p_lo == p_hi, and clipping to that shared value
+        # removes the outlier while leaving a constant DSM unchanged.
+        dsm_filled = dsm_filled.clip(p_lo, p_hi)
+
     # Apply a Gaussian filter to smooth the DSM
     with timed("Gaussian filter", tile_logger):
         sigma = 5  # Adjust sigma to control the degree of smoothing
@@ -1073,9 +1085,15 @@ def process_dsm(dsm, zoom, x, y, tile_logger):
         if len(cropped_data.shape) == 3:
             cropped_data = cropped_data.squeeze()
 
-        # Normalize the cropped high-pass data to the range [-1, 1]
+        # Normalize the cropped high-pass data to the range [-1, 1]. Scale by a
+        # robust percentile rather than the absolute maximum: a lone residual
+        # spike (a clipped outlier) would otherwise set the scale and wash out
+        # the whole tile (issue #11). Clamp the few values beyond it.
         cropped_data -= np.median(cropped_data)
-        cropped_data /= np.max(np.abs(cropped_data))
+        scale = np.percentile(np.abs(cropped_data), 99.5)
+        if scale > 0:
+            cropped_data /= scale
+        cropped_data = np.clip(cropped_data, -1, 1)
 
         # Scale the normalized data to the range [0, 1]
         final_scaled = (cropped_data + 1) / 2
