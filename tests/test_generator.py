@@ -324,19 +324,27 @@ def make_disk_dsm(generator, tmp_path, values):
 
 
 def direct_normalization(generator, dsm, zoom, x, y):
-    """Center and scale the clipped values directly, without high-pass filtering."""
+    """Center and scale the tile-grid values directly, without high-pass filtering."""
     import mercantile
     import numpy as np
+    from scipy.ndimage import map_coordinates
     from shapely.geometry import box
 
-    filled = dsm.fillna(dsm.mean())
     bounds = mercantile.bounds(x, y, zoom)
     aoi = generator.gcs_to_proj(
         box(bounds.west, bounds.south, bounds.east, bounds.north)
     )
-    cropped = filled.rio.clip([aoi], from_disk=True).values
-    if cropped.ndim == 3:
-        cropped = cropped.squeeze()
+    west, south, east, north = aoi.bounds
+    src_transform = dsm.rio.transform()
+    cropped = np.asarray(dsm.fillna(dsm.mean())).squeeze()
+    size = max(1, round((east - west) / abs(src_transform.a)),
+               round((north - south) / abs(src_transform.e)))
+    xs = west + (np.arange(size) + 0.5) * (east - west) / size
+    ys = north - (np.arange(size) + 0.5) * (north - south) / size
+    cols = (xs - src_transform.c) / src_transform.a - 0.5
+    rows = (ys - src_transform.f) / src_transform.e - 0.5
+    cc, rr = np.meshgrid(cols, rows)
+    cropped = map_coordinates(cropped, [rr, cc], order=1, mode="nearest")
     cropped -= np.median(cropped)
     cropped /= np.max(np.abs(cropped))
     return (cropped + 1) / 2
