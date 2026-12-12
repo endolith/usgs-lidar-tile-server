@@ -88,7 +88,7 @@ import requests
 import rioxarray as rio
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
-from scipy.ndimage import gaussian_filter
+from scipy.ndimage import gaussian_filter, map_coordinates
 from shapely.geometry import box
 from shapely.ops import transform
 
@@ -1059,19 +1059,47 @@ def process_dsm(dsm, zoom, x, y, tile_logger):
 
     # Crop back to original tile bounds to avoid edge effects
     with timed("Cropping to original tile bounds", tile_logger):
-        # Get original tile bounds
+        # Get original tile bounds (a Web Mercator tile is square in metres)
         original_bounds = mercantile.bounds(x, y, zoom)
         original_aoi = box(original_bounds.west, original_bounds.south,
                           original_bounds.east, original_bounds.north)
         original_aoi_3857 = gcs_to_proj(original_aoi)
+        west, south, east, north = original_aoi_3857.bounds
 
-        # Crop the high-pass filtered DSM to the original tile bounds
-        cropped_high_pass_dsm = high_pass_dsm.rio.clip([original_aoi_3857], from_disk=True)
+        # The DSM raster is written to the expanded AOI and covers the whole
+        # tile. Cropping it with rio.clip() snaps to the source pixel grid, so
+        # the result is slightly non-square (e.g. 306x307 -> 218x219). imshow()
+        # then stretches that to the 256x256 tile, distorting the terrain and
+        # varying the distortion from tile to tile. Instead, sample the
+        # high-pass DSM at the centres of an exactly square grid spanning the
+        # tile bounds, keeping the source resolution without anisotropic
+        # stretching.
+        src_transform = dsm.rio.transform()
+        source = np.asarray(high_pass_dsm)
+        if source.ndim == 3:
+            source = source.squeeze()
 
-        # Extract the data
-        cropped_data = cropped_high_pass_dsm.values
-        if len(cropped_data.shape) == 3:
-            cropped_data = cropped_data.squeeze()
+        # Output size in pixels: the tile span measured in source pixels.
+        # Square by construction because the tile is square in metres.
+        span_x = east - west
+        span_y = north - south
+        size = max(1, round(span_x / abs(src_transform.a)),
+                   round(span_y / abs(src_transform.e)))
+
+        # Pixel centres on the tile grid, with row 0 at the north edge.
+        dx = span_x / size
+        dy = span_y / size
+        xs = west + (np.arange(size) + 0.5) * dx
+        ys = north - (np.arange(size) + 0.5) * dy
+
+        # Map tile-grid centres to fractional source array indices and sample.
+        # The affine maps pixel *corners*, but map_coordinates indexes pixel
+        # *centres*, so subtract half a pixel to line the grids up exactly.
+        cols = (xs - src_transform.c) / src_transform.a - 0.5
+        rows = (ys - src_transform.f) / src_transform.e - 0.5
+        cc, rr = np.meshgrid(cols, rows)
+        cropped_data = map_coordinates(source, [rr, cc], order=1,
+                                       mode="nearest")
 
         # Normalize the cropped high-pass data to the range [-1, 1]
         cropped_data -= np.median(cropped_data)
