@@ -212,3 +212,36 @@ Use your CloudFront domain. Examples:
 - Invalid zoom (404 at edge): `https://your-cloudfront-domain.cloudfront.net/min/17/77030/97566.jpg`
 
 Tile URL format: `https://your-cloudfront-domain.cloudfront.net/{grid_method}/{zoom}/{x}/{y}.jpg`
+
+## Upgrading a Deployment
+
+The S3 bucket stores every generated tile as a JPEG, and the S3 origin is the primary origin in the `LIDAR-Tiles-With-Lambda` origin group. A tile that already exists in S3 is served directly and never reaches Lambda, so a rendering change only takes effect for tiles that are regenerated.
+
+### Purging rendered `count` and `stdev` tiles
+
+The change that skips the DSM high-pass filter for point-statistic methods (see PR #52) changes how `count` and `stdev` tiles are rendered. Existing JPEGs for those two methods were produced by the old code and will keep the old rendering until they are removed. Purge them when deploying that change:
+
+1. **Delete the affected S3 objects** (keep the rest of the bucket):
+
+   ```bash
+   aws s3 rm s3://endolith-usgs-lidar-tiles/count/ --recursive
+   aws s3 rm s3://endolith-usgs-lidar-tiles/stdev/ --recursive
+   ```
+
+2. **Invalidate the cached edge copies** so CloudFront stops serving the deleted objects:
+
+   ```bash
+   aws cloudfront create-invalidation \
+     --distribution-id <DISTRIBUTION_ID> \
+     --paths "/count/*" "/stdev/*"
+   ```
+
+3. **Remove local development caches.** The local backend writes tiles to `./{grid_method}/{zoom}/{x}/{y}.jpg`, so delete the stale `count` and `stdev` directories next to the source:
+
+   ```bash
+   rm -rf count stdev
+   ```
+
+Do **not** delete `pointclouds/` or `dsms/`. Those hold the downloaded LAZ point clouds and the interpolated GeoTIFF surfaces and are reused across all grid methods, so regenerating tiles from them is cheaper than downloading from USGS again.
+
+The `min`, `max`, and `mean` tiles are unaffected by this rendering change and do not need to be purged.

@@ -1027,19 +1027,26 @@ To cite this notebook:  Speed, C., Beckley, M., Crosby, C., & Nandigam, V. (2022
 """
 
 
-def process_dsm(dsm, zoom, x, y, tile_logger):
+def process_dsm(dsm, grid_method, zoom, x, y, tile_logger):
     tile_logger.info("process_dsm started")
 
     # Handle NaN or masked values in DSM
     dsm_filled = dsm.fillna(dsm.mean())
 
-    # Apply a Gaussian filter to smooth the DSM
-    with timed("Gaussian filter", tile_logger):
-        sigma = 5  # Adjust sigma to control the degree of smoothing
-        smoothed_dsm = gaussian_filter(dsm_filled, sigma=sigma)
+    # PDAL count and stdev outputs are point statistics per cell, not elevation
+    # surfaces, so a Gaussian high-pass residual is not a meaningful view of
+    # them. Use the gridded values directly and let the normalization below
+    # scale them for display.
+    if grid_method in ('stdev', 'count'):
+        high_pass_dsm = dsm_filled
+    else:
+        # Apply a Gaussian filter to smooth the DSM
+        with timed("Gaussian filter", tile_logger):
+            sigma = 5  # Adjust sigma to control the degree of smoothing
+            smoothed_dsm = gaussian_filter(dsm_filled, sigma=sigma)
 
-        # Subtract the smoothed DSM from the original DSM to apply a high-pass filter
-        high_pass_dsm = dsm_filled - smoothed_dsm
+            # Subtract the smoothed DSM from the original DSM to apply a high-pass filter
+            high_pass_dsm = dsm_filled - smoothed_dsm
 
     # Crop back to original tile bounds to avoid edge effects
     with timed("Cropping to original tile bounds", tile_logger):
@@ -1059,7 +1066,12 @@ def process_dsm(dsm, zoom, x, y, tile_logger):
 
         # Normalize the cropped high-pass data to the range [-1, 1]
         cropped_data -= np.median(cropped_data)
-        cropped_data /= np.max(np.abs(cropped_data))
+        scale = np.max(np.abs(cropped_data))
+        if np.isfinite(scale) and scale > 0:
+            cropped_data /= scale
+        # A constant tile (e.g. a stdev tile that is zero across the interior)
+        # has zero scale after centering. Leave it at zero so it renders as a
+        # uniform mid-gray instead of dividing by zero and producing NaNs.
 
         # Scale the normalized data to the range [0, 1]
         final_scaled = (cropped_data + 1) / 2
@@ -1173,7 +1185,7 @@ def generate_tile(grid_method, zoom, x, y):
 
     tile_logger.info("Processing image")
     with timed("Image processing", tile_logger):
-        high_pass_dsm = process_dsm(dsm, zoom, x, y, tile_logger)
+        high_pass_dsm = process_dsm(dsm, grid_method, zoom, x, y, tile_logger)
 
     with timed("Tile save", tile_logger):
         tile_filename = save_tile_jpg(high_pass_dsm, zoom, x, y, grid_method, tile_logger, 256)
