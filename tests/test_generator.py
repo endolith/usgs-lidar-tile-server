@@ -289,3 +289,89 @@ def test_lambda_handler_redirects_uncached_tile_with_no_data(
     assert response["headers"]["Cache-Control"] == "public, max-age=86400"
     assert response["body"] == ""
     assert not (tmp_path / "min").exists()
+
+
+def make_disk_dsm(generator, tmp_path, values):
+    """Write a Web Mercator DSM covering a tile and reopen it from disk."""
+    import numpy as np
+    import rasterio
+    from rasterio.transform import from_bounds
+    import rioxarray
+
+    zoom, x, y = 18, 77030, 97566
+    aoi = generator.tile_to_aoi(
+        zoom, x, y, expand_factor=generator.TILE_EXPANSION_FACTOR
+    )
+    height, width = values.shape
+    path = tmp_path / "dsm.tif"
+    with rasterio.open(
+        path,
+        "w",
+        driver="GTiff",
+        height=height,
+        width=width,
+        count=1,
+        dtype="float32",
+        crs="EPSG:3857",
+        transform=from_bounds(*aoi.bounds, width=width, height=height),
+    ) as dst:
+        dst.write(np.asarray(values, dtype="float32"), 1)
+    return rioxarray.open_rasterio(path, masked=True).squeeze()
+
+
+def direct_normalization(generator, dsm, zoom, x, y):
+    """Center and scale the clipped values directly, without high-pass filtering."""
+    import mercantile
+    import numpy as np
+    from shapely.geometry import box
+
+    filled = dsm.fillna(dsm.mean())
+    bounds = mercantile.bounds(x, y, zoom)
+    aoi = generator.gcs_to_proj(
+        box(bounds.west, bounds.south, bounds.east, bounds.north)
+    )
+    cropped = filled.rio.clip([aoi], from_disk=True).values
+    if cropped.ndim == 3:
+        cropped = cropped.squeeze()
+    cropped -= np.median(cropped)
+    cropped /= np.max(np.abs(cropped))
+    return (cropped + 1) / 2
+
+
+@pytest.mark.parametrize("grid_method", ["stdev", "count"])
+def test_process_dsm_renders_stdev_and_count_without_high_pass(
+    generator, tmp_path, grid_method
+):
+    """Point-statistic grids keep their broad structure instead of edges only."""
+    import logging
+
+    import numpy as np
+
+    values = np.linspace(1.0, 100.0, 100)[None, :] * np.ones((100, 1))
+    dsm = make_disk_dsm(generator, tmp_path, values)
+
+    result = generator.process_dsm(
+        dsm, grid_method, 18, 77030, 97566, logging.getLogger("test")
+    )
+    expected = direct_normalization(generator, dsm, 18, 77030, 97566)
+
+    assert result.shape == expected.shape
+    assert np.allclose(result, expected)
+    assert result.max() - result.min() == pytest.approx(1.0, abs=0.05)
+
+
+def test_process_dsm_high_passes_elevation_methods(generator, tmp_path):
+    """Elevation methods still smooth away the broad ramp."""
+    import logging
+
+    import numpy as np
+
+    values = np.linspace(1.0, 100.0, 100)[None, :] * np.ones((100, 1))
+    dsm = make_disk_dsm(generator, tmp_path, values)
+
+    result = generator.process_dsm(
+        dsm, "min", 18, 77030, 97566, logging.getLogger("test")
+    )
+    expected = direct_normalization(generator, dsm, 18, 77030, 97566)
+
+    assert not np.allclose(result, expected)
