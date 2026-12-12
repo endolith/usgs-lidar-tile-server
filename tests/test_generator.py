@@ -324,19 +324,27 @@ def make_disk_dsm(generator, tmp_path, values):
 
 
 def direct_normalization(generator, dsm, zoom, x, y):
-    """Center and scale the clipped values directly, without high-pass filtering."""
+    """Center and scale the tile-grid values directly, without high-pass filtering."""
     import mercantile
     import numpy as np
+    from scipy.ndimage import map_coordinates
     from shapely.geometry import box
 
-    filled = dsm.fillna(dsm.mean())
     bounds = mercantile.bounds(x, y, zoom)
     aoi = generator.gcs_to_proj(
         box(bounds.west, bounds.south, bounds.east, bounds.north)
     )
-    cropped = filled.rio.clip([aoi], from_disk=True).values
-    if cropped.ndim == 3:
-        cropped = cropped.squeeze()
+    west, south, east, north = aoi.bounds
+    src_transform = dsm.rio.transform()
+    cropped = np.asarray(dsm.fillna(dsm.mean())).squeeze()
+    size = max(1, round((east - west) / abs(src_transform.a)),
+               round((north - south) / abs(src_transform.e)))
+    xs = west + (np.arange(size) + 0.5) * (east - west) / size
+    ys = north - (np.arange(size) + 0.5) * (north - south) / size
+    cols = (xs - src_transform.c) / src_transform.a - 0.5
+    rows = (ys - src_transform.f) / src_transform.e - 0.5
+    cc, rr = np.meshgrid(cols, rows)
+    cropped = map_coordinates(cropped, [rr, cc], order=1, mode="nearest")
     cropped -= np.median(cropped)
     cropped /= np.max(np.abs(cropped))
     return (cropped + 1) / 2
@@ -379,3 +387,85 @@ def test_process_dsm_high_passes_elevation_methods(generator, tmp_path):
     expected = direct_normalization(generator, dsm, 18, 77030, 97566)
 
     assert not np.allclose(result, expected)
+
+
+def make_dsm_from_bounds(tmp_path, values, bounds):
+    """Write a Web Mercator DSM with explicit bounds and return it masked."""
+    import numpy as np
+    import rasterio
+    from rasterio.transform import from_bounds
+    import rioxarray
+
+    height, width = values.shape
+    path = tmp_path / f"dsm-{height}x{width}.tif"
+    west, south, east, north = bounds
+    with rasterio.open(
+        path,
+        "w",
+        driver="GTiff",
+        height=height,
+        width=width,
+        count=1,
+        dtype="float32",
+        crs="EPSG:3857",
+        transform=from_bounds(west, south, east, north, width, height),
+    ) as dst:
+        dst.write(np.asarray(values, dtype="float32"), 1)
+    return rioxarray.open_rasterio(path, masked=True).squeeze()
+
+
+def test_process_dsm_squares_off_by_one_rectangular_raster(
+    generator, tmp_path
+):
+    """A 75x76 raster yields an explicit 76x76 grid aligned to source rows."""
+    import logging
+
+    import mercantile
+    import numpy as np
+
+    zoom, x, y = 18, 77030, 97566
+    tile = mercantile.xy_bounds(x, y, zoom)
+    bounds = (tile.left, tile.bottom, tile.right, tile.top)
+    values = np.repeat(np.arange(76, dtype=float)[:, None], 75, axis=1)
+    dsm = make_dsm_from_bounds(tmp_path, values, bounds)
+
+    result = generator.process_dsm(
+        dsm, "stdev", zoom, x, y, logging.getLogger("test")
+    )
+
+    assert result.shape == (76, 76)
+    expected_rows = np.linspace(0.0, 1.0, 76)[:, None]
+    assert np.allclose(result, np.repeat(expected_rows, 76, axis=1))
+
+
+def test_process_dsm_squares_partially_overlapping_raster(generator, tmp_path):
+    """A half-width raster yields a square grid with explicit sample positions."""
+    import logging
+
+    import mercantile
+    import numpy as np
+
+    zoom, x, y = 18, 77030, 97566
+    tile = mercantile.xy_bounds(x, y, zoom)
+    step = (tile.right - tile.left) / 76
+    bounds = (
+        tile.left,
+        tile.bottom,
+        tile.left + 38 * step,
+        tile.top,
+    )
+    rows = np.arange(76, dtype=float)[:, None]
+    cols = np.arange(38, dtype=float)[None, :]
+    dsm = make_dsm_from_bounds(tmp_path, rows * 100 + cols, bounds)
+
+    result = generator.process_dsm(
+        dsm, "stdev", zoom, x, y, logging.getLogger("test")
+    )
+
+    assert result.shape == (76, 76)
+    expected_values = np.array([
+        100 * row + min(col, 37)
+        for row in range(76)
+        for col in range(76)
+    ], dtype=float).reshape(76, 76)
+    assert np.allclose(result, expected_values / 7537.0)
