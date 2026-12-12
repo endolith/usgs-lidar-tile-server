@@ -318,9 +318,20 @@ def build_pdal_pipeline(extent_epsg3857, usgs_3dep_dataset_names,
         }
         readers.append(reader)
 
+    # Some 3DEP EPT sources omit the LAS Classification dimension. Both the
+    # noise filter below and the DTM ground filter in make_DEM_pipeline filter
+    # on Classification, and PDAL raises if that dimension is absent (issue
+    # #13). filters.ferry "=>Classification" registers the dimension with
+    # default values where it is missing and leaves real classes untouched
+    # where it is present, so any classification-based filter is safe.
+    ensure_classification_stage = {
+        "type": "filters.ferry",
+        "dimensions": "=>Classification"
+    }
+
     pointcloud_pipeline = {
         "pipeline":
-        readers
+        readers + [ensure_classification_stage]
     }
 
     if filterNoise == True:
