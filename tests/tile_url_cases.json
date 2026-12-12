@@ -12,15 +12,16 @@
     }
   },
   {
-    "name": "Zoom 17: CloudFront rejects, Python returns unsupported zoom",
+    "name": "Zoom 17: CloudFront and Python redirect to no_data.jpg",
     "url": "/min/17/77030/97566.jpg",
     "cloudfront": {
-      "statusCode": 404,
-      "bodyContains": "Unsupported zoom level"
+      "statusCode": 302,
+      "location": "/no_data.jpg"
     },
     "python": {
-      "statusCode": 400,
-      "bodyContains": "Zoom level not supported"
+      "statusCode": 302,
+      "location": "https://example.cloudfront.net/no_data.jpg",
+      "cacheControl": "public, max-age=86400"
     }
   },
   {
