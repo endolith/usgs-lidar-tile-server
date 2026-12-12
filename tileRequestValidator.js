@@ -85,13 +85,14 @@ function handler(event) {
         }
 
         var zoom = parseInt(zoomSegment, 10);
-        if (zoom !== 18 && zoom !== 19) {
+        // Mirrors MIN_TILE_ZOOM..MAX_TILE_ZOOM in lidar_tile_generator.py.
+        if (zoom < 0 || zoom > 19) {
             console.log('Unsupported zoom: ' + zoom);
             return {
                 statusCode: 404,
                 statusDescription: 'Not Found',
                 headers: { 'content-type': { value: 'application/json' } },
-                body: JSON.stringify({ message: 'Unsupported zoom level. Use 18 or 19.' })
+                body: JSON.stringify({ message: 'Unsupported zoom level. Use 0-19.' })
             };
         }
 
