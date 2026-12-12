@@ -88,7 +88,7 @@ import requests
 import rioxarray as rio
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
-from scipy.ndimage import gaussian_filter
+from scipy.ndimage import distance_transform_edt, gaussian_filter
 from shapely.geometry import box
 from shapely.ops import transform
 
@@ -1030,8 +1030,27 @@ To cite this notebook:  Speed, C., Beckley, M., Crosby, C., & Nandigam, V. (2022
 def process_dsm(dsm, zoom, x, y, tile_logger):
     tile_logger.info("process_dsm started")
 
-    # Handle NaN or masked values in DSM
-    dsm_filled = dsm.fillna(dsm.mean())
+    # Fill nodata holes using a local (neighbourhood) mean instead of the
+    # tile-wide mean. A hole filled with the global mean can sit many metres
+    # from its neighbours on a tile that spans a large height range, and the
+    # high-pass then renders the hole as a bright or dark single-pixel dot.
+    # A normalised convolution over the valid cells keeps the fill close to
+    # the surrounding terrain. Where too few valid cells contribute (wide
+    # interior gaps) use the nearest valid elevation, which stays far closer
+    # to the surrounding terrain than the global mean or median.
+    values = np.asarray(dsm)
+    valid = np.isfinite(values)
+    if valid.all() or not valid.any():
+        dsm_filled = dsm
+    else:
+        fill_sigma = 2
+        weight = gaussian_filter(valid.astype(float), sigma=fill_sigma)
+        weighted = gaussian_filter(np.where(valid, values, 0.0), sigma=fill_sigma)
+        local = weighted / np.maximum(weight, 1e-6)
+        nearest = values[tuple(distance_transform_edt(
+            ~valid, return_distances=False, return_indices=True))]
+        local = np.where(weight > 0.01, local, nearest)
+        dsm_filled = dsm.copy(data=np.where(valid, values, local))
 
     # Apply a Gaussian filter to smooth the DSM
     with timed("Gaussian filter", tile_logger):
