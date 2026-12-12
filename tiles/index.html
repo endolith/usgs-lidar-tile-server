@@ -289,7 +289,7 @@
         <h3>Parameters</h3>
         <ul>
             <li><strong>grid_method</strong>: One of <code>min</code>, <code>max</code>, <code>stdev</code>, <code>mean</code>, <code>idw</code>, or <code>count</code></li>
-            <li><strong>zoom</strong>: Zoom level (currently supports 18-19)</li>
+            <li><strong>zoom</strong>: Zoom level (0-22)</li>
             <li><strong>x, y</strong>: Tile coordinates in the slippy map format</li>
         </ul>
 
@@ -342,12 +342,12 @@
 
         <h3>OsmAnd</h3>
         <p>Click here from your phone to automatically install a map with the given grid method:
-            <a href="http://osmand.net/add-tile-source?name=USGS LIDAR min&min_zoom=18&max_zoom=19&url_template=https://dwd5050r2ul4y.cloudfront.net/min/{0}/{1}/{2}.jpg">min</a>,
-            <a href="http://osmand.net/add-tile-source?name=USGS LIDAR max&min_zoom=18&max_zoom=19&url_template=https://dwd5050r2ul4y.cloudfront.net/max/{0}/{1}/{2}.jpg">max</a>,
-            <a href="http://osmand.net/add-tile-source?name=USGS LIDAR stdev&min_zoom=18&max_zoom=19&url_template=https://dwd5050r2ul4y.cloudfront.net/stdev/{0}/{1}/{2}.jpg">stdev</a>,
-            <a href="http://osmand.net/add-tile-source?name=USGS LIDAR mean&min_zoom=18&max_zoom=19&url_template=https://dwd5050r2ul4y.cloudfront.net/mean/{0}/{1}/{2}.jpg">mean</a>,
-            <a href="http://osmand.net/add-tile-source?name=USGS LIDAR idw&min_zoom=18&max_zoom=19&url_template=https://dwd5050r2ul4y.cloudfront.net/idw/{0}/{1}/{2}.jpg">idw</a>,
-            <a href="http://osmand.net/add-tile-source?name=USGS LIDAR count&min_zoom=18&max_zoom=19&url_template=https://dwd5050r2ul4y.cloudfront.net/count/{0}/{1}/{2}.jpg">count</a>.  (Not currently working?)</p>
+            <a href="http://osmand.net/add-tile-source?name=USGS LIDAR min&min_zoom=0&max_zoom=22&url_template=https://dwd5050r2ul4y.cloudfront.net/min/{0}/{1}/{2}.jpg">min</a>,
+            <a href="http://osmand.net/add-tile-source?name=USGS LIDAR max&min_zoom=0&max_zoom=22&url_template=https://dwd5050r2ul4y.cloudfront.net/max/{0}/{1}/{2}.jpg">max</a>,
+            <a href="http://osmand.net/add-tile-source?name=USGS LIDAR stdev&min_zoom=0&max_zoom=22&url_template=https://dwd5050r2ul4y.cloudfront.net/stdev/{0}/{1}/{2}.jpg">stdev</a>,
+            <a href="http://osmand.net/add-tile-source?name=USGS LIDAR mean&min_zoom=0&max_zoom=22&url_template=https://dwd5050r2ul4y.cloudfront.net/mean/{0}/{1}/{2}.jpg">mean</a>,
+            <a href="http://osmand.net/add-tile-source?name=USGS LIDAR idw&min_zoom=0&max_zoom=22&url_template=https://dwd5050r2ul4y.cloudfront.net/idw/{0}/{1}/{2}.jpg">idw</a>,
+            <a href="http://osmand.net/add-tile-source?name=USGS LIDAR count&min_zoom=0&max_zoom=22&url_template=https://dwd5050r2ul4y.cloudfront.net/count/{0}/{1}/{2}.jpg">count</a>.  (Not currently working?)</p>
         <p>Alternatively, you can <a href="https://osmand.net/docs/user/map/raster-maps/#add-new-online-raster-map-source">manually create a custom Map Source</a> using <code>min</code> grid method with this URL, for instance:
         </p>
         <pre><code>https://dwd5050r2ul4y.cloudfront.net/min/{0}/{1}/{2}.jpg</code></pre>
@@ -355,8 +355,8 @@
         <h3>Leaflet.js Example</h3>
         <pre><code>L.tileLayer('https://dwd5050r2ul4y.cloudfront.net/idw/{z}/{x}/{y}.jpg', {
     attribution: 'LIDAR Data: USGS 3DEP',
-    maxZoom: 19,
-    minZoom: 18
+    maxZoom: 22,
+    minZoom: 0
 }).addTo(map);</code></pre>
 
         <h3>OpenLayers Example</h3>
@@ -419,8 +419,8 @@
         // Create LIDAR tile layer (start with min as default)
         var currentLayer = L.tileLayer('https://dwd5050r2ul4y.cloudfront.net/min/{z}/{x}/{y}.jpg', {
             attribution: 'LIDAR Data: USGS 3DEP',
-            maxZoom: 19,
-            minZoom: 18,
+            maxZoom: 22,
+            minZoom: 0,
             opacity: 0.8
         });
 
@@ -435,8 +435,8 @@
             // Create new layer
             currentLayer = L.tileLayer('https://dwd5050r2ul4y.cloudfront.net/' + method + '/{z}/{x}/{y}.jpg', {
                 attribution: 'LIDAR Data: USGS 3DEP',
-                maxZoom: 19,
-                minZoom: 18,
+                maxZoom: 22,
+                minZoom: 0,
                 opacity: 0.8
             });
 
@@ -459,7 +459,7 @@
         function updateZoomLevel() {
             var zoom = map.getZoom();
             var indicator = document.getElementById('zoomIndicator');
-            if (zoom < 18) {
+            if (zoom < 0 || zoom > 22) {
                 indicator.textContent = 'Zoom: ' + zoom + ' (not supported)';
                 indicator.style.backgroundColor = 'rgba(231, 76, 60, 0.8)'; // Red background for unsupported
             } else {

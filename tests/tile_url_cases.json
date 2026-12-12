@@ -1,26 +1,27 @@
 [
   {
-    "name": "Zoom 0: CloudFront rejects, Python returns unsupported zoom",
+    "name": "Zoom 0: CloudFront passes through, Python serves cached tile",
     "url": "/min/0/0/0.jpg",
     "cloudfront": {
-      "statusCode": 404,
-      "bodyContains": "Unsupported zoom level"
+      "passThrough": true
     },
     "python": {
-      "statusCode": 400,
-      "bodyContains": "Zoom level not supported"
+      "statusCode": 200,
+      "bodyShape": "base64-tile",
+      "cached": true
     }
   },
   {
-    "name": "Zoom 17: CloudFront rejects, Python returns unsupported zoom",
+    "name": "Zoom 17: CloudFront and Python redirect to no_data.jpg",
     "url": "/min/17/77030/97566.jpg",
     "cloudfront": {
-      "statusCode": 404,
-      "bodyContains": "Unsupported zoom level"
+      "statusCode": 302,
+      "location": "/no_data.jpg"
     },
     "python": {
-      "statusCode": 400,
-      "bodyContains": "Zoom level not supported"
+      "statusCode": 302,
+      "location": "https://example.cloudfront.net/no_data.jpg",
+      "cacheControl": "public, max-age=86400"
     }
   },
   {
@@ -180,8 +181,8 @@
     }
   },
   {
-    "name": "Zoom 20: CloudFront rejects, Python returns unsupported zoom",
-    "url": "/min/20/40000/600000.jpg",
+    "name": "Zoom 23: CloudFront rejects, Python returns unsupported zoom",
+    "url": "/min/23/40000/600000.jpg",
     "cloudfront": {
       "statusCode": 404,
       "bodyContains": "Unsupported zoom level"
@@ -252,16 +253,15 @@
     }
   },
   {
-    "name": "Unknown grid method: CloudFront rejects, Python redirects to no_data.jpg",
+    "name": "Unknown grid method: CloudFront and Python reject with 404",
     "url": "/elevation/18/77154/98583.jpg",
     "cloudfront": {
       "statusCode": 404,
       "bodyContains": "Invalid grid method"
     },
     "python": {
-      "statusCode": 302,
-      "location": "https://example.cloudfront.net/no_data.jpg",
-      "cacheControl": "public, max-age=86400"
+      "statusCode": 404,
+      "bodyContains": "Invalid grid method"
     }
   },
   {
@@ -289,20 +289,20 @@
     }
   },
   {
-    "name": "Zoom 13: CloudFront rejects, Python returns unsupported zoom",
+    "name": "Zoom 13: CloudFront passes through, Python serves cached tile",
     "url": "/min/13/1542/1971.jpg",
     "cloudfront": {
-      "statusCode": 404,
-      "bodyContains": "Unsupported zoom level"
+      "passThrough": true
     },
     "python": {
-      "statusCode": 400,
-      "bodyContains": "Zoom level not supported"
+      "statusCode": 200,
+      "bodyShape": "base64-tile",
+      "cached": true
     }
   },
   {
-    "name": "Zoom 20 with out-of-range coordinates: CloudFront rejects, Python returns unsupported zoom",
-    "url": "/min/20/1234453/1577446.jpg",
+    "name": "Zoom 23 with out-of-range coordinates: CloudFront rejects, Python returns unsupported zoom",
+    "url": "/min/23/1234453/1577446.jpg",
     "cloudfront": {
       "statusCode": 404,
       "bodyContains": "Unsupported zoom level"

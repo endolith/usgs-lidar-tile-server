@@ -102,7 +102,7 @@ Implemented as `tileRequestValidator.js` (a CloudFront Function on the **viewer 
 Where:
 
 - `grid_method`: `min`, `max`, `stdev`, `mean`, `idw`, or `count`
-- `zoom`: Zoom level (currently 18-19)
+- `zoom`: Zoom level (0-22)
 - `x`, `y`: Tile coordinates
 
 Example: `/idw/18/77050/12321.jpg`
@@ -196,7 +196,7 @@ The `no_data.jpg` tile should be uploaded to the S3 bucket root and will be auto
 
 ## Limitations
 
-- **Zoom levels**: Currently limited to 18-19 (high detail)
+- **Zoom levels**: 0-22 (all zooms use the same on-demand pipeline; sampling gets coarser at lower zooms and is capped by the native LiDAR density)
 - **Data availability**: Depends on USGS 3DEP coverage
 
 ## Contributing

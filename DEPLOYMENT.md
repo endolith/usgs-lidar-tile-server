@@ -114,7 +114,7 @@ Invalid tile URL handling (CloudFront Function) is configured in **Step 6**.
 
 Source: `tileRequestValidator.js` in this repo.
 
-**Behavior:** Malformed tile paths and unsupported zoom levels → **404** (JSON body). Bare grid-method paths (`/min`, `/min/`, `/max`, …) → **302** to `/`. Supported zoom levels: **18** and **19**.
+**Behavior:** Malformed tile paths and unsupported zoom levels → **404** (JSON body). Bare grid-method paths (`/min`, `/min/`, `/max`, …) → **302** to `/`. Supported zoom levels: **0** through **22**. The Lambda handler independently enforces the grid-method allowlist (**404**), supported zoom range (**400**), and 3DEP coverage (**302** to `/no_data.jpg`) for API Gateway calls that bypass CloudFront.
 
 **Setup:**
 
@@ -123,7 +123,7 @@ Source: `tileRequestValidator.js` in this repo.
 3. Paste `tileRequestValidator.js`, **Save** → **Publish**
 4. After the distribution exists (**Step 8**): **Behaviors** → edit the behavior → **Function associations** → **Viewer request** → select this function
 
-**API Gateway GET** should use **Authorization: `NONE`** (Step 7). Callers using the API Gateway **execute-api** hostname hit API Gateway directly and **do not** run this CloudFront Function; only requests through the CloudFront domain get URL validation here.
+**API Gateway GET** should use **Authorization: `NONE`** (Step 7). Callers using the API Gateway **execute-api** hostname hit API Gateway directly and **do not** run this CloudFront Function; Lambda still validates the grid method, zoom range, and 3DEP coverage, while malformed path handling in the CloudFront Function applies only to requests through the CloudFront domain.
 
 ## Step 7: Create API Gateway
 
@@ -209,6 +209,6 @@ Before deploying, test locally using the Runtime Interface Emulator:
 Use your CloudFront domain. Examples:
 
 - Valid: `https://your-cloudfront-domain.cloudfront.net/min/19/77030/97566.jpg`
-- Invalid zoom (404 at edge): `https://your-cloudfront-domain.cloudfront.net/min/17/77030/97566.jpg`
+- Invalid zoom (404 at edge; 400 from API Gateway directly): `https://your-cloudfront-domain.cloudfront.net/min/23/77030/97566.jpg`
 
 Tile URL format: `https://your-cloudfront-domain.cloudfront.net/{grid_method}/{zoom}/{x}/{y}.jpg`

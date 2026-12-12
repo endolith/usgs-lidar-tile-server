@@ -68,16 +68,21 @@ For ease-of-use, it is suggested to launch and execute these notebooks on <a hre
 """
 
 import base64
+import hashlib
 import json
 import logging
+import math
 import os
 import pickle
+import struct
 import sys
 import time
+import uuid
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 
 import boto3
+from botocore.exceptions import ClientError
 import geopandas as gpd
 import mercantile
 import numpy as np
@@ -155,6 +160,50 @@ BUCKET_NAME = os.environ.get('S3_BUCKET_NAME', 'endolith-usgs-lidar-tiles')
 # Configuration constants
 TILE_EXPANSION_FACTOR = 0.2  # 20% expansion for seamless tiles (adjust as needed)
 
+# Slippy-map tile size used to choose DSM / EPT sampling. This is the length,
+# in pixels, the surface is sampled across; keeping the DSM cell equal to one
+# sample per pixel keeps overview tiles small instead of gigapixel rasters.
+TILE_PNG_PX = 512
+# Zoom range for on-demand tiles. Every zoom is served by the same pipeline:
+# the sampling grid coarsens as tiles cover more ground, and native LiDAR
+# density caps the detail well below the 22 safety ceiling.
+MIN_TILE_ZOOM = 0
+MAX_TILE_ZOOM = 22
+# Mirrors the allowlist and coverage geofence in tileRequestValidator.js so
+# direct API Gateway callers receive the same validation as CloudFront traffic.
+ALLOWED_GRID_METHODS = ('min', 'max', 'stdev', 'mean', 'idw', 'count')
+# 3DEP geographic coverage as crude lon/lat bounding boxes:
+# (lon_min, lon_max, lat_min, lat_max). Derived from resources.geojson (see
+# extract_geojson_bounds.py). Bounding-box intersection over-includes some
+# ocean tiles near the coasts, but never falsely rejects a tile that touches
+# real coverage, which is what we care about.
+COVERAGE_REGIONS = (
+    (-166.85, -64.56, -0.01, 71.39),  # Main US coverage (CONUS, Alaska, Hawaii, PR/VI)
+    (144.60, 146.08, 13.22, 18.18),  # Pacific territories (Guam, CNMI)
+)
+# Reference DSM cell for the high-pass sigma scaling. The detailed zooms were
+# served with this cell and a 5 px sigma; keeping it as the reference keeps
+# the sigma cutoff at the same ground wavelength across cell sizes.
+DETAIL_DSM_RESOLUTION_M = 0.5
+# A DSM cell should hold at least this many returns on average. Rendering
+# ladders showed one return per cell is dotty and ~2 is the first clean level
+# while keeping the most zoom (issue #69).
+DENSITY_POINTS_PER_CELL = 2
+# Keep the density-derived cell no larger than this fraction of the tile's
+# longer edge. writers.gdal with fixed bounds emits about span/resolution + 1
+# cells, so a cell wider than the expanded tile collapses the DSM to one cell;
+# squeeze() then removes the x/y dimensions and clipping fails. The bound only
+# affects extremely sparse overlaps, not ordinary tiles, whose density cell is
+# finer than one output pixel.
+MIN_DSM_CELLS_PER_TILE = 32
+# Equal-area CRS for ground densities and polygon areas. Web Mercator
+# (EPSG:3857) inflates area by 1/cos²(latitude).
+EQUAL_AREA_CRS = "EPSG:6933"
+# Version prefix for local/Lambda tile, DSM and point-cloud caches so tiles
+# built with older resolution rules are not reused. S3 tile keys remain at the
+# unprefixed URL path because the CloudFront S3 origin maps requests directly.
+RESOLUTION_SCHEME = "v2"
+
 # Common headers for tile responses
 # Cache for 24 hours during development
 # TODO: change to 'public, max-age=31536000' (1 year) for production
@@ -165,6 +214,10 @@ TILE_HEADERS = {
     'Access-Control-Allow-Headers': 'Content-Type',
     'Cache-Control': 'public, max-age=86400'  # Cache for 24 hours
 }
+
+# Leave room for the rest of the EXIF APP1 block inside its 65533-byte limit.
+# The 8-byte UNICODE charset prefix is separate from this text budget.
+MAX_EXIF_USER_COMMENT_BYTES = 60_000
 
 # Basic headers for error responses (no caching, just CORS)
 ERROR_HEADERS = {
@@ -261,6 +314,13 @@ def gcs_to_proj(poly):
     return (user_poly_proj3857)
 
 
+def _equal_area_transformer():
+    """Return a shapely transform from EPSG:4326 to EQUAL_AREA_CRS."""
+    return pyproj.Transformer.from_crs(
+        pyproj.CRS("EPSG:4326"), pyproj.CRS(EQUAL_AREA_CRS),
+        always_xy=True).transform
+
+
 def ground_area_m2(poly):
     """Ground area of a lon/lat polygon in square metres.
 
@@ -269,17 +329,14 @@ def ground_area_m2(poly):
     counts are real points, so dividing by the Web Mercator area understates
     density by cos²φ. Project to an equal-area CRS (EPSG:6933) first.
     """
-    wgs84 = pyproj.CRS("EPSG:4326")
-    equal_area = pyproj.CRS("EPSG:6933")
-    project = pyproj.Transformer.from_crs(
-        wgs84, equal_area, always_xy=True).transform
-    return transform(project, poly).area
+    return transform(_equal_area_transformer(), poly).area
 
 
 def build_pdal_pipeline(extent_epsg3857, usgs_3dep_dataset_names,
                         pc_resolution, filterNoise=False, reclassify=False,
                         savePointCloud=True, outCRS=3857,
-                        pc_outName='filter_test', pc_outType='laz'):
+                        pc_outName='filter_test', pc_outType='laz',
+                        pc_input_filename=None):
     """
     Build pdal pipeline for requesting, processing, and saving point cloud data. Each processing step is a 'stage'
     in the final pdal pipeline. Each stages is appended to the 'pointcloud_pipeline' object to produce the final pipeline.
@@ -309,6 +366,7 @@ def build_pdal_pipeline(extent_epsg3857, usgs_3dep_dataset_names,
                   pc_outName can be in value.
     pc_outType (str):  Desired file extension. Input must be either 'las' or 'laz'. If savePointcloud = False,
                   pc_outName can be in value. If a different file type is requested,the user will get error.
+    pc_input_filename (str): Optional existing point cloud file to read instead of downloading from the EPT bucket.
 
     Returns:
         pointcloud_pipeline (dict): Dictionary of processing stages in sequential order that define PDAL pipeline.
@@ -318,20 +376,26 @@ def build_pdal_pipeline(extent_epsg3857, usgs_3dep_dataset_names,
     """
 
     # this is the basic pipeline which only accesses the 3DEP data
-    readers = []
-    for name in usgs_3dep_dataset_names:
-        # dsg9qw31ql1tp.cloudfront.net is our own cloudfront distribution that
-        # caches the USGS S3 bucket at
-        # https://s3-us-west-2.amazonaws.com/usgs-lidar-public/{name}/ept.json
-        url = f"https://dsg9qw31ql1tp.cloudfront.net/{name}/ept.json"
-        reader = {
-            "type": "readers.ept",
-            "filename": str(url),
-            "polygon": str(extent_epsg3857),
-            "requests": 3,
-            "resolution": pc_resolution
-        }
-        readers.append(reader)
+    if pc_input_filename:
+        readers = [{
+            "type": "readers.las",
+            "filename": str(pc_input_filename)
+        }]
+    else:
+        readers = []
+        for name in usgs_3dep_dataset_names:
+            # dsg9qw31ql1tp.cloudfront.net is our own cloudfront distribution that
+            # caches the USGS S3 bucket at
+            # https://s3-us-west-2.amazonaws.com/usgs-lidar-public/{name}/ept.json
+            url = f"https://dsg9qw31ql1tp.cloudfront.net/{name}/ept.json"
+            reader = {
+                "type": "readers.ept",
+                "filename": str(url),
+                "polygon": str(extent_epsg3857),
+                "requests": 3,
+                "resolution": pc_resolution
+            }
+            readers.append(reader)
 
     # Some 3DEP EPT sources omit the LAS Classification dimension. Both the
     # noise filter below and the DTM ground filter in make_DEM_pipeline filter
@@ -422,15 +486,18 @@ def build_pdal_pipeline(extent_epsg3857, usgs_3dep_dataset_names,
 def make_DEM_pipeline(extent_epsg3857, usgs_3dep_dataset_name, pc_resolution, dem_resolution,
                       filterNoise=True, reclassify=False, savePointCloud=False, outCRS=3857,
                       pc_outName='filter_test', pc_outType='laz', demType='dtm', gridMethod='idw',
-                      dem_outName='dem_test', dem_outExt='tif', driver="GTiff"):
+                      dem_outName='dem_test', dem_outExt='tif', driver="GTiff",
+                      pc_input_filename=None):
     """
     Build pdal pipeline for creating a digital elevation model (DEM) product from the requested point cloud data. The
     user must specify whether a digital terrain (bare earth) model (DTM) or digital surface model (DSM) will be created,
     the output DTM/DSM resolution, and the gridding method desired.
 
-    The `build_pdal_pipeline() method is used to request the data from the Amazon Web Services ept bucket, and the
-    user may define any processing steps (filtering, reclassifying, reprojecting). The user must also specify whether
-    the point cloud should be saved or not. Saving the point cloud is not necessary for the generation of the DEM.
+    By default the `build_pdal_pipeline()` method requests the data from the Amazon Web Services ept bucket, and the
+    user may define any processing steps (filtering, reclassifying, reprojecting). When `pc_input_filename` names an
+    already cached point cloud, the DEM is built from that file instead so the download is not repeated. The user must
+    also specify whether the point cloud should be saved or not. Saving the point cloud is not necessary for the
+    generation of the DEM.
 
     Parameters:
         extent_epsg3857 (shapely polygon): User-defined AOI in Web Mercator projection (EPS:3857). Polygon is generated
@@ -471,6 +538,7 @@ def make_DEM_pipeline(extent_epsg3857, usgs_3dep_dataset_name, pc_resolution, de
         dem_outName (str): Desired name of DEM file on user's local file system.
         dem_outExt (str): DEM file extension. Default is TIF.
         driver (str): gdal code of the file format driver. Default is GTIFF. See other options at https://gdal.org/drivers/raster/index.html
+        pc_input_filename (str): Optional existing point cloud file to read instead of downloading from the EPT bucket.
 
     Returns:
         dem_pipeline (dict): Dictionary of processing stages in sequential order that define PDAL pipeline.
@@ -483,7 +551,7 @@ def make_DEM_pipeline(extent_epsg3857, usgs_3dep_dataset_name, pc_resolution, de
     dem_pipeline = build_pdal_pipeline(extent_epsg3857, usgs_3dep_dataset_name,
                                        pc_resolution, filterNoise, reclassify,
                                        savePointCloud, outCRS, pc_outName,
-                                       pc_outType)
+                                       pc_outType, pc_input_filename)
 
     if demType == 'dsm':
         # Get the bounds of the AOI to ensure the raster covers the full tile
@@ -732,6 +800,104 @@ possible). If you perform such tests, please let us know what you find!
 """
 
 
+def tile_max_side_meters_3857(x, y, zoom):
+    """Longer Web Mercator edge of the tile, in meters (EPT / DSM use EPSG:3857)."""
+    b = mercantile.xy_bounds(x, y, zoom)
+    return max(b.right - b.left, b.top - b.bottom)
+
+
+def tile_center_latitude(x, y, zoom):
+    """Geographic latitude of the tile centre, in degrees."""
+    bounds = mercantile.bounds(x, y, zoom)
+    return (bounds.north + bounds.south) / 2
+
+
+def density_cell_m(density_pts_m2):
+    """Cell edge in ground metres holding DENSITY_POINTS_PER_CELL returns."""
+    if density_pts_m2 <= 0:
+        return float("inf")
+    return math.sqrt(DENSITY_POINTS_PER_CELL / float(density_pts_m2))
+
+
+def tile_density_pts_m2(zoom, x, y, intersecting_polys):
+    """Estimate ground point density covering the unexpanded tile, pts/m².
+
+    Each intersected dataset contributes its average density times the fraction
+    of its footprint that overlaps the tile. Areas are measured in the
+    equal-area CRS EQUAL_AREA_CRS so Web Mercator area inflation does not bias
+    the estimate.
+    """
+    if not intersecting_polys:
+        return 0.0
+    to_equal_area = _equal_area_transformer()
+    bounds = mercantile.bounds(x, y, zoom)
+    tile_geom = transform(
+        to_equal_area, box(bounds.west, bounds.south, bounds.east, bounds.north))
+    tile_area = tile_geom.area
+    if tile_area <= 0:
+        return 0.0
+    density_sum = 0.0
+    for poly in intersecting_polys:
+        footprint = transform(to_equal_area, poly[1])
+        dataset_area = footprint.area
+        if dataset_area <= 0:
+            continue
+        overlap_area = footprint.intersection(tile_geom).area
+        if overlap_area <= 0:
+            continue
+        density_sum += float(poly[4]) * overlap_area / dataset_area
+    return density_sum / tile_area
+
+
+def dsm_and_ept_resolution_m(x, y, zoom, density_pts_m2, tile_px=TILE_PNG_PX):
+    """
+    Ground sampling distance for the DSM grid and matching EPT octree spacing.
+
+    PDAL readers.ept `resolution` is a minimum voxel edge length in CRS units
+    (meters for 3857): larger values walk shallower in the octree and return
+    fewer points (issue #8). writers.gdal `resolution` sets DSM cell size.
+    Both are in EPSG:3857 units, so a ground cell is divided by cos(latitude)
+    before being handed to PDAL.
+
+    The ground cell is the coarser of one output pixel (tile span / tile_px)
+    and the density-limited cell holding DENSITY_POINTS_PER_CELL returns
+    (issue #69). Because the cell is never finer than the output pixel, the
+    DSM is never larger than the tile render needs and low zooms request sparse
+    octree depths instead of full point clouds.
+
+    The density cell is capped at MIN_DSM_CELLS_PER_TILE cells across the tile
+    so a dataset overlapping only a sliver cannot collapse the raster to one
+    cell (whose missing x/y dimensions break squeeze() and clipping).
+    """
+    center_lat = tile_center_latitude(x, y, zoom)
+    cos_lat = math.cos(math.radians(center_lat))
+    span_m = tile_max_side_meters_3857(x, y, zoom)
+    ground_cell = span_m * cos_lat / float(tile_px)
+    if density_pts_m2 > 0:
+        max_ground_cell = span_m * cos_lat / MIN_DSM_CELLS_PER_TILE
+        ground_cell = max(ground_cell,
+                          min(density_cell_m(density_pts_m2),
+                              max_ground_cell))
+    dsm_m = ground_cell / cos_lat
+    pc_m = max(dsm_m * 0.65, 0.12)
+    return dsm_m, pc_m
+
+
+def high_pass_sigma_px(dsm_resolution_m, ref_gsd_m=DETAIL_DSM_RESOLUTION_M):
+    """
+    Gaussian high-pass sigma in pixels for a given DSM cell size.
+
+    A fixed pixel sigma removes only short ground wavelengths when cells are
+    large, which makes overview tiles look flat (issue #36). Scaling sigma with
+    the square root of the cell, referenced to the detail cell, keeps the
+    low-pass cutoff at a similar ground wavelength across zooms and yields the
+    historical 5 px at DETAIL_DSM_RESOLUTION_M. Clamped so the kernel stays
+    inside the expanded fetch buffer and never collapses to noise.
+    """
+    sigma_px = 5.0 * (float(dsm_resolution_m) / ref_gsd_m) ** 0.5
+    return float(np.clip(sigma_px, 4.0, 26.0))
+
+
 def tile_to_aoi(zoom, x, y, expand_factor=0.1):
     """
     Convert tile coordinates to AOI polygon, optionally expanded for filtering.
@@ -762,6 +928,84 @@ def tile_to_aoi(zoom, x, y, expand_factor=0.1):
         aoi_3857 = aoi_3857.buffer(buffer_distance)
 
     return aoi_3857
+
+
+def gaussian_truncate_for_tile(zoom, x, y, dsm_resolution_m, sigma_px,
+                               expand_factor=TILE_EXPANSION_FACTOR):
+    """Choose a Gaussian kernel truncate that stays inside the fetched halo.
+
+    SciPy builds the kernel out to int(truncate * sigma + 0.5) pixels. The
+    expanded DSM only extends one halo width past the rendered tile, so a
+    large sigma from a coarse overview cell can make the default 4-sigma
+    kernel reach past the data that was actually fetched. Cap truncate to the
+    halo width while keeping the historical default when it fits.
+    """
+    if sigma_px <= 0:
+        return 0.0
+
+    unexpanded_bounds = tile_to_aoi(zoom, x, y, expand_factor=0).bounds
+    expanded_bounds = tile_to_aoi(
+        zoom, x, y, expand_factor=expand_factor).bounds
+    halo_widths = (
+        unexpanded_bounds[0] - expanded_bounds[0],
+        expanded_bounds[2] - unexpanded_bounds[2],
+        unexpanded_bounds[1] - expanded_bounds[1],
+        expanded_bounds[3] - unexpanded_bounds[3],
+    )
+    halo_cells = min(halo_widths) / dsm_resolution_m
+    max_radius = int(math.floor(halo_cells))
+    if int(4.0 * sigma_px + 0.5) <= max_radius:
+        return 4.0
+
+    # SciPy rounds truncate * sigma + 0.5 down to an integer radius. Setting
+    # truncate * sigma to max_radius keeps the radius within max_radius.
+    return max(0.0, (max_radius - 0.5) / sigma_px)
+
+
+def tile_lon_lat_bounds(x, y, zoom):
+    """Return [lon_min, lon_max, lat_min, lat_max] for a Web-Mercator tile."""
+    n = 2 ** zoom
+    lon_min = x / n * 360.0 - 180.0
+    lon_max = (x + 1) / n * 360.0 - 180.0
+
+    def tile_lat(ytile):
+        arg = math.pi * (1.0 - 2.0 * ytile / n)
+        # Match JavaScript's atan(sinh(huge)) saturating at +/-90 degrees.
+        if arg > 709:
+            return 90.0
+        if arg < -709:
+            return -90.0
+        return math.degrees(math.atan(math.sinh(arg)))
+
+    return lon_min, lon_max, tile_lat(y + 1), tile_lat(y)
+
+
+def tile_intersects_3dep(x, y, zoom):
+    """True if the tile's lon/lat bounds overlap any 3DEP coverage region."""
+    lon_min, lon_max, lat_min, lat_max = tile_lon_lat_bounds(x, y, zoom)
+    for region_lon_min, region_lon_max, region_lat_min, region_lat_max in COVERAGE_REGIONS:
+        if not (
+            lon_max <= region_lon_min
+            or region_lon_max <= lon_min
+            or lat_max <= region_lat_min
+            or region_lat_max <= lat_min
+        ):
+            return True
+    return False
+
+
+def pointcloud_cache_signature(aoi_wkt, dataset_names, pointcloud_resolution):
+    """Short fingerprint of the inputs that determine a cached point cloud."""
+    cache_key = json.dumps(
+        {
+            "aoi_wkt": aoi_wkt,
+            "datasets": sorted(dataset_names),
+            "pointcloud_resolution": pointcloud_resolution,
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(cache_key.encode("utf-8")).hexdigest()[:16]
 
 
 def get_3dep_data(zoom, x, y, grid_method, tile_logger):
@@ -795,7 +1039,16 @@ def get_3dep_data(zoom, x, y, grid_method, tile_logger):
     # If no intersecting polygons, return None
     if not intersecting_polys:
         tile_logger.warning("No data available for this region")
-        return None, None
+        return None, None, None
+
+    # Choose the DSM cell and EPT octree spacing from the tile span and the
+    # density of the datasets covering this tile.
+    tile_density = tile_density_pts_m2(zoom, x, y, intersecting_polys)
+    dsm_resolution_m, pointcloud_resolution = dsm_and_ept_resolution_m(
+        x, y, zoom, tile_density)
+    tile_logger.info(f"Tile density={tile_density:.2f} pts/m2, "
+                     f"DSM cell={dsm_resolution_m:.3f} m, "
+                     f"EPT resolution={pointcloud_resolution:.3f} m")
 
     # add intersecting 3DEP polygon(s) to the map
     usgs_3dep_datasets = []
@@ -811,6 +1064,8 @@ def get_3dep_data(zoom, x, y, grid_method, tile_logger):
                           f"{est_points:,}")
 
     AOI_EPSG3857_wkt = AOI_EPSG3857_expanded.wkt
+    pointcloud_signature = pointcloud_cache_signature(
+        AOI_EPSG3857_wkt, usgs_3dep_datasets, pointcloud_resolution)
 
     # sum the estimates of the number of points from each 3DEP dataset within the AOI
     num_pts_est = sum(number_pts_est)
@@ -818,10 +1073,10 @@ def get_3dep_data(zoom, x, y, grid_method, tile_logger):
     # edge length in CRS units (metres here). Larger values descend less deeply
     # and return fewer points. Point count does not scale linearly with
     # resolution because local topography and vegetation change the octree
-    # depth. 0 requests the finest level.
-    pointcloud_resolution = 0.0  # This should get all points?
-    tile_logger.debug('Using full resolution with approximately '
-                      f'{int(num_pts_est):,} points.')
+    # depth.
+    tile_logger.debug(
+        f'Using EPT resolution {pointcloud_resolution:.3f} m for an estimated '
+        f'{int(num_pts_est):,} full-density points.')
 
     # Use /tmp for Lambda ephemeral storage, or local paths for development
     # TODO: This should probably be a parameter instead
@@ -830,10 +1085,14 @@ def get_3dep_data(zoom, x, y, grid_method, tile_logger):
     else:
         base_path = '.'
 
-    pc_filename = f"{base_path}/pointclouds/{zoom}/{x}/{y}.laz"
-    dsm_filename = f"{base_path}/dsms/{grid_method}/{zoom}/{x}/{y}.tif"
+    pc_filename = (f"{base_path}/pointclouds/{RESOLUTION_SCHEME}/"
+                   f"{zoom}/{x}/{y}-{pointcloud_signature}.laz")
+    dsm_filename = (f"{base_path}/dsms/{RESOLUTION_SCHEME}/{grid_method}/"
+                    f"{zoom}/{x}/{y}.tif")
 
-    if os.path.exists(pc_filename):
+    pc_exists = os.path.exists(pc_filename)
+    temp_pc_filename = None
+    if pc_exists:
         tile_logger.debug(f"Using existing point cloud data: {pc_filename}")
         pc_pipeline = {
             "pipeline": [
@@ -844,6 +1103,10 @@ def get_3dep_data(zoom, x, y, grid_method, tile_logger):
             ]
         }
     else:
+        # Write to a sibling temporary file and rename only after PDAL
+        # succeeds, so an interrupted writer cannot leave a corrupt LAZ at
+        # the final cache path.
+        temp_pc_filename = f"{pc_filename}.{uuid.uuid4().hex}.tmp.laz"
         tile_logger.debug("Fetching point cloud data from AWS and saving "
                           f"as: {pc_filename}")
         # Ensure directory exists before saving
@@ -855,7 +1118,7 @@ def get_3dep_data(zoom, x, y, grid_method, tile_logger):
             pc_pipeline = build_pdal_pipeline(
                 AOI_EPSG3857_wkt, usgs_3dep_datasets, pointcloud_resolution,
                 filterNoise=False, reclassify=reclassify, savePointCloud=True,
-                outCRS=3857, pc_outName=pc_filename[:-4], pc_outType='laz')
+                outCRS=3857, pc_outName=temp_pc_filename[:-4], pc_outType='laz')
 
             # Enable PDAL threading for point cloud processing
             # With 10GB Lambda memory, we have significant CPU resources available
@@ -866,19 +1129,26 @@ def get_3dep_data(zoom, x, y, grid_method, tile_logger):
     # execute(); otherwise execute_streaming() keeps memory use bounded.
     tile_logger.info("Executing pointcloud pipeline")
     with timed("Point cloud pipeline", tile_logger):
-        if not os.path.exists(pc_filename):
-            # Create PDAL pipeline object
-            with timed("PDAL pipeline creation", tile_logger):
-                pipeline = pdal.Pipeline(json.dumps(pc_pipeline))
+        if not pc_exists:
+            try:
+                # Create PDAL pipeline object
+                with timed("PDAL pipeline creation", tile_logger):
+                    pipeline = pdal.Pipeline(json.dumps(pc_pipeline))
 
-            # Execute the pipeline
-            pipeline_execution_start = time.time()
-            if reclassify:
-                pipeline.execute()
-            else:
-                pipeline.execute_streaming(chunk_size=1000000)
-            pipeline_execution_time = time.time() - pipeline_execution_start
-            tile_logger.info(f"PDAL pipeline execution: {pipeline_execution_time:.3f}s")
+                # Execute the pipeline
+                pipeline_execution_start = time.time()
+                if reclassify:
+                    pipeline.execute()
+                else:
+                    pipeline.execute_streaming(chunk_size=1000000)
+                pipeline_execution_time = time.time() - pipeline_execution_start
+                tile_logger.info(f"PDAL pipeline execution: {pipeline_execution_time:.3f}s")
+
+                # Publish only a fully written point cloud to the cache path.
+                os.replace(temp_pc_filename, pc_filename)
+            finally:
+                if temp_pc_filename and os.path.exists(temp_pc_filename):
+                    os.remove(temp_pc_filename)
 
             # Check file size to estimate data transfer and point count
             try:
@@ -912,14 +1182,14 @@ def get_3dep_data(zoom, x, y, grid_method, tile_logger):
     tile_logger.debug("Done with point cloud pipeline")
 
     # Create DSM pipeline - use expanded AOI for bounds to get extra context
-    dsm_resolution = 0.5  # TODO: Vary with point cloud resolution?
     with timed("DSM pipeline configuration", tile_logger):
         dsm_pipeline = make_DEM_pipeline(
             AOI_EPSG3857_expanded, usgs_3dep_datasets, pointcloud_resolution,
-            dsm_resolution, filterNoise=False, reclassify=reclassify, savePointCloud=False,
+            dsm_resolution_m, filterNoise=False, reclassify=reclassify, savePointCloud=False,
             outCRS=3857, pc_outName=pc_filename[:-4], pc_outType='laz',
             demType='dsm', gridMethod=grid_method,
-            dem_outName=dsm_filename[:-4], dem_outExt='tif', driver="GTiff")
+            dem_outName=dsm_filename[:-4], dem_outExt='tif', driver="GTiff",
+            pc_input_filename=pc_filename)
     tile_logger.info("Executing DSM pipeline")
     with timed("DSM pipeline", tile_logger):
         # Ensure directory exists before writing DSM
@@ -970,14 +1240,12 @@ def get_3dep_data(zoom, x, y, grid_method, tile_logger):
     # Build metadata for EXIF embedding
     # -------------------------------------------------------------------
     source_info = []
-    total_density = 0.0
     for poly in intersecting_polys:
         dataset_name = poly[0]
 
         # Calculate density for this dataset (ground area, not Web Mercator)
         area_m2 = ground_area_m2(poly[1])
         density = float(poly[4]) / area_m2 if area_m2 > 0 else 0
-        total_density += density
 
         source_info.append({
             "name": dataset_name,
@@ -992,13 +1260,13 @@ def get_3dep_data(zoom, x, y, grid_method, tile_logger):
 
     metadata = {
         "sources": source_info,
-        "density_pts_m2": round(total_density, 1),
+        "density_pts_m2": round(tile_density, 1),
         "z_range": [z_min, z_max],
         "z_median": z_median,
         "grid_method": grid_method
     }
 
-    return dsm, metadata
+    return dsm, metadata, dsm_resolution_m
 
 
 """
@@ -1054,16 +1322,34 @@ To cite this notebook:  Speed, C., Beckley, M., Crosby, C., & Nandigam, V. (2022
 """
 
 
-def process_dsm(dsm, zoom, x, y, tile_logger):
+def process_dsm(dsm, zoom, x, y, tile_logger, dsm_resolution_m):
+    """
+    High-pass emphasis (DSM minus Gaussian low-pass) for subtle relief in iD.
+
+    `sigma` is in pixels (scipy.ndimage.gaussian_filter). When DSM cells are
+    large (zoomed out), a fixed pixel sigma removes only very short wavelengths
+    in ground meters, so the residual looks flat (issue #36). Scale sigma with
+    ground sample distance so the low-pass cutoff moves to a longer wavelength
+    at overview zooms.
+    """
     tile_logger.info("process_dsm started")
 
     # Handle NaN or masked values in DSM
     dsm_filled = dsm.fillna(dsm.mean())
 
-    # Apply a Gaussian filter to smooth the DSM
+    # Apply a Gaussian filter to smooth the DSM. The high-pass sigma is
+    # referenced to ground distance, so convert the Web Mercator cell back to
+    # ground metres before scaling it.
     with timed("Gaussian filter", tile_logger):
-        sigma = 5  # Adjust sigma to control the degree of smoothing
-        smoothed_dsm = gaussian_filter(dsm_filled, sigma=sigma)
+        ground_dsm_resolution_m = (
+            dsm_resolution_m * math.cos(
+                math.radians(tile_center_latitude(x, y, zoom)))
+        )
+        sigma_px = high_pass_sigma_px(ground_dsm_resolution_m)
+        gaussian_truncate = gaussian_truncate_for_tile(
+            zoom, x, y, dsm_resolution_m, sigma_px)
+        smoothed_dsm = gaussian_filter(
+            dsm_filled, sigma=sigma_px, truncate=gaussian_truncate)
 
         # Subtract the smoothed DSM from the original DSM to apply a high-pass filter
         high_pass_dsm = dsm_filled - smoothed_dsm
@@ -1112,9 +1398,9 @@ def get_tile_filename(grid_method, zoom, x, y):
     else:
         base_path = '.'
 
-    # Use folder structure that matches URL:
-    # http://server/{grid_method}/{zoom}/{x}/{y}.jpg
-    return f'{base_path}/{grid_method}/{zoom}/{x}/{y}.jpg'
+    # Local cache is versioned by resolution scheme; S3 keys keep matching the
+    # URL path http://server/{grid_method}/{zoom}/{x}/{y}.jpg
+    return f'{base_path}/{RESOLUTION_SCHEME}/{grid_method}/{zoom}/{x}/{y}.jpg'
 
 
 def save_tile_jpg(high_pass_dsm, zoom, x, y, grid_method, tile_logger, tile_size=256):
@@ -1167,9 +1453,12 @@ def generate_tile(grid_method, zoom, x, y):
     tile_logger.process = process.__get__(tile_logger, type(tile_logger))
     tile_logger.info("generate_tile started")
 
-    # TODO: Support lower zoom levels (but far more LIDAR data to deal with)
-    if zoom not in {18, 19}:
-        return None, "Zoom level not supported", 400
+    # Every supported zoom uses the same on-demand pipeline. Sampling gets
+    # coarser at lower zooms, and cheap rejections avoid work outside the range.
+    if zoom < MIN_TILE_ZOOM or zoom > MAX_TILE_ZOOM:
+        return (None,
+                f"Zoom level not supported (use {MIN_TILE_ZOOM}-{MAX_TILE_ZOOM})",
+                400)
 
     tile_filename = get_tile_filename(grid_method, zoom, x, y)
     tile_logger.info(f"Checking for existing tile: {tile_filename}")
@@ -1181,7 +1470,7 @@ def generate_tile(grid_method, zoom, x, y):
 
     # Process tile directly
     tile_logger.info("No existing tile, fetching LIDAR data")
-    dsm, meta_dict = get_3dep_data(zoom, x, y, grid_method, tile_logger)
+    dsm, meta_dict, dsm_resolution_m = get_3dep_data(zoom, x, y, grid_method, tile_logger)
 
     # Check if we got any data
     if dsm is None or dsm.size == 0:
@@ -1200,7 +1489,7 @@ def generate_tile(grid_method, zoom, x, y):
 
     tile_logger.info("Processing image")
     with timed("Image processing", tile_logger):
-        high_pass_dsm = process_dsm(dsm, zoom, x, y, tile_logger)
+        high_pass_dsm = process_dsm(dsm, zoom, x, y, tile_logger, dsm_resolution_m)
 
     with timed("Tile save", tile_logger):
         tile_filename = save_tile_jpg(high_pass_dsm, zoom, x, y, grid_method, tile_logger, 256)
@@ -1226,13 +1515,47 @@ def tile_exists_in_s3(key):
 
 
 def save_tile_to_s3(tile_data, key):
-    """Save tile data to S3."""
-    s3.put_object(
-        Bucket=BUCKET_NAME,
-        Key=key,
-        Body=tile_data,
-        ContentType='image/jpeg'
-    )
+    """Save tile data to S3 without overwriting an existing key.
+
+    Returns True when the tile was written and False when the key already
+    exists. Other S3 failures propagate so the caller sees the real error.
+    """
+    try:
+        s3.put_object(
+            Bucket=BUCKET_NAME,
+            Key=key,
+            Body=tile_data,
+            ContentType='image/jpeg',
+            IfNoneMatch='*'
+        )
+        return True
+    except ClientError as e:
+        error = e.response.get("Error", {})
+        status = e.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+        if error.get("Code") == "PreconditionFailed" or status == 412:
+            return False
+        raise
+
+
+def _no_data_redirect():
+    """Return the existing CloudFront no-data redirect response."""
+    cloudfront_domain = os.environ.get('CLOUDFRONT_DOMAIN')
+    if not cloudfront_domain:
+        raise ValueError(
+            "CLOUDFRONT_DOMAIN environment variable must be set. "
+            "Configure via CloudFront domain in AWS Lambda console: "
+            "Configuration > Environment variables, or set locally: "
+            "export CLOUDFRONT_DOMAIN=your-domain.cloudfront.net")
+    no_data_url = f"https://{cloudfront_domain}/no_data.jpg"
+    return {
+        'statusCode': 302,
+        'body': '',
+        'headers': {
+            'Location': no_data_url,
+            'Cache-Control': 'public, max-age=86400',  # Cache for 24 hours
+            **TILE_HEADERS
+        }
+    }
 
 
 def lambda_handler(event, context):
@@ -1248,6 +1571,19 @@ def lambda_handler(event, context):
         # Extract parameters from API Gateway event
         path_params = event.get('pathParameters', {})
         grid_method = path_params.get('grid_method')
+        if grid_method not in ALLOWED_GRID_METHODS:
+            return {
+                'statusCode': 404,
+                'body': json.dumps(
+                    {"message": "Invalid grid method. Allowed: "
+                     + ", ".join(ALLOWED_GRID_METHODS) + "."},
+                    separators=(",", ":"),
+                ),
+                'headers': {
+                    'Content-Type': 'application/json',
+                    **ERROR_HEADERS
+                }
+            }
         zoom = int(path_params.get('zoom'))
         x = int(path_params.get('x'))
         y_with_ext = path_params.get('y')
@@ -1291,6 +1627,15 @@ def lambda_handler(event, context):
                 }
             }
 
+        # Keep direct API Gateway invocations behind the same geographic
+        # coverage boundary CloudFront applies to admitted zooms.
+        if (MIN_TILE_ZOOM <= zoom <= MAX_TILE_ZOOM
+                and not tile_intersects_3dep(x, y, zoom)):
+            logger.info(
+                f"Lambda: Tile {grid_method}/{zoom}/{x}/{y} is outside 3DEP "
+                "coverage; redirecting to no-data image")
+            return _no_data_redirect()
+
         logger.info("Lambda: Generating tile "
                     f"{grid_method}/{zoom}/{x}/{y}.{extension}")
 
@@ -1307,23 +1652,7 @@ def lambda_handler(event, context):
         if tile_data is None:
             # Check if this is a "no data" case
             if content_type == "NO_DATA":
-                cloudfront_domain = os.environ.get('CLOUDFRONT_DOMAIN')
-                if not cloudfront_domain:
-                    raise ValueError(
-                        "CLOUDFRONT_DOMAIN environment variable must be set. "
-                        "Configure via CloudFront domain in AWS Lambda console: "
-                        "Configuration > Environment variables, or set locally: "
-                        "export CLOUDFRONT_DOMAIN=your-domain.cloudfront.net")
-                no_data_url = f"https://{cloudfront_domain}/no_data.jpg"
-                return {
-                    'statusCode': 302,
-                    'body': '',
-                    'headers': {
-                        'Location': no_data_url,
-                        'Cache-Control': 'public, max-age=86400',  # Cache for 24 hours
-                        **TILE_HEADERS
-                    }
-                }
+                return _no_data_redirect()
             else:
                 return {
                     'statusCode': status_code,
@@ -1336,8 +1665,11 @@ def lambda_handler(event, context):
 
         # Save tile to S3 for future requests
         tile_key = f"{grid_method}/{zoom}/{x}/{y}.jpg"
-        save_tile_to_s3(tile_data, tile_key)
-        logger.info(f"Lambda: Saved tile {tile_key} to S3")
+        if save_tile_to_s3(tile_data, tile_key):
+            logger.info(f"Lambda: Saved tile {tile_key} to S3")
+        else:
+            logger.info(
+                f"Lambda: Tile {tile_key} already exists in S3; skipped overwrite")
 
         # Return the tile as base64 encoded data
         return {
@@ -1391,47 +1723,85 @@ def embed_metadata_jpg(jpg_path: str, metadata: dict, tile_logger):
 
     zmin, zmax = metadata["z_range"]
 
-    lines = ["Sources:"]
+    source_lines = []
     for source in sources:
         pts_str = _format_points(source["num_points"])
         density_str = f"{source['density_pts_m2']} pts/m2"
-        lines.append(f"- {source['name']} ({pts_str}, {density_str})")
+        source_lines.append(
+            f"- {source['name']} ({pts_str}, {density_str})")
 
-    lines.append("\nDetails:")
-    lines.append(f"- GDAL Method: {metadata['grid_method']}")
-    lines.append(f"- Avg Density: {metadata['density_pts_m2']} pts/m2")
+    details_lines = [
+        f"- GDAL Method: {metadata['grid_method']}",
+        f"- Avg Density: {metadata['density_pts_m2']} pts/m2",
+    ]
     # Format elevation statistics with consistent sign display
     # All values can be positive or negative (relative to sea level)
     zmin_str = f"{zmin:+.0f}m" if zmin >= 0 else f"{zmin:.0f}m"
     zmax_str = f"{zmax:+.0f}m" if zmax >= 0 else f"{zmax:.0f}m"
     zmedian = metadata["z_median"]
     zmedian_str = f"{zmedian:+.0f}m" if zmedian >= 0 else f"{zmedian:.0f}m"
-    lines.append(f"- Elevation Range: {zmin_str} to {zmax_str}")
-    lines.append(f"- Median Elevation: {zmedian_str}")
+    details_lines.append(f"- Elevation Range: {zmin_str} to {zmax_str}")
+    details_lines.append(f"- Median Elevation: {zmedian_str}")
+    details_block = "\n".join(details_lines)
 
-    user_comment = "\n".join(lines)
+    def _build_comment(included_sources, omitted_count=0):
+        lines = ["Sources:"] + included_sources
+        if omitted_count:
+            lines.append(
+                f"- ... {omitted_count} more datasets omitted (EXIF size limit)")
+        return "\n".join(lines) + "\n\nDetails:\n" + details_block
+
+    user_comment = _build_comment(source_lines)
+    if len(user_comment.encode("utf-16-be")) > MAX_EXIF_USER_COMMENT_BYTES:
+        # Keep as many source lines as fit while retaining the details block,
+        # which has the grid method and elevation statistics.
+        lo, hi = 0, len(source_lines)
+        fitted_comment = None
+        fitted_count = 0
+        while lo <= hi:
+            mid = (lo + hi) // 2
+            candidate = _build_comment(source_lines[:mid], len(source_lines) - mid)
+            if len(candidate.encode("utf-16-be")) <= MAX_EXIF_USER_COMMENT_BYTES:
+                fitted_comment = candidate
+                fitted_count = mid
+                lo = mid + 1
+            else:
+                hi = mid - 1
+        if fitted_comment is None:
+            # Details alone already exceed the cap; keep them and let the
+            # non-fatal EXIF guard below handle an oversized APP1 segment.
+            fitted_comment = _build_comment([], len(source_lines))
+        else:
+            tile_logger.info(
+                f"EXIF UserComment limited to {fitted_count} of "
+                f"{len(source_lines)} datasets to fit size limit")
+        user_comment = fitted_comment
 
     # ------------ Write EXIF ------------
-    exif_dict = piexif.load(jpg_path)
+    try:
+        exif_dict = piexif.load(jpg_path)
 
-    zeroth = exif_dict.setdefault("0th", {})
-    exif = exif_dict.setdefault("Exif", {})
+        zeroth = exif_dict.setdefault("0th", {})
+        exif = exif_dict.setdefault("Exif", {})
 
-    zeroth[piexif.ImageIFD.ImageDescription] = img_desc
-    zeroth[piexif.ImageIFD.Software] = f"usgs-lidar-tile-server (commit {os.environ['SERVER_VERSION']})"
-    zeroth[piexif.ImageIFD.Copyright] = "Public Domain (USGS 3DEP)"
+        zeroth[piexif.ImageIFD.ImageDescription] = img_desc
+        zeroth[piexif.ImageIFD.Software] = f"usgs-lidar-tile-server (commit {os.environ['SERVER_VERSION']})"
+        zeroth[piexif.ImageIFD.Copyright] = "Public Domain (USGS 3DEP)"
 
-    exif[piexif.ExifIFD.DateTimeDigitized] = datetime.now().strftime("%Y:%m:%d %H:%M:%S")
-    exif[piexif.ExifIFD.OffsetTimeDigitized] = '+00:00'
-    # TODO: maybe use DateTimeOriginal for the date of the LIDAR data?
+        exif[piexif.ExifIFD.DateTimeDigitized] = datetime.now().strftime("%Y:%m:%d %H:%M:%S")
+        exif[piexif.ExifIFD.OffsetTimeDigitized] = '+00:00'
+        # TODO: maybe use DateTimeOriginal for the date of the LIDAR data?
 
-    # EXIF UserComment with UNICODE charset requires UCS-2 encoding (UTF-16BE) with 8-byte prefix
-    # See: https://dev.exiv2.org/issues/662
-    encoded_text = user_comment.encode("utf-16-be")  # UCS-2 encoding (no BOM)
-    exif[piexif.ExifIFD.UserComment] = b"UNICODE\0" + encoded_text
+        # EXIF UserComment with UNICODE charset requires UCS-2 encoding (UTF-16BE) with 8-byte prefix
+        # See: https://dev.exiv2.org/issues/662
+        encoded_text = user_comment.encode("utf-16-be")  # UCS-2 encoding (no BOM)
+        exif[piexif.ExifIFD.UserComment] = b"UNICODE\0" + encoded_text
 
-    piexif.insert(piexif.dump(exif_dict), jpg_path)
-    tile_logger.debug("EXIF metadata written")
+        piexif.insert(piexif.dump(exif_dict), jpg_path)
+        tile_logger.debug("EXIF metadata written")
+    except (KeyError, TypeError, ValueError, struct.error, OSError) as e:
+        # Metadata is useful but should never prevent serving a valid tile.
+        tile_logger.warning(f"Could not embed EXIF metadata: {e}")
 
 
 if __name__ == '__main__':
@@ -1451,16 +1821,16 @@ if __name__ == '__main__':
 
         # Create subdirectories for each grid method
         # (Can extract these from PDAL command line but not really needed)
-        grid_methods = ['min', 'max', 'mean', 'idw', 'count', 'stdev']
+        grid_methods = ALLOWED_GRID_METHODS
         for method in grid_methods:
-            # Create {method} directory for tiles
-            tiles_subdir = f'{method}'
+            # Create versioned tile cache directories
+            tiles_subdir = f'{RESOLUTION_SCHEME}/{method}'
             if not os.path.exists(tiles_subdir):
                 os.makedirs(tiles_subdir)
                 print(f"Created directory: {tiles_subdir}")
 
-            # Create dsms/{method} directory
-            dsms_subdir = f'dsms/{method}'
+            # Create versioned DSM cache directories
+            dsms_subdir = f'dsms/{RESOLUTION_SCHEME}/{method}'
             if not os.path.exists(dsms_subdir):
                 os.makedirs(dsms_subdir)
                 print(f"Created directory: {dsms_subdir}")
