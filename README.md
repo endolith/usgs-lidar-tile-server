@@ -40,7 +40,7 @@ Invoke-WebRequest -OutFile "$env:USERPROFILE\.aws-lambda-rie\aws-lambda-rie" htt
 #### Step 2: Build and test
 
 ```bash
-docker build -t lidar-tile-generator .
+docker build --build-arg SERVER_VERSION="$(git rev-parse --short HEAD)" -t lidar-tile-generator .
 docker run -d -v "$env:USERPROFILE\.aws-lambda-rie:/aws-lambda" -v "$env:USERPROFILE\.aws:/root/.aws" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie lidar-tile-generator conda run -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler
 python test_lambda_local.py
 ```
@@ -50,7 +50,7 @@ For detailed local testing instructions, see [LOCAL_TESTING.md](LOCAL_TESTING.md
 ### Deployment
 
 ```bash
-docker build -t lidar-tile-generator .
+docker build --build-arg SERVER_VERSION="$(git rev-parse --short HEAD)" -t lidar-tile-generator .
 docker tag lidar-tile-generator:latest YOUR_ACCOUNT.dkr.ecr.REGION.amazonaws.com/lidar-tile-generator:latest
 docker push YOUR_ACCOUNT.dkr.ecr.REGION.amazonaws.com/lidar-tile-generator:latest
 ```
@@ -102,7 +102,7 @@ Implemented as `tileRequestValidator.js` (a CloudFront Function on the **viewer 
 Where:
 
 - `grid_method`: `min`, `max`, `stdev`, `mean`, `idw`, or `count`
-- `zoom`: Zoom level (currently 18-19)
+- `zoom`: Zoom level (0-22)
 - `x`, `y`: Tile coordinates
 
 Example: `/idw/18/77050/12321.jpg`
@@ -131,7 +131,7 @@ Examples of each for the Statue of Liberty:
 
 ## Tile Metadata
 
-Tiles include EXIF metadata with: server image git commit hash, datasets used to create the tile, point density, elevation statistics, timestamp of tile generation
+Tiles include EXIF metadata with: server image git commit hash, datasets used to create the tile, point density, elevation statistics, timestamp of tile generation. To stay within JPEG metadata limits, the dataset list is capped at 60,000 UTF-16 bytes and may end with a `... N more datasets omitted (EXIF size limit)` line. Metadata embedding is best-effort: if the EXIF write fails, the tile is still served without it. Existing S3 objects are never overwritten, so a later render cannot add or update metadata for an existing public tile.
 
 ## Coordinate System
 
@@ -196,7 +196,7 @@ The `no_data.jpg` tile should be uploaded to the S3 bucket root and will be auto
 
 ## Limitations
 
-- **Zoom levels**: Currently limited to 18-19 (high detail)
+- **Zoom levels**: 0-22 (all zooms use the same on-demand pipeline; sampling gets coarser at lower zooms and is capped by the native LiDAR density)
 - **Data availability**: Depends on USGS 3DEP coverage
 
 ## Contributing
