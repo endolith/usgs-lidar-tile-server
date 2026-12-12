@@ -155,6 +155,23 @@ BUCKET_NAME = os.environ.get('S3_BUCKET_NAME', 'endolith-usgs-lidar-tiles')
 # Configuration constants
 TILE_EXPANSION_FACTOR = 0.2  # 20% expansion for seamless tiles (adjust as needed)
 
+# Slippy-map tile size used to choose DSM / EPT sampling. This is the length,
+# in pixels, the surface is sampled across; keeping the DSM cell equal to one
+# sample per pixel keeps overview tiles small instead of gigapixel rasters.
+TILE_PNG_PX = 512
+# Zoom range for on-demand tiles. Below MIN_TILE_ZOOM the overview pyramid
+# serves; above MAX_TILE_ZOOM there is no data to justify the enlargement.
+MIN_TILE_ZOOM = 14
+MAX_TILE_ZOOM = 19
+# Finest zoom that reads the full EPT octree. Lower zooms request a sparse
+# octree depth so each tile stays tractable (GitHub issues #8 and #36).
+FULL_DETAIL_TILE_ZOOM = 18
+# DSM cell used at FULL_DETAIL_TILE_ZOOM and above. The detailed zooms were
+# already served with this fixed cell (and a 5 px high-pass sigma); keeping it
+# here leaves z18/z19 tiles visually unchanged instead of quietly resampling
+# them at a finer cell than before.
+DETAIL_DSM_RESOLUTION_M = 0.5
+
 # Common headers for tile responses
 # Cache for 24 hours during development
 # TODO: change to 'public, max-age=31536000' (1 year) for production
@@ -721,6 +738,50 @@ possible). If you perform such tests, please let us know what you find!
 """
 
 
+def tile_max_side_meters_3857(x, y, zoom):
+    """Longer Web Mercator edge of the tile, in meters (EPT / DSM use EPSG:3857)."""
+    b = mercantile.xy_bounds(x, y, zoom)
+    return max(b.right - b.left, b.top - b.bottom)
+
+
+def dsm_and_ept_resolution_m(x, y, zoom, tile_px=TILE_PNG_PX):
+    """
+    Ground sampling distance for the DSM grid and matching EPT octree spacing.
+
+    PDAL readers.ept `resolution` is a minimum voxel edge length in CRS units
+    (meters for 3857): larger values walk shallower in the octree and return
+    fewer points (issue #8). writers.gdal `resolution` sets DSM cell size; we
+    align it to ~one cell per output pixel so overview tiles are not gigapixel
+    rasters of full-density LiDAR.
+
+    At FULL_DETAIL_TILE_ZOOM and above we keep the prior behavior: the finest
+    octree (`0` = full) *and* the historical DETAIL_DSM_RESOLUTION_M cell, so
+    the detailed zooms already served are rendered exactly as before. Below it
+    the DSM cell and octree depth both follow the tile span.
+    """
+    if zoom >= FULL_DETAIL_TILE_ZOOM:
+        return DETAIL_DSM_RESOLUTION_M, 0.0
+    span_m = tile_max_side_meters_3857(x, y, zoom)
+    dsm_m = span_m / float(tile_px)
+    pc_m = max(dsm_m * 0.65, 0.12)
+    return dsm_m, pc_m
+
+
+def high_pass_sigma_px(dsm_resolution_m, ref_gsd_m=DETAIL_DSM_RESOLUTION_M):
+    """
+    Gaussian high-pass sigma in pixels for a given DSM cell size.
+
+    A fixed pixel sigma removes only short ground wavelengths when cells are
+    large, which makes overview tiles look flat (issue #36). Scaling sigma with
+    the square root of the cell, referenced to the detail cell, keeps the
+    low-pass cutoff at a similar ground wavelength across zooms and yields the
+    historical 5 px at DETAIL_DSM_RESOLUTION_M. Clamped so the kernel stays
+    inside the expanded fetch buffer and never collapses to noise.
+    """
+    sigma_px = 5.0 * (float(dsm_resolution_m) / ref_gsd_m) ** 0.5
+    return float(np.clip(sigma_px, 4.0, 26.0))
+
+
 def tile_to_aoi(zoom, x, y, expand_factor=0.1):
     """
     Convert tile coordinates to AOI polygon, optionally expanded for filtering.
@@ -758,6 +819,13 @@ def get_3dep_data(zoom, x, y, grid_method, tile_logger):
 
     reclassify = False
 
+    # Derive the DSM cell and EPT octree spacing from the tile span so that
+    # low zooms request sparse data instead of the full point cloud.
+    dsm_resolution_m, pointcloud_resolution = dsm_and_ept_resolution_m(
+        x, y, zoom)
+    tile_logger.info(f"DSM cell={dsm_resolution_m:.3f} m, "
+                     f"EPT resolution={pointcloud_resolution:.3f} m")
+
     # Get expanded AOI for data fetching (to avoid edge effects in filtering)
     # We'll fetch data from a larger area, then crop back to the original tile
     AOI_EPSG3857_expanded = tile_to_aoi(zoom, x, y, expand_factor=TILE_EXPANSION_FACTOR)
@@ -784,7 +852,7 @@ def get_3dep_data(zoom, x, y, grid_method, tile_logger):
     # If no intersecting polygons, return None
     if not intersecting_polys:
         tile_logger.warning("No data available for this region")
-        return None, None
+        return None, None, None
 
     # add intersecting 3DEP polygon(s) to the map
     usgs_3dep_datasets = []
@@ -807,10 +875,15 @@ def get_3dep_data(zoom, x, y, grid_method, tile_logger):
     # edge length in CRS units (metres here). Larger values descend less deeply
     # and return fewer points. Point count does not scale linearly with
     # resolution because local topography and vegetation change the octree
-    # depth. 0 requests the finest level.
-    pointcloud_resolution = 0.0  # This should get all points?
-    tile_logger.debug('Using full resolution with approximately '
-                      f'{int(num_pts_est):,} points.')
+    # depth. 0 requests the finest level, which FULL_DETAIL_TILE_ZOOM and above
+    # still use.
+    if pointcloud_resolution > 0:
+        tile_logger.debug(
+            f'Using EPT resolution {pointcloud_resolution:.3f} m for '
+            f'an estimated {int(num_pts_est):,} full-density points.')
+    else:
+        tile_logger.debug('Using full resolution with approximately '
+                          f'{int(num_pts_est):,} points.')
 
     # Use /tmp for Lambda ephemeral storage, or local paths for development
     # TODO: This should probably be a parameter instead
@@ -901,11 +974,10 @@ def get_3dep_data(zoom, x, y, grid_method, tile_logger):
     tile_logger.debug("Done with point cloud pipeline")
 
     # Create DSM pipeline - use expanded AOI for bounds to get extra context
-    dsm_resolution = 0.5  # TODO: Vary with point cloud resolution?
     with timed("DSM pipeline configuration", tile_logger):
         dsm_pipeline = make_DEM_pipeline(
             AOI_EPSG3857_expanded, usgs_3dep_datasets, pointcloud_resolution,
-            dsm_resolution, filterNoise=False, reclassify=reclassify, savePointCloud=False,
+            dsm_resolution_m, filterNoise=False, reclassify=reclassify, savePointCloud=False,
             outCRS=3857, pc_outName=pc_filename[:-4], pc_outType='laz',
             demType='dsm', gridMethod=grid_method,
             dem_outName=dsm_filename[:-4], dem_outExt='tif', driver="GTiff")
@@ -987,7 +1059,7 @@ def get_3dep_data(zoom, x, y, grid_method, tile_logger):
         "grid_method": grid_method
     }
 
-    return dsm, metadata
+    return dsm, metadata, dsm_resolution_m
 
 
 """
@@ -1043,7 +1115,16 @@ To cite this notebook:  Speed, C., Beckley, M., Crosby, C., & Nandigam, V. (2022
 """
 
 
-def process_dsm(dsm, zoom, x, y, tile_logger):
+def process_dsm(dsm, zoom, x, y, tile_logger, dsm_resolution_m):
+    """
+    High-pass emphasis (DSM minus Gaussian low-pass) for subtle relief in iD.
+
+    `sigma` is in pixels (scipy.ndimage.gaussian_filter). When DSM cells are
+    large (zoomed out), a fixed pixel sigma removes only very short wavelengths
+    in ground meters, so the residual looks flat (issue #36). Scale sigma with
+    ground sample distance so the low-pass cutoff moves to a longer wavelength
+    at overview zooms.
+    """
     tile_logger.info("process_dsm started")
 
     # Handle NaN or masked values in DSM
@@ -1051,8 +1132,8 @@ def process_dsm(dsm, zoom, x, y, tile_logger):
 
     # Apply a Gaussian filter to smooth the DSM
     with timed("Gaussian filter", tile_logger):
-        sigma = 5  # Adjust sigma to control the degree of smoothing
-        smoothed_dsm = gaussian_filter(dsm_filled, sigma=sigma)
+        sigma_px = high_pass_sigma_px(dsm_resolution_m)
+        smoothed_dsm = gaussian_filter(dsm_filled, sigma=sigma_px)
 
         # Subtract the smoothed DSM from the original DSM to apply a high-pass filter
         high_pass_dsm = dsm_filled - smoothed_dsm
@@ -1156,9 +1237,12 @@ def generate_tile(grid_method, zoom, x, y):
     tile_logger.process = process.__get__(tile_logger, type(tile_logger))
     tile_logger.info("generate_tile started")
 
-    # TODO: Support lower zoom levels (but far more LIDAR data to deal with)
-    if zoom not in {18, 19}:
-        return None, "Zoom level not supported", 400
+    # Low zooms are served from the overview pyramid; zooms below
+    # MIN_TILE_ZOOM would otherwise try to rasterize the whole point cloud.
+    if zoom < MIN_TILE_ZOOM or zoom > MAX_TILE_ZOOM:
+        return (None,
+                f"Zoom level not supported (use {MIN_TILE_ZOOM}-{MAX_TILE_ZOOM})",
+                400)
 
     tile_filename = get_tile_filename(grid_method, zoom, x, y)
     tile_logger.info(f"Checking for existing tile: {tile_filename}")
@@ -1170,7 +1254,7 @@ def generate_tile(grid_method, zoom, x, y):
 
     # Process tile directly
     tile_logger.info("No existing tile, fetching LIDAR data")
-    dsm, meta_dict = get_3dep_data(zoom, x, y, grid_method, tile_logger)
+    dsm, meta_dict, dsm_resolution_m = get_3dep_data(zoom, x, y, grid_method, tile_logger)
 
     # Check if we got any data
     if dsm is None or dsm.size == 0:
@@ -1189,7 +1273,7 @@ def generate_tile(grid_method, zoom, x, y):
 
     tile_logger.info("Processing image")
     with timed("Image processing", tile_logger):
-        high_pass_dsm = process_dsm(dsm, zoom, x, y, tile_logger)
+        high_pass_dsm = process_dsm(dsm, zoom, x, y, tile_logger, dsm_resolution_m)
 
     with timed("Tile save", tile_logger):
         tile_filename = save_tile_jpg(high_pass_dsm, zoom, x, y, grid_method, tile_logger, 256)
