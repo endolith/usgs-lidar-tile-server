@@ -155,15 +155,16 @@ BUCKET_NAME = os.environ.get('S3_BUCKET_NAME', 'endolith-usgs-lidar-tiles')
 # Configuration constants
 TILE_EXPANSION_FACTOR = 0.2  # 20% expansion for seamless tiles (adjust as needed)
 
-# Common headers for tile responses
-# Cache for 24 hours during development
-# TODO: change to 'public, max-age=31536000' (1 year) for production
-# since LIDAR data is static and won't change
+# Common headers for tile responses.
+# Generated tiles rarely change, but new USGS surveys can add coverage, so this
+# is a long TTL rather than "forever": expiring tiles when a survey is added is a
+# separate task. Tiles with no data use a shorter TTL (see the 302 below) because
+# those are the ones a new survey most often fills in.
 TILE_HEADERS = {
     'Access-Control-Allow-Origin': '*',
     'Access-Control-Allow-Methods': 'GET, OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type',
-    'Cache-Control': 'public, max-age=86400'  # Cache for 24 hours
+    'Cache-Control': 'public, max-age=31536000'  # Cache for 1 year
 }
 
 # Basic headers for error responses (no caching, just CORS)
@@ -1204,7 +1205,8 @@ def save_tile_to_s3(tile_data, key):
         Bucket=BUCKET_NAME,
         Key=key,
         Body=tile_data,
-        ContentType='image/jpeg'
+        ContentType='image/jpeg',
+        CacheControl='public, max-age=31536000'  # Cache for 1 year
     )
 
 
@@ -1292,9 +1294,12 @@ def lambda_handler(event, context):
                     'statusCode': 302,
                     'body': '',
                     'headers': {
+                        # A tile with no data can gain coverage when a new USGS
+                        # survey is added, so it must not inherit the year-long TTL
+                        # below. Keep this after **TILE_HEADERS so it wins.
+                        **TILE_HEADERS,
                         'Location': no_data_url,
                         'Cache-Control': 'public, max-age=86400',  # Cache for 24 hours
-                        **TILE_HEADERS
                     }
                 }
             else:
