@@ -2,7 +2,9 @@ import base64
 import json
 from pathlib import Path
 
+import numpy as np
 import pytest
+import xarray as xr
 from shapely.geometry import box
 
 
@@ -211,6 +213,47 @@ def test_make_dem_pipeline_dtm_adds_ground_filter(generator):
         for stage in stages
     )
     assert stages[-1]["type"] == "writers.gdal"
+
+
+def test_fill_dsm_nodata_interpolates_smooth_surface(generator):
+    rows, cols = np.mgrid[0:7, 0:7]
+    elevation = 1000.0 + 100.0 * rows + 30.0 * cols
+    values = elevation.astype(float).copy()
+    values[1, 1] = np.nan
+
+    filled = generator._fill_dsm_nodata(xr.DataArray(values))
+
+    assert filled.values[1, 1] == pytest.approx(elevation[1, 1], abs=1e-4)
+    assert abs(filled.values[1, 1] - np.nanmean(values)) > 100
+
+
+def test_fill_dsm_nodata_uses_nearest_valid_when_cubic_fails(generator):
+    values = np.full((4, 4), np.nan)
+    values[1, 2] = 42.0
+
+    filled = generator._fill_dsm_nodata(xr.DataArray(values))
+
+    np.testing.assert_allclose(filled.values, 42.0)
+
+
+def test_fill_dsm_nodata_uses_nearest_valid_outside_cubic_hull(generator):
+    rows, cols = np.mgrid[0:4, 0:4]
+    elevation = 100.0 + 10.0 * rows + cols
+    values = np.full((4, 4), np.nan)
+    values[:2, :2] = elevation[:2, :2]
+
+    filled = generator._fill_dsm_nodata(xr.DataArray(values))
+
+    assert filled.values[0, 3] == pytest.approx(elevation[0, 1])
+    assert filled.values[3, 3] == pytest.approx(elevation[1, 1])
+
+
+def test_fill_dsm_nodata_leaves_all_valid_or_all_nodata_unchanged(generator):
+    valid = xr.DataArray(np.arange(9, dtype=float).reshape(3, 3))
+    nodata = xr.DataArray(np.full((3, 3), np.nan))
+
+    assert generator._fill_dsm_nodata(valid) is valid
+    assert generator._fill_dsm_nodata(nodata) is nodata
 
 
 def test_make_dem_pipeline_rejects_unknown_dem_type(generator):
