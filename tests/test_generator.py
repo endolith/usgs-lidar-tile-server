@@ -1,5 +1,6 @@
 import base64
 import json
+import math
 from pathlib import Path
 
 import pytest
@@ -44,6 +45,110 @@ def test_ground_area_m2_removes_web_mercator_stretch(generator):
     assert ground_area / mercator_area == pytest.approx(0.5, rel=0.03)
 
 
+@pytest.mark.parametrize(
+    ("density_pts_m2", "expected_cell_m"),
+    [
+        (0, float("inf")),
+        (-1, float("inf")),
+        (2, 1.0),
+        (8, 0.5),
+    ],
+)
+def test_density_cell_m_holds_two_returns_per_cell(
+    generator, density_pts_m2, expected_cell_m
+):
+    cell_m = generator.density_cell_m(density_pts_m2)
+
+    if math.isinf(expected_cell_m):
+        assert math.isinf(cell_m)
+    else:
+        assert cell_m == pytest.approx(expected_cell_m)
+
+
+def test_tile_density_sums_overlapping_dataset_densities(generator):
+    import mercantile
+
+    tile = mercantile.tile(-97.0, 35.0, 10)
+    bounds = mercantile.bounds(tile.x, tile.y, tile.z)
+    footprint = box(bounds.west, bounds.south, bounds.east, bounds.north)
+    footprint_area = generator.ground_area_m2(footprint)
+    densities = (4.0, 2.5)
+    datasets = [
+        (
+            f"dataset-{index}",
+            footprint,
+            "https://example.invalid/ept.json",
+            0,
+            density * footprint_area,
+        )
+        for index, density in enumerate(densities)
+    ]
+
+    assert generator.tile_density_pts_m2(
+        tile.z, tile.x, tile.y, datasets
+    ) == pytest.approx(sum(densities))
+    assert generator.tile_density_pts_m2(tile.z, tile.x, tile.y, []) == 0.0
+
+
+def test_dsm_and_ept_resolution_m_uses_one_sample_per_output_pixel(generator):
+    x, y, zoom = 77030, 97566, 18
+    span_m = generator.tile_max_side_meters_3857(x, y, zoom)
+    expected_dsm_m = span_m / generator.TILE_PNG_PX
+
+    dsm_m, pc_m = generator.dsm_and_ept_resolution_m(x, y, zoom, 0)
+
+    assert dsm_m == pytest.approx(expected_dsm_m)
+    assert pc_m == pytest.approx(max(expected_dsm_m * 0.65, 0.12))
+
+
+def test_dsm_and_ept_resolution_m_uses_density_limited_cell(generator):
+    x, y, zoom = 77030, 97566, 18
+    density_pts_m2 = 0.5
+    cos_lat = math.cos(
+        math.radians(generator.tile_center_latitude(x, y, zoom))
+    )
+    span_m = generator.tile_max_side_meters_3857(x, y, zoom)
+    pixel_ground_m = span_m * cos_lat / generator.TILE_PNG_PX
+    max_ground_m = span_m * cos_lat / generator.MIN_DSM_CELLS_PER_TILE
+    density_ground_m = generator.density_cell_m(density_pts_m2)
+    expected_dsm_m = density_ground_m / cos_lat
+
+    assert pixel_ground_m < density_ground_m < max_ground_m
+    dsm_m, pc_m = generator.dsm_and_ept_resolution_m(
+        x, y, zoom, density_pts_m2
+    )
+
+    assert dsm_m == pytest.approx(expected_dsm_m)
+    assert pc_m == pytest.approx(max(expected_dsm_m * 0.65, 0.12))
+
+
+def test_dsm_and_ept_resolution_m_caps_sparse_density_cell(generator):
+    x, y, zoom = 77030, 97566, 18
+    cos_lat = math.cos(
+        math.radians(generator.tile_center_latitude(x, y, zoom))
+    )
+    span_m = generator.tile_max_side_meters_3857(x, y, zoom)
+    max_ground_m = span_m * cos_lat / generator.MIN_DSM_CELLS_PER_TILE
+    expected_dsm_m = max_ground_m / cos_lat
+
+    assert generator.density_cell_m(1e-9) > max_ground_m
+    dsm_m, pc_m = generator.dsm_and_ept_resolution_m(
+        x, y, zoom, 1e-9
+    )
+
+    assert dsm_m == pytest.approx(expected_dsm_m)
+    assert pc_m == pytest.approx(max(expected_dsm_m * 0.65, 0.12))
+
+
+def test_high_pass_sigma_px_scales_with_dsm_cell_and_clamps(generator):
+    assert generator.high_pass_sigma_px(
+        generator.DETAIL_DSM_RESOLUTION_M
+    ) == pytest.approx(5.0)
+    assert generator.high_pass_sigma_px(2.0) == pytest.approx(10.0)
+    assert generator.high_pass_sigma_px(0.01) == pytest.approx(4.0)
+    assert generator.high_pass_sigma_px(100.0) == pytest.approx(26.0)
+
+
 def test_tile_to_aoi_matches_mercator_bounds_without_expansion(generator):
     import mercantile
 
@@ -70,13 +175,13 @@ def test_get_tile_filename_uses_local_or_lambda_base(generator, monkeypatch, tmp
 
     assert (
         generator.get_tile_filename("min", 18, 77030, 97566)
-        == "./min/18/77030/97566.jpg"
+        == "./v2/min/18/77030/97566.jpg"
     )
 
     monkeypatch.setenv("AWS_LAMBDA_FUNCTION_NAME", "test-function")
     assert (
         generator.get_tile_filename("min", 18, 77030, 97566)
-        == "/tmp/min/18/77030/97566.jpg"
+        == "/tmp/v2/min/18/77030/97566.jpg"
     )
 
 
@@ -183,6 +288,34 @@ def test_make_dem_pipeline_configures_dsm_writer(generator):
             "COMPRESS=LZW,TILED=YES,blockxsize=256,blockysize=256,"
             "COPY_SRC_OVERVIEWS=YES"
         ),
+    }
+
+
+def test_make_dem_pipeline_reads_cached_point_cloud_instead_of_ept(generator):
+    pipeline = generator.make_DEM_pipeline(
+        EXTENT_3857,
+        ["dataset-a"],
+        pc_resolution=0.65,
+        dem_resolution=0.5,
+        filterNoise=False,
+        reclassify=False,
+        savePointCloud=False,
+        demType="dsm",
+        gridMethod="min",
+        dem_outName="tile",
+        dem_outExt="tif",
+        pc_input_filename="cached/tile.laz",
+    )
+
+    stages = pipeline["pipeline"]
+    assert stages[0] == {
+        "type": "readers.las",
+        "filename": "cached/tile.laz",
+    }
+    assert all(stage["type"] != "readers.ept" for stage in stages)
+    assert stages[1] == {
+        "type": "filters.reprojection",
+        "out_srs": "EPSG:3857",
     }
 
 

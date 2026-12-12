@@ -114,7 +114,7 @@ Invalid tile URL handling (CloudFront Function) is configured in **Step 6**.
 
 Source: `tileRequestValidator.js` in this repo.
 
-**Behavior:** Malformed tile paths and unsupported zoom levels → **404** (JSON body). Bare grid-method paths (`/min`, `/min/`, `/max`, …) → **302** to `/`. Supported zoom levels: **18** and **19**.
+**Behavior:** Malformed tile paths and unsupported zoom levels → **404** (JSON body). Bare grid-method paths (`/min`, `/min/`, `/max`, …) → **302** to `/`. Supported zoom levels: **0** through **19**.
 
 **Setup:**
 
@@ -209,6 +209,6 @@ Before deploying, test locally using the Runtime Interface Emulator:
 Use your CloudFront domain. Examples:
 
 - Valid: `https://your-cloudfront-domain.cloudfront.net/min/19/77030/97566.jpg`
-- Invalid zoom (404 at edge): `https://your-cloudfront-domain.cloudfront.net/min/17/77030/97566.jpg`
+- Invalid zoom (404 at edge): `https://your-cloudfront-domain.cloudfront.net/min/20/77030/97566.jpg`
 
 Tile URL format: `https://your-cloudfront-domain.cloudfront.net/{grid_method}/{zoom}/{x}/{y}.jpg`
