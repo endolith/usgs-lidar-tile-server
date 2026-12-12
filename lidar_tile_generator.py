@@ -72,10 +72,78 @@ import json
 import logging
 import os
 import pickle
+import stat
 import sys
+import tempfile
 import time
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+
+# Matplotlib needs writable config and fontconfig cache directories. In
+# serverless environments $HOME is often missing or read-only, so matplotlib
+# falls back to a random temp dir (warning, issue #39) and fontconfig logs
+# "No writable cache directories" (issue #40). Point both at a directory we
+# control, without overriding values the environment already set.
+def _private_cache_root():
+    """A per-user cache dir in the temp dir that others cannot pre-own.
+
+    The OS temp dir is world-writable, so a fixed path can be created ahead of
+    time by another user, e.g. with a `matplotlib/matplotlibrc` that flips
+    `image.origin` and reorients every tile. Reuse the fixed path only when it
+    is already ours and not group/other-writable; otherwise make a fresh 0700
+    directory that cannot be squatted on.
+    """
+    root = os.path.join(tempfile.gettempdir(), "usgs-lidar-tile-server")
+    if os.name != "posix":
+        # On Windows the temp dir is per-user and not world-writable.
+        os.makedirs(root, exist_ok=True)
+        return root
+    try:
+        os.makedirs(root, mode=0o700, exist_ok=True)
+        st = os.lstat(root)
+        if (stat.S_ISDIR(st.st_mode) and not stat.S_ISLNK(st.st_mode)
+                and st.st_uid == os.geteuid() and (st.st_mode & 0o022) == 0):
+            return root
+    except OSError:
+        pass
+    return tempfile.mkdtemp(prefix="usgs-lidar-tile-server-")
+
+
+def _usable_dir(path):
+    """Create `path` if needed and return whether it is writable and searchable."""
+    try:
+        os.makedirs(path, exist_ok=True)
+    except OSError:
+        return False
+    return os.path.isdir(path) and os.access(path, os.W_OK | os.X_OK)
+
+
+def _default_mpl_config_dir():
+    # Matplotlib's platformdirs default, computed without importing it. Only
+    # used as a writability probe; a wrong guess still means HOME is writable.
+    if sys.platform == "win32":
+        base = os.environ.get("APPDATA") or os.path.expanduser("~")
+    else:
+        base = (os.environ.get("XDG_CONFIG_HOME")
+                or os.path.join(os.path.expanduser("~"), ".config"))
+    return os.path.join(base, "matplotlib")
+
+
+if "XDG_CACHE_HOME" not in os.environ or "MPLCONFIGDIR" not in os.environ:
+    _cache_root = _private_cache_root()
+if "XDG_CACHE_HOME" not in os.environ:
+    os.environ["XDG_CACHE_HOME"] = _cache_root
+# Keep the user's own matplotlib config dir when it is usable, so a matplotlibrc
+# (including image.origin) still applies; only redirect when the default is
+# missing or read-only, which is the serverless case.
+if "MPLCONFIGDIR" not in os.environ and not _usable_dir(_default_mpl_config_dir()):
+    _mpl_dir = os.path.join(_cache_root, "matplotlib")
+    if _usable_dir(_mpl_dir):
+        os.environ["MPLCONFIGDIR"] = _mpl_dir
+    else:
+        logging.getLogger(__name__).warning(
+            "Could not create a writable matplotlib config dir; matplotlib "
+            "will fall back to a temporary directory.")
 
 import boto3
 import geopandas as gpd
