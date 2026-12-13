@@ -231,3 +231,7 @@ pointclouds/
 # Exception: Allow tiles/index.html to be tracked
 !tiles/index.html
 !tiles/no_data.jpg
+
+# aws-audit: maps redaction placeholders back to real resource ids
+aws-audit/redaction-map.json
+aws-audit/generated/
