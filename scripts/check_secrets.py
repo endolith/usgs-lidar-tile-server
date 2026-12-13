@@ -8,8 +8,13 @@ later scan is too late.
 
 Deliberately pattern-based and dependency-free: no network, no extra tools.
 It only catches high-signal shapes (AWS key IDs, private keys, GitHub/Slack/
-Google/Stripe tokens) to keep false positives low. Run with --no-verify to skip
-if a match is genuinely a placeholder.
+Google/Stripe tokens) to keep false positives low. An added value that is
+itself an obvious placeholder (e.g. AWS's AKIAIOSFODNN7EXAMPLE) is ignored;
+for a placeholder that does not contain such a token, run with --no-verify.
+
+The scan must see the bytes that are actually committed, so it disables
+textconv and external diff drivers: those would otherwise let a configured
+.gitattributes driver rewrite the staged content before we read it.
 """
 
 import re
@@ -26,38 +31,71 @@ PATTERNS = [
     ("Stripe secret key", re.compile(r"\bsk_live_[0-9A-Za-z]{24,}\b")),
 ]
 
-# Substrings that mark a value as a documented placeholder rather than a real
-# credential (e.g. AWS's AKIAIOSFODNN7EXAMPLE).
+# Substrings that mark a matched value itself as a documented placeholder
+# (e.g. AWS's AKIAIOSFODNN7EXAMPLE). Applied to the matched token, not the
+# whole line: surrounding prose like "sample upload" must not hide a real key.
 PLACEHOLDERS = ("example", "redacted", "placeholder", "dummy", "sample", "fake", "xxxx", "<your", "changeme", "****")
 
 HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
+# New-file header. --src-prefix/--dst-prefix force the b/ prefix regardless of
+# diff.noprefix, but accept its absence too.
+NEW_FILE = re.compile(r"^\+\+\+ (?:b/)?(.*)$")
 
 
-def main():
-    diff = subprocess.run(
-        ["git", "diff", "--cached", "--unified=0", "--no-color", "--diff-filter=ACM"],
-        capture_output=True, text=True, check=True,
-    ).stdout
+def _is_placeholder(value):
+    low = value.lower()
+    return any(p in low for p in PLACEHOLDERS)
 
+
+def find_secrets(diff):
+    """Yield (path, line number, pattern name) for credentials in a unified diff."""
     path = None
     new_line = 0
-    hits = []
+    in_header = False
     for line in diff.splitlines():
-        if line.startswith("+++ "):
-            path = line[6:] if line[6:] != "/dev/null" else None
+        if line.startswith("diff --git "):
+            in_header = True
+            path = None
+            new_line = 0
             continue
+        if in_header:
+            m = NEW_FILE.match(line)
+            if m:
+                path = None if m.group(1) == "/dev/null" else m.group(1)
+                continue
+            if not line.startswith("@@"):
+                # index/---/mode lines before the first hunk
+                continue
+            in_header = False
+            # fall through so the hunk header below sets new_line
+
         m = HUNK.match(line)
         if m:
             new_line = int(m.group(1))
             continue
-        if line.startswith("+") and not line.startswith("+++"):
-            if path and not any(p in line.lower() for p in PLACEHOLDERS):
+        # Inside a hunk every "+" line is added content, including one whose
+        # text itself starts with "++" (the patch line begins "+++").
+        if line.startswith("+"):
+            if path:
                 for name, pattern in PATTERNS:
-                    if pattern.search(line):
-                        hits.append((path, new_line, name))
+                    match = pattern.search(line)
+                    if match and not _is_placeholder(match.group(0)):
+                        yield path, new_line, name
                         break
             new_line += 1
 
+
+def main():
+    # --no-textconv/--no-ext-diff: scan the committed bytes, not a driver's
+    # rewrite. --src-prefix/--dst-prefix: stable paths even with diff.noprefix.
+    diff = subprocess.run(
+        ["git", "diff", "--cached", "--unified=0", "--no-color",
+         "--diff-filter=ACM", "--no-textconv", "--no-ext-diff",
+         "--src-prefix=a/", "--dst-prefix=b/"],
+        capture_output=True, text=True, check=True,
+    ).stdout
+
+    hits = list(find_secrets(diff))
     if hits:
         sys.stderr.write("Potential secret(s) in staged changes:\n")
         for path, lineno, name in hits:

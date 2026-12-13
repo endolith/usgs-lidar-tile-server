@@ -164,7 +164,7 @@ A commit hook blocks credentials from being committed locally, before they are p
 git config core.hooksPath .githooks
 ```
 
-`.githooks/pre-commit` runs `scripts/check_secrets.py` on the staged diff and refuses the commit if it finds an obvious credential (AWS key ID, private key, GitHub/Slack/Google/Stripe token). Use `git commit --no-verify` to bypass it for a placeholder. It scans only what you are about to commit, not existing history.
+`.githooks/pre-commit` runs `scripts/check_secrets.py` on the staged diff and refuses the commit if it finds an obvious credential (AWS key ID, private key, GitHub/Slack/Google/Stripe token). A value that is itself an obvious placeholder (e.g. AWS's `AKIAIOSFODNN7EXAMPLE`) is ignored; for any other placeholder use `git commit --no-verify`. It scans only what you are about to commit, not existing history, and reads the committed bytes directly (textconv and external diff drivers are disabled) so a configured driver cannot mask a key.
 
 ### File Structure
 
