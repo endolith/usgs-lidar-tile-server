@@ -224,13 +224,16 @@ __marimo__/
 *.pem
 
 # Project specific
-tiles/
+tiles/*
 dsms/
 pointclouds/
 
-# Exception: Allow tiles/index.html to be tracked
+# Exceptions: the static page, its placeholder tile and its images are tracked;
+# everything else under tiles/ is generated output
 !tiles/index.html
-!tiles/no_data.jpg
+# the page's own images live beside it at the bucket root; generated tiles
+# are always inside method/zoom/x/ subdirectories, so this cannot let them in
+!tiles/*.jpg
 
 # aws-audit: maps redaction placeholders back to real resource ids
 aws-audit/redaction-map.json
