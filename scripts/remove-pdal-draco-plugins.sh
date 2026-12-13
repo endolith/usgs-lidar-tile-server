@@ -36,6 +36,12 @@ shopt -s nullglob
 removed=0
 for libdir in "${prefix}/lib" "${prefix}/lib/pdal"; do
   [[ -d "${libdir}" ]] || continue
+  # Under nullglob an unreadable directory expands to nothing, which would
+  # masquerade as a clean no-op while the plugins stay behind.
+  if [[ ! -r "${libdir}" || ! -x "${libdir}" ]]; then
+    echo "Cannot search ${libdir}; refusing to report success." >&2
+    exit 1
+  fi
   for f in "${libdir}"/libpdal_plugin_*draco*.so "${libdir}"/libpdal_plugin_*draco*.dylib; do
     rm -f "${f}"
     removed=$((removed + 1))
