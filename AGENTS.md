@@ -7,7 +7,7 @@ These rules apply to anyone — human or agent — changing the code.
 ## Development environment
 
 - **Conda environment.** Dependencies come from `environment.yml` (env name `lidar`). PDAL must be installed through conda (`python-pdal`), **not** pip — it links native C++ libraries.
-- **No automated tests and no linter** are configured in this repository. Verify changes by running the code, e.g. invoking `process_dsm`/`generate_tile` on a sample raster, or the local Lambda harness described in `README.md` → *Local Testing* (`aws-lambda-rie` + `test_lambda_local.py`).
+- **No automated tests and no linter** are configured in this repository. Verify changes by running the code: `process_dsm` takes a sample raster, `generate_tile(grid_method, zoom, x, y)` takes a grid method and tile coordinates, or use the local Lambda harness described in `README.md` → *Local Testing* (`aws-lambda-rie` + `test_lambda_local.py`).
 - **Runs as an AWS Lambda** (`lambda_handler`). Lambda uses ephemeral storage, so the `__main__` block's directory creation is for local development only.
 
 ## Before writing code
