@@ -410,10 +410,9 @@
         // Initialize the map centered on Statue of Liberty
         var map = L.map('map').setView([40.6892, -74.0445], 18);
 
-        // Add a base map layer (CartoDB Positron - a free alternative that's more suitable for overlays)
-        L.tileLayer('https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png', {
+        // Add a base map layer (CARTO Positron basemap)
+        L.tileLayer('https://basemaps.cartocdn.com/rastertiles/light_all/{z}/{x}/{y}.png?key=cb1_5o78_1_1bcce4cd985a7ca4e9d2c330', {
             attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors © <a href="https://carto.com/attributions">CARTO</a>',
-            subdomains: 'abcd',
             maxZoom: 19
         }).addTo(map);
 
