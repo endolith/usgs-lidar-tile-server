@@ -188,68 +188,68 @@
       "bodyContains": "Unsupported zoom level"
     },
     "python": {
-      "statusCode": 400,
+      "statusCode": 404,
       "bodyContains": "Zoom level not supported"
     }
   },
   {
-    "name": "Root /min: CloudFront redirects to site root, Python returns 500",
+    "name": "Root /min: CloudFront redirects to site root, Python returns invalid zoom error",
     "url": "/min",
     "cloudfront": {
       "statusCode": 302,
       "location": "/"
     },
     "python": {
-      "statusCode": 500,
-      "bodyContains": "Internal server error"
+      "statusCode": 400,
+      "bodyContains": "Invalid zoom level"
     }
   },
   {
-    "name": "Root /min/: CloudFront redirects to site root, Python returns 500",
+    "name": "Root /min/: CloudFront redirects to site root, Python returns invalid zoom error",
     "url": "/min/",
     "cloudfront": {
       "statusCode": 302,
       "location": "/"
     },
     "python": {
-      "statusCode": 500,
-      "bodyContains": "Internal server error"
+      "statusCode": 400,
+      "bodyContains": "Invalid zoom level"
     }
   },
   {
-    "name": "Root /max/: CloudFront redirects to site root, Python returns 500",
+    "name": "Root /max/: CloudFront redirects to site root, Python returns invalid zoom error",
     "url": "/max/",
     "cloudfront": {
       "statusCode": 302,
       "location": "/"
     },
     "python": {
-      "statusCode": 500,
-      "bodyContains": "Internal server error"
+      "statusCode": 400,
+      "bodyContains": "Invalid zoom level"
     }
   },
   {
-    "name": "Root /idw: CloudFront redirects to site root, Python returns 500",
+    "name": "Root /idw: CloudFront redirects to site root, Python returns invalid zoom error",
     "url": "/idw",
     "cloudfront": {
       "statusCode": 302,
       "location": "/"
     },
     "python": {
-      "statusCode": 500,
-      "bodyContains": "Internal server error"
+      "statusCode": 400,
+      "bodyContains": "Invalid zoom level"
     }
   },
   {
-    "name": "Root /count/: CloudFront redirects to site root, Python returns 500",
+    "name": "Root /count/: CloudFront redirects to site root, Python returns invalid zoom error",
     "url": "/count/",
     "cloudfront": {
       "statusCode": 302,
       "location": "/"
     },
     "python": {
-      "statusCode": 500,
-      "bodyContains": "Internal server error"
+      "statusCode": 400,
+      "bodyContains": "Invalid zoom level"
     }
   },
   {
@@ -265,27 +265,27 @@
     }
   },
   {
-    "name": "Non-integer decimal zoom: CloudFront rejects, Python returns 500",
+    "name": "Non-integer decimal zoom: CloudFront rejects, Python returns invalid zoom error",
     "url": "/min/18.5/77154/98583.jpg",
     "cloudfront": {
       "statusCode": 404,
       "bodyContains": "Zoom level must be an integer"
     },
     "python": {
-      "statusCode": 500,
-      "bodyContains": "Internal server error"
+      "statusCode": 400,
+      "bodyContains": "Invalid zoom level"
     }
   },
   {
-    "name": "Non-numeric zoom: CloudFront rejects, Python returns 500",
+    "name": "Non-numeric zoom: CloudFront rejects, Python returns invalid zoom error",
     "url": "/min/abc/77154/98583.jpg",
     "cloudfront": {
       "statusCode": 404,
       "bodyContains": "Zoom level must be an integer"
     },
     "python": {
-      "statusCode": 500,
-      "bodyContains": "Internal server error"
+      "statusCode": 400,
+      "bodyContains": "Invalid zoom level"
     }
   },
   {
@@ -308,7 +308,7 @@
       "bodyContains": "Unsupported zoom level"
     },
     "python": {
-      "statusCode": 400,
+      "statusCode": 404,
       "bodyContains": "Zoom level not supported"
     }
   },
