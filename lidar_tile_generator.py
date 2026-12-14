@@ -924,6 +924,18 @@ def tile_to_aoi(zoom, x, y, expand_factor=0.1):
     return aoi_3857
 
 
+def tile_intersecting_polys(zoom, x, y):
+    """Dataset metadata for every footprint touching the tile's expanded AOI."""
+    aoi = tile_to_aoi(zoom, x, y, expand_factor=TILE_EXPANSION_FACTOR)
+    intersecting_polys = []
+    for i, geom in enumerate(geometries_EPSG3857):
+        if geom.intersects(aoi):
+            intersecting_polys.append(
+                (names[i], geometries_GCS[i], geometries_EPSG3857[i], urls[i],
+                 num_points[i]))
+    return intersecting_polys
+
+
 def get_3dep_data(zoom, x, y, grid_method, tile_logger):
     tile_logger.info("get_3dep_data started")
 
@@ -939,15 +951,11 @@ def get_3dep_data(zoom, x, y, grid_method, tile_logger):
     tile_logger.info(f"Original AOI bounds: {AOI_EPSG3857_original.bounds}")
 
     # Time the dataset intersection search
-    intersecting_polys = []
     with timed("Dataset intersection search", tile_logger):
-        for i, geom in enumerate(geometries_EPSG3857):
-            if geom.intersects(AOI_EPSG3857_expanded):
-                intersecting_polys.append(
-                    (names[i], geometries_GCS[i], geometries_EPSG3857[i], urls[i],
-                     num_points[i]))
-                tile_logger.info("Found intersecting dataset: "
-                                  f"{names[i]} with {num_points[i]:,} points")
+        intersecting_polys = tile_intersecting_polys(zoom, x, y)
+        for poly in intersecting_polys:
+            tile_logger.info("Found intersecting dataset: "
+                             f"{poly[0]} with {poly[4]:,} points")
 
     tile_logger.info(f"{len(intersecting_polys)} intersecting polys in "
                      "this region")
@@ -1355,12 +1363,29 @@ def generate_tile(grid_method, zoom, x, y):
     tile_logger.process = process.__get__(tile_logger, type(tile_logger))
     tile_logger.info("generate_tile started")
 
+    if not isinstance(zoom, int) or isinstance(zoom, bool) or zoom < 0:
+        return (None, "Invalid zoom level: must be a non-negative integer", 400)
+
     # Every supported zoom uses the same on-demand pipeline. Sampling gets
     # coarser at lower zooms, and cheap rejections avoid work outside the range.
     if zoom < MIN_TILE_ZOOM or zoom > MAX_TILE_ZOOM:
         return (None,
                 f"Zoom level not supported (use {MIN_TILE_ZOOM}-{MAX_TILE_ZOOM})",
-                400)
+                404)
+
+    # A tile has no renderable data above its density-limited max zoom. Return
+    # 404 rather than 400 so map clients keep showing the parent tile (#70).
+    intersecting_polys = tile_intersecting_polys(zoom, x, y)
+    tile_density = tile_density_pts_m2(zoom, x, y, intersecting_polys)
+    if tile_density > 0:
+        max_zoom = max_zoom_for_density(
+            tile_density, tile_center_latitude(x, y, zoom))
+        if zoom > max_zoom:
+            tile_logger.info(
+                f"Zoom {zoom} exceeds density-limited max zoom {max_zoom}")
+            return (None,
+                    f"Tile not available at zoom {zoom}: density supports up "
+                    f"to zoom {max_zoom}", 404)
 
     tile_filename = get_tile_filename(grid_method, zoom, x, y)
     tile_logger.info(f"Checking for existing tile: {tile_filename}")
@@ -1439,7 +1464,27 @@ def lambda_handler(event, context):
         # Extract parameters from API Gateway event
         path_params = event.get('pathParameters', {})
         grid_method = path_params.get('grid_method')
-        zoom = int(path_params.get('zoom'))
+        zoom_param = path_params.get('zoom')
+        try:
+            zoom = int(zoom_param)
+        except (TypeError, ValueError):
+            return {
+                'statusCode': 400,
+                'body': 'Invalid zoom level. Must be a non-negative integer.',
+                'headers': {
+                    'Content-Type': 'text/plain',
+                    **ERROR_HEADERS
+                }
+            }
+        if zoom < 0:
+            return {
+                'statusCode': 400,
+                'body': 'Invalid zoom level. Must be a non-negative integer.',
+                'headers': {
+                    'Content-Type': 'text/plain',
+                    **ERROR_HEADERS
+                }
+            }
         x = int(path_params.get('x'))
         y_with_ext = path_params.get('y')
 
