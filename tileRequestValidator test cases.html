@@ -234,6 +234,30 @@
     </div>
 
     <div class="card">
+        <h2>📉 Density-limited max zoom – should return 404 above it</h2>
+        <p class="expected">Well-formed zoom inside 0–19, so the CloudFront validator lets it reach the origin. The generator returns 404 when the tile is above its dataset density's max zoom; the parent tile can still load.</p>
+        <div class="test-group">
+            <h3>Sparse area (Rumney, zmax 17)</h3>
+            <div class="links">
+                <a class="test-link" href="https://dwd5050r2ul4y.cloudfront.net/min/18/78762/95520.jpg" target="_blank">/min/18/78762/95520.jpg (above zmax → 404)</a>
+            </div>
+        </div>
+        <div class="test-group">
+            <h3>Sparse area at its allowed zoom (Rumney, zmax 17)</h3>
+            <div class="links">
+                <a class="test-link" href="https://dwd5050r2ul4y.cloudfront.net/min/17/39381/47760.jpg" target="_blank">/min/17/39381/47760.jpg (at zmax → 200)</a>
+            </div>
+        </div>
+        <div class="test-group">
+            <h3>Dense area at its allowed zoom (The Trapps, zmax 18)</h3>
+            <div class="links">
+                <a class="test-link" href="https://dwd5050r2ul4y.cloudfront.net/min/18/77030/97566.jpg" target="_blank">/min/18/77030/97566.jpg (at zmax → 200)</a>
+                <a class="test-link" href="https://dwd5050r2ul4y.cloudfront.net/min/19/154060/195132.jpg" target="_blank">/min/19/154060/195132.jpg (above zmax → 404)</a>
+            </div>
+        </div>
+    </div>
+
+    <div class="card">
         <h2>🧪 Edge cases – malformed URLs</h2>
         <div class="test-group">
             <h3>Missing parts</h3>

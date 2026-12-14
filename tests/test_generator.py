@@ -450,3 +450,41 @@ def test_lambda_handler_redirects_uncached_tile_with_no_data(
     assert response["headers"]["Cache-Control"] == "public, max-age=86400"
     assert response["body"] == ""
     assert not (tmp_path / "min").exists()
+
+
+def test_generate_tile_returns_404_above_density_limited_zoom(
+    generator, monkeypatch, tmp_path
+):
+    """A well-formed zoom above the tile's density limit returns 404.
+
+    Map clients treat 400 as a malformed request and stop asking for the
+    tile; 404 lets them fall back to the parent tile. The gate runs before
+    the tile cache lookup, so even a cached tile above the limit is rejected,
+    while the zoom at the limit still serves the cached tile.
+    """
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(generator, "tile_intersecting_polys", lambda *args: [])
+    monkeypatch.setattr(generator, "tile_density_pts_m2", lambda *args: 1.0)
+    monkeypatch.setattr(
+        generator, "max_zoom_for_density", lambda density, latitude: 17
+    )
+    for zoom, x, y in ((17, 39381, 47760), (18, 77030, 97566)):
+        tile_path = Path(generator.get_tile_filename("min", zoom, x, y))
+        tile_path.parent.mkdir(parents=True, exist_ok=True)
+        tile_path.write_bytes(b"fake jpeg tile")
+
+    allowed_data, allowed_type, allowed_status = generator.generate_tile(
+        "min", 17, 39381, 47760
+    )
+    tile_data, message, status_code = generator.generate_tile(
+        "min", 18, 77030, 97566
+    )
+
+    assert allowed_data == b"fake jpeg tile"
+    assert allowed_type == "image/jpeg"
+    assert allowed_status == 200
+    assert tile_data is None
+    assert message == (
+        "Tile not available at zoom 18: density supports up to zoom 17"
+    )
+    assert status_code == 404

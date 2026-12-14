@@ -196,7 +196,7 @@ The `no_data.jpg` tile should be uploaded to the S3 bucket root and will be auto
 
 ## Limitations
 
-- **Zoom levels**: 0-19 (all zooms use the same on-demand pipeline; sampling gets coarser at lower zooms and is capped by the native LiDAR density)
+- **Zoom levels**: 0-19 (all zooms use the same on-demand pipeline; sampling gets coarser at lower zooms and is capped by the native LiDAR density). Above a tile's density-limited max zoom the server returns 404, so map clients keep showing the parent tile.
 - **Data availability**: Depends on USGS 3DEP coverage
 
 ## Contributing
