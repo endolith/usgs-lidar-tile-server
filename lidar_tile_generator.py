@@ -261,6 +261,21 @@ def gcs_to_proj(poly):
     return (user_poly_proj3857)
 
 
+def ground_area_m2(poly):
+    """Ground area of a lon/lat polygon in square metres.
+
+    Areas measured in EPSG:3857 (Web Mercator) are inflated by 1/cos²(latitude):
+    at 41.7°N a Web Mercator square metre is only ~0.56 m² on the ground. Point
+    counts are real points, so dividing by the Web Mercator area understates
+    density by cos²φ. Project to an equal-area CRS (EPSG:6933) first.
+    """
+    wgs84 = pyproj.CRS("EPSG:4326")
+    equal_area = pyproj.CRS("EPSG:6933")
+    project = pyproj.Transformer.from_crs(
+        wgs84, equal_area, always_xy=True).transform
+    return transform(project, poly).area
+
+
 def build_pdal_pipeline(extent_epsg3857, usgs_3dep_dataset_names,
                         pc_resolution, filterNoise=False, reclassify=False,
                         savePointCloud=True, outCRS=3857,
@@ -948,8 +963,9 @@ def get_3dep_data(zoom, x, y, grid_method, tile_logger):
     for poly in intersecting_polys:
         dataset_name = poly[0]
 
-        # Calculate density for this dataset
-        density = float(poly[4]) / poly[2].area if poly[2].area > 0 else 0
+        # Calculate density for this dataset (ground area, not Web Mercator)
+        area_m2 = ground_area_m2(poly[1])
+        density = float(poly[4]) / area_m2 if area_m2 > 0 else 0
         total_density += density
 
         source_info.append({
