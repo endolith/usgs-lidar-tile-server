@@ -70,13 +70,13 @@ def test_get_tile_filename_uses_local_or_lambda_base(generator, monkeypatch, tmp
 
     assert (
         generator.get_tile_filename("min", 18, 77030, 97566)
-        == "./min/18/77030/97566.jpg"
+        == "./v2/min/18/77030/97566.jpg"
     )
 
     monkeypatch.setenv("AWS_LAMBDA_FUNCTION_NAME", "test-function")
     assert (
         generator.get_tile_filename("min", 18, 77030, 97566)
-        == "/tmp/min/18/77030/97566.jpg"
+        == "/tmp/v2/min/18/77030/97566.jpg"
     )
 
 

@@ -70,6 +70,7 @@ For ease-of-use, it is suggested to launch and execute these notebooks on <a hre
 import base64
 import json
 import logging
+import math
 import os
 import pickle
 import sys
@@ -163,14 +164,31 @@ TILE_PNG_PX = 512
 # serves; above MAX_TILE_ZOOM there is no data to justify the enlargement.
 MIN_TILE_ZOOM = 14
 MAX_TILE_ZOOM = 19
-# Finest zoom that reads the full EPT octree. Lower zooms request a sparse
-# octree depth so each tile stays tractable (GitHub issues #8 and #36).
-FULL_DETAIL_TILE_ZOOM = 18
-# DSM cell used at FULL_DETAIL_TILE_ZOOM and above. The detailed zooms were
-# already served with this fixed cell (and a 5 px high-pass sigma); keeping it
-# here leaves z18/z19 tiles visually unchanged instead of quietly resampling
-# them at a finer cell than before.
+# Reference DSM cell for the high-pass sigma scaling. The detailed zooms were
+# served with this cell and a 5 px sigma; keeping it as the reference keeps
+# the sigma cutoff at the same ground wavelength across cell sizes.
 DETAIL_DSM_RESOLUTION_M = 0.5
+# A DSM cell should hold at least this many returns on average. Rendering
+# ladders showed one return per cell is dotty and ~2 is the first clean level
+# while keeping the most zoom (issue #69).
+DENSITY_POINTS_PER_CELL = 2
+# Keep the density-derived cell no larger than this fraction of the tile's
+# longer edge. writers.gdal with fixed bounds emits about span/resolution + 1
+# cells, so a cell wider than the expanded tile collapses the DSM to one cell;
+# squeeze() then removes the x/y dimensions and clipping fails. The bound only
+# affects extremely sparse overlaps, not ordinary tiles, whose density cell is
+# finer than one output pixel.
+MIN_DSM_CELLS_PER_TILE = 32
+# Equal-area CRS for ground densities and polygon areas. Web Mercator
+# (EPSG:3857) inflates area by 1/cos²(latitude).
+EQUAL_AREA_CRS = "EPSG:6933"
+# Metres per pixel at the equator on a 256-px slippy-map tile at zoom 0.
+EQUATOR_M_PER_PX = 156543.03392
+# Version prefix for local/Lambda tile, DSM and point-cloud caches so tiles
+# built at the old fixed cell are not reused. S3 tile keys are intentionally
+# not prefixed: the CloudFront S3 origin has an empty OriginPath, so request
+# paths map directly to unchanged keys.
+RESOLUTION_SCHEME = "v2"
 
 # Common headers for tile responses
 # Cache for 24 hours during development
@@ -744,25 +762,96 @@ def tile_max_side_meters_3857(x, y, zoom):
     return max(b.right - b.left, b.top - b.bottom)
 
 
-def dsm_and_ept_resolution_m(x, y, zoom, tile_px=TILE_PNG_PX):
+def tile_center_latitude(x, y, zoom):
+    """Geographic latitude of the tile centre, in degrees."""
+    bounds = mercantile.bounds(x, y, zoom)
+    return (bounds.north + bounds.south) / 2
+
+
+def _equal_area_transformer():
+    """Return a shapely transform from EPSG:4326 to EQUAL_AREA_CRS."""
+    return pyproj.Transformer.from_crs(
+        pyproj.CRS("EPSG:4326"), pyproj.CRS(EQUAL_AREA_CRS),
+        always_xy=True).transform
+
+
+def density_cell_m(density_pts_m2):
+    """Cell edge in ground metres holding DENSITY_POINTS_PER_CELL returns."""
+    if density_pts_m2 <= 0:
+        return float("inf")
+    return math.sqrt(DENSITY_POINTS_PER_CELL / float(density_pts_m2))
+
+
+def max_zoom_for_density(density_pts_m2, center_lat):
+    """Deepest zoom whose 256-px ground sample still covers a density cell."""
+    if density_pts_m2 <= 0:
+        return MIN_TILE_ZOOM
+    cos_lat = max(math.cos(math.radians(center_lat)), 1e-6)
+    gsd_limit = EQUATOR_M_PER_PX * cos_lat / density_cell_m(density_pts_m2)
+    max_zoom = math.floor(math.log2(gsd_limit))
+    return int(min(max(max_zoom, MIN_TILE_ZOOM), MAX_TILE_ZOOM))
+
+
+def tile_density_pts_m2(zoom, x, y, intersecting_polys):
+    """Estimate ground point density covering the unexpanded tile, pts/m².
+
+    Each intersected dataset contributes its average density times the fraction
+    of its footprint that overlaps the tile. Areas are measured in the
+    equal-area CRS EQUAL_AREA_CRS so Web Mercator area inflation does not bias
+    the estimate.
+    """
+    if not intersecting_polys:
+        return 0.0
+    to_equal_area = _equal_area_transformer()
+    bounds = mercantile.bounds(x, y, zoom)
+    tile_geom = transform(
+        to_equal_area, box(bounds.west, bounds.south, bounds.east, bounds.north))
+    tile_area = tile_geom.area
+    if tile_area <= 0:
+        return 0.0
+    density_sum = 0.0
+    for poly in intersecting_polys:
+        footprint = transform(to_equal_area, poly[1])
+        dataset_area = footprint.area
+        if dataset_area <= 0:
+            continue
+        overlap_area = footprint.intersection(tile_geom).area
+        if overlap_area <= 0:
+            continue
+        density_sum += float(poly[4]) * overlap_area / dataset_area
+    return density_sum / tile_area
+
+
+def dsm_and_ept_resolution_m(x, y, zoom, density_pts_m2, tile_px=TILE_PNG_PX):
     """
     Ground sampling distance for the DSM grid and matching EPT octree spacing.
 
     PDAL readers.ept `resolution` is a minimum voxel edge length in CRS units
     (meters for 3857): larger values walk shallower in the octree and return
-    fewer points (issue #8). writers.gdal `resolution` sets DSM cell size; we
-    align it to ~one cell per output pixel so overview tiles are not gigapixel
-    rasters of full-density LiDAR.
+    fewer points (issue #8). writers.gdal `resolution` sets DSM cell size.
+    Both are in EPSG:3857 units, so a ground cell is divided by cos(latitude)
+    before being handed to PDAL.
 
-    At FULL_DETAIL_TILE_ZOOM and above we keep the prior behavior: the finest
-    octree (`0` = full) *and* the historical DETAIL_DSM_RESOLUTION_M cell, so
-    the detailed zooms already served are rendered exactly as before. Below it
-    the DSM cell and octree depth both follow the tile span.
+    The ground cell is the coarser of one output pixel (tile span / tile_px)
+    and the density-limited cell holding DENSITY_POINTS_PER_CELL returns
+    (issue #69). Because the cell is never finer than the output pixel, the
+    DSM is never larger than the tile render needs and low zooms request sparse
+    octree depths instead of full point clouds.
+
+    The density cell is capped at MIN_DSM_CELLS_PER_TILE cells across the tile
+    so a dataset overlapping only a sliver cannot collapse the raster to one
+    cell (whose missing x/y dimensions break squeeze() and clipping).
     """
-    if zoom >= FULL_DETAIL_TILE_ZOOM:
-        return DETAIL_DSM_RESOLUTION_M, 0.0
+    center_lat = tile_center_latitude(x, y, zoom)
+    cos_lat = math.cos(math.radians(center_lat))
     span_m = tile_max_side_meters_3857(x, y, zoom)
-    dsm_m = span_m / float(tile_px)
+    ground_cell = span_m * cos_lat / float(tile_px)
+    if density_pts_m2 > 0:
+        max_ground_cell = span_m * cos_lat / MIN_DSM_CELLS_PER_TILE
+        ground_cell = max(ground_cell,
+                          min(density_cell_m(density_pts_m2),
+                              max_ground_cell))
+    dsm_m = ground_cell / cos_lat
     pc_m = max(dsm_m * 0.65, 0.12)
     return dsm_m, pc_m
 
@@ -819,13 +908,6 @@ def get_3dep_data(zoom, x, y, grid_method, tile_logger):
 
     reclassify = False
 
-    # Derive the DSM cell and EPT octree spacing from the tile span so that
-    # low zooms request sparse data instead of the full point cloud.
-    dsm_resolution_m, pointcloud_resolution = dsm_and_ept_resolution_m(
-        x, y, zoom)
-    tile_logger.info(f"DSM cell={dsm_resolution_m:.3f} m, "
-                     f"EPT resolution={pointcloud_resolution:.3f} m")
-
     # Get expanded AOI for data fetching (to avoid edge effects in filtering)
     # We'll fetch data from a larger area, then crop back to the original tile
     AOI_EPSG3857_expanded = tile_to_aoi(zoom, x, y, expand_factor=TILE_EXPANSION_FACTOR)
@@ -854,6 +936,18 @@ def get_3dep_data(zoom, x, y, grid_method, tile_logger):
         tile_logger.warning("No data available for this region")
         return None, None, None
 
+    # Choose the DSM cell and EPT octree spacing from the tile span and the
+    # density of the datasets covering this tile.
+    center_lat = tile_center_latitude(x, y, zoom)
+    tile_density = tile_density_pts_m2(zoom, x, y, intersecting_polys)
+    max_zoom = max_zoom_for_density(tile_density, center_lat)
+    dsm_resolution_m, pointcloud_resolution = dsm_and_ept_resolution_m(
+        x, y, zoom, tile_density)
+    tile_logger.info(f"Tile density={tile_density:.2f} pts/m2, "
+                     f"max zoom={max_zoom}, "
+                     f"DSM cell={dsm_resolution_m:.3f} m, "
+                     f"EPT resolution={pointcloud_resolution:.3f} m")
+
     # add intersecting 3DEP polygon(s) to the map
     usgs_3dep_datasets = []
     number_pts_est = []
@@ -875,15 +969,10 @@ def get_3dep_data(zoom, x, y, grid_method, tile_logger):
     # edge length in CRS units (metres here). Larger values descend less deeply
     # and return fewer points. Point count does not scale linearly with
     # resolution because local topography and vegetation change the octree
-    # depth. 0 requests the finest level, which FULL_DETAIL_TILE_ZOOM and above
-    # still use.
-    if pointcloud_resolution > 0:
-        tile_logger.debug(
-            f'Using EPT resolution {pointcloud_resolution:.3f} m for '
-            f'an estimated {int(num_pts_est):,} full-density points.')
-    else:
-        tile_logger.debug('Using full resolution with approximately '
-                          f'{int(num_pts_est):,} points.')
+    # depth.
+    tile_logger.debug(
+        f'Using EPT resolution {pointcloud_resolution:.3f} m for '
+        f'an estimated {int(num_pts_est):,} full-density points.')
 
     # Use /tmp for Lambda ephemeral storage, or local paths for development
     # TODO: This should probably be a parameter instead
@@ -892,8 +981,10 @@ def get_3dep_data(zoom, x, y, grid_method, tile_logger):
     else:
         base_path = '.'
 
-    pc_filename = f"{base_path}/pointclouds/{zoom}/{x}/{y}.laz"
-    dsm_filename = f"{base_path}/dsms/{grid_method}/{zoom}/{x}/{y}.tif"
+    pc_filename = (f"{base_path}/pointclouds/{RESOLUTION_SCHEME}/"
+                   f"{zoom}/{x}/{y}.laz")
+    dsm_filename = (f"{base_path}/dsms/{RESOLUTION_SCHEME}/{grid_method}/"
+                    f"{zoom}/{x}/{y}.tif")
 
     if os.path.exists(pc_filename):
         tile_logger.debug(f"Using existing point cloud data: {pc_filename}")
@@ -1031,14 +1122,12 @@ def get_3dep_data(zoom, x, y, grid_method, tile_logger):
     # Build metadata for EXIF embedding
     # -------------------------------------------------------------------
     source_info = []
-    total_density = 0.0
     for poly in intersecting_polys:
         dataset_name = poly[0]
 
         # Calculate density for this dataset (ground area, not Web Mercator)
         area_m2 = ground_area_m2(poly[1])
         density = float(poly[4]) / area_m2 if area_m2 > 0 else 0
-        total_density += density
 
         source_info.append({
             "name": dataset_name,
@@ -1053,7 +1142,8 @@ def get_3dep_data(zoom, x, y, grid_method, tile_logger):
 
     metadata = {
         "sources": source_info,
-        "density_pts_m2": round(total_density, 1),
+        "density_pts_m2": round(tile_density, 1),
+        "max_zoom": max_zoom,
         "z_range": [z_min, z_max],
         "z_median": z_median,
         "grid_method": grid_method
@@ -1182,9 +1272,9 @@ def get_tile_filename(grid_method, zoom, x, y):
     else:
         base_path = '.'
 
-    # Use folder structure that matches URL:
-    # http://server/{grid_method}/{zoom}/{x}/{y}.jpg
-    return f'{base_path}/{grid_method}/{zoom}/{x}/{y}.jpg'
+    # Local cache is versioned by resolution scheme; S3 keys keep matching the
+    # URL path http://server/{grid_method}/{zoom}/{x}/{y}.jpg
+    return f'{base_path}/{RESOLUTION_SCHEME}/{grid_method}/{zoom}/{x}/{y}.jpg'
 
 
 def save_tile_jpg(high_pass_dsm, zoom, x, y, grid_method, tile_logger, tile_size=256):
@@ -1473,6 +1563,7 @@ def embed_metadata_jpg(jpg_path: str, metadata: dict, tile_logger):
     lines.append("\nDetails:")
     lines.append(f"- GDAL Method: {metadata['grid_method']}")
     lines.append(f"- Avg Density: {metadata['density_pts_m2']} pts/m2")
+    lines.append(f"- Max Zoom: {metadata['max_zoom']}")
     # Format elevation statistics with consistent sign display
     # All values can be positive or negative (relative to sea level)
     zmin_str = f"{zmin:+.0f}m" if zmin >= 0 else f"{zmin:.0f}m"
