@@ -196,7 +196,7 @@ The `no_data.jpg` tile should be uploaded to the S3 bucket root and will be auto
 
 ## Limitations
 
-- **Zoom levels**: 14-19 (z14-17 sampled from the tile span, z18-19 at full detail)
+- **Zoom levels**: 14-19 (DSM cell and point sampling follow the tile span and its point density, so sparse areas use coarser cells and dense areas can resolve finer detail at z19)
 - **Data availability**: Depends on USGS 3DEP coverage
 
 ## Contributing
