@@ -86,6 +86,8 @@ function handler(event) {
 
         var zoom = parseInt(zoomSegment, 10);
         // Mirrors MIN_TILE_ZOOM..MAX_TILE_ZOOM in lidar_tile_generator.py.
+        // The generator also returns 404 above a tile's density-limited max
+        // zoom, which this validator cannot compute.
         if (zoom < 14 || zoom > 19) {
             console.log('Unsupported zoom: ' + zoom);
             return {

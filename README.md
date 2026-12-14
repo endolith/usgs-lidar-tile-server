@@ -196,7 +196,7 @@ The `no_data.jpg` tile should be uploaded to the S3 bucket root and will be auto
 
 ## Limitations
 
-- **Zoom levels**: 14-19 (DSM cell and point sampling follow the tile span and its point density, so sparse areas use coarser cells and dense areas can resolve finer detail at z19)
+- **Zoom levels**: 14-19 (DSM cell and point sampling follow the tile span and its point density, so sparse areas use coarser cells and dense areas can resolve finer detail at z19). Above a tile's density-limited max zoom the server returns 404, so map clients keep showing the parent tile.
 - **Data availability**: Depends on USGS 3DEP coverage
 
 ## Contributing
