@@ -8,6 +8,23 @@
 
 ## Testing Options
 
+### Fast offline unit tests
+
+The GitHub Actions `Tests` workflow runs these on every pull request and on pushes to `main`. It creates an isolated `lidar-test` environment from `environment-test.yml` (floating Python 3.11–3.13), distinct from the pinned `environment.yml` used for installed `lidar` environments. Either environment works for an offline run; it needs no Docker, AWS credentials, or network access after dependencies are installed (Python uses a tiny synthetic 3DEP cache):
+
+```bash
+# CI-style environment (uses environment-test.yml)
+micromamba create -n lidar-test -f environment-test.yml
+micromamba run -n lidar-test python -m pytest -q
+
+# Or an existing local lidar environment
+conda activate lidar
+python -m pip install -r requirements-dev.txt
+python -m pytest -q
+
+node --test tests/js/*.test.js
+```
+
 ### Option 1: Direct Python Testing (Recommended for Development)
 
 #### Prerequisites

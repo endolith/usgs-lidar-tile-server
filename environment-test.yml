@@ -1,0 +1,19 @@
+name: lidar-test
+channels:
+  - conda-forge
+dependencies:
+  - python>=3.11,<3.14
+  - gdal
+  - geopandas
+  - mercantile
+  - pyproj
+  - shapely
+  - numpy
+  - scipy
+  - requests
+  - matplotlib-base
+  - rioxarray
+  - boto3
+  - python-pdal
+  - piexif
+  - pytest
