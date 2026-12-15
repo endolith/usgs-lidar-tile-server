@@ -4,6 +4,12 @@ This repository is the USGS 3DEP LiDAR tile server: it downloads LiDAR point clo
 
 These rules apply to anyone — human or agent — changing the code.
 
+## Development environment
+
+- **Conda environment.** Dependencies come from `environment.yml` (env name `lidar`). PDAL must be installed through conda (`python-pdal`), not pip — it links native C++ libraries.
+- **Tests and lint.** CI runs the offline unit tests via `.github/workflows/tests.yml`: `python -m pytest -q` in a separate test environment and `node --test tests/js/*.test.js`. No linter is configured. Manual Lambda/container checks are in `LOCAL_TESTING.md`.
+- **Runtime.** Production runs as an AWS Lambda (`lambda_handler`); the `__main__` block and local filesystem paths are for local development.
+
 ## Before writing code
 
 - **Don't reinvent the wheel.** Check other branches, old PRs and issues, and upstream projects first. If a working implementation exists, port it instead of writing a second, weaker one. Attribute borrowed code and check its license.
