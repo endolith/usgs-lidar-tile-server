@@ -8,6 +8,17 @@
 
 ## Testing Options
 
+### Fast offline unit tests
+
+The GitHub Actions `Tests` workflow runs these on every pull request and on pushes to `main`. They need no Docker, AWS credentials, or network access (Python uses a tiny synthetic 3DEP cache):
+
+```bash
+conda activate lidar
+python -m pip install -r requirements-dev.txt
+python -m pytest -q
+node --test tests/js/*.test.js
+```
+
 ### Option 1: Direct Python Testing (Recommended for Development)
 
 #### Prerequisites
