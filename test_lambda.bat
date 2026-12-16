@@ -48,6 +48,7 @@ REM -p 9000:8080 maps host port 9000 to container port 8080 (RIE listens on 8080
 REM --entrypoint /aws-lambda/aws-lambda-rie overrides default entrypoint to use RIE
 REM    IMPORTANT: --entrypoint must come BEFORE the image name
 REM -e AWS_ACCESS_KEY_ID=... passes AWS credentials as environment variables
+REM -e AWS_SESSION_TOKEN forwards the token when temporary credentials are in use
 REM    Required because conda environment doesn't read mounted credential files properly
 REM -e AWS_DEFAULT_REGION=us-east-2 sets the AWS region
 REM -e CLOUDFRONT_DOMAIN=... sets CloudFront domain for no-data redirects
@@ -58,7 +59,7 @@ REM    Runs Python in the conda environment with the Lambda handler
 REM
 REM IMPORTANT: Replace the AWS credentials and CloudFront domain with your actual values
 REM You can also set these as environment variables and use %AWS_ACCESS_KEY_ID% etc.
-docker run -d --name lidar-tile-generator-container -v "%USERPROFILE%\.aws-lambda-rie:/aws-lambda" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie -e AWS_ACCESS_KEY_ID=%AWS_ACCESS_KEY_ID% -e AWS_SECRET_ACCESS_KEY=%AWS_SECRET_ACCESS_KEY% -e AWS_DEFAULT_REGION=us-east-2 -e CLOUDFRONT_DOMAIN=%CLOUDFRONT_DOMAIN% lidar-tile-generator conda run --no-capture-output -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler
+docker run -d --name lidar-tile-generator-container -v "%USERPROFILE%\.aws-lambda-rie:/aws-lambda" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie -e AWS_ACCESS_KEY_ID=%AWS_ACCESS_KEY_ID% -e AWS_SECRET_ACCESS_KEY=%AWS_SECRET_ACCESS_KEY% -e AWS_SESSION_TOKEN -e AWS_DEFAULT_REGION=us-east-2 -e CLOUDFRONT_DOMAIN=%CLOUDFRONT_DOMAIN% lidar-tile-generator conda run --no-capture-output -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler
 
 echo.
 echo Step 6: Waiting for container to start...

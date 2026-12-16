@@ -56,21 +56,30 @@ Invoke-WebRequest -OutFile "$env:USERPROFILE\.aws-lambda-rie\aws-lambda-rie" htt
 #### Step 2: Build the container
 
 ```bash
-docker build --platform linux/amd64 --provenance=false -t lidar-tile-generator .
+docker build --platform linux/amd64 --provenance=false --build-arg SERVER_VERSION="$(git rev-parse --short HEAD)" -t lidar-tile-generator .
 ```
+
+Build from a clean working tree so `SERVER_VERSION` matches the copied source.
 
 #### Step 3: Run with RIE (IMPORTANT: --entrypoint must come BEFORE image name)
 
 **CRITICAL: Pass AWS credentials as environment variables (required for conda environment)**
 
 ```powershell
-# Use environment variables for AWS credentials (required for conda environments)
-docker run -d -v "$env:USERPROFILE\.aws-lambda-rie:/aws-lambda" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie -e AWS_ACCESS_KEY_ID=your_access_key_id -e AWS_SECRET_ACCESS_KEY=your_secret_access_key -e AWS_DEFAULT_REGION=us-east-2 -e CLOUDFRONT_DOMAIN=your-cloudfront-domain.cloudfront.net lidar-tile-generator conda run -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler
+# Set these in the host shell before running docker; use AWS_SESSION_TOKEN for temporary credentials
+$env:AWS_ACCESS_KEY_ID="your_access_key_id"
+$env:AWS_SECRET_ACCESS_KEY="your_secret_access_key"
+# $env:AWS_SESSION_TOKEN="your_session_token"  # uncomment only for temporary credentials
+$env:AWS_DEFAULT_REGION="us-east-2"
+$env:CLOUDFRONT_DOMAIN="your-cloudfront-domain.cloudfront.net"
+
+docker run -d -v "$env:USERPROFILE\.aws-lambda-rie:/aws-lambda" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_SESSION_TOKEN -e AWS_DEFAULT_REGION -e CLOUDFRONT_DOMAIN lidar-tile-generator conda run -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler
 ```
 
 **Note**:
 
-- Replace `your_access_key_id`, `your_secret_access_key`, and `your-cloudfront-domain.cloudfront.net` with your actual values
+- Replace the placeholder values with your actual values
+- `AWS_SESSION_TOKEN` is needed only when using temporary credentials
 - The conda environment requires environment variables for AWS credentials (file mounting and AWS_PROFILE don't work)
 - The Lambda function requires AWS credentials to access S3 for tile caching
 
@@ -82,7 +91,7 @@ python test_lambda_local.py
 
 This tests the **exact same Lambda function** that will run on AWS, using the Runtime Interface Emulator.
 
-**Note**: AWS credentials are mounted into the container for S3 access. The function will generate tiles and save them to S3 for caching.
+**Note**: Pass AWS credentials as environment variables for S3 access (see Step 3). The function will generate tiles and save them to S3 for caching.
 
 ### Interactive Shell for Debugging
 
@@ -229,10 +238,10 @@ conda run --no-capture-output -n lidar python -m awslambdaric lidar_tile_generat
 
 The supplied `test_lambda.bat` shows the last 200 lines of logs after each test so you can review timing and any other diagnostic information.
 
-If you want real-time streaming logs instead, start the container interactively:
+If you want real-time streaming logs instead, start the container interactively. Set the AWS/CloudFront environment variables from Step 3 in your shell first; the bare `-e` flags forward them to the container:
 
 ```powershell
-docker run -it --name lidar-tile-generator-debug -v "$env:USERPROFILE\.aws-lambda-rie:/aws-lambda" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie <env vars> lidar-tile-generator conda run --no-capture-output -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler
+docker run -it --name lidar-tile-generator-debug -v "$env:USERPROFILE\.aws-lambda-rie:/aws-lambda" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_SESSION_TOKEN -e AWS_DEFAULT_REGION -e CLOUDFRONT_DOMAIN lidar-tile-generator conda run --no-capture-output -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler
 ```
 
 ### Docker Command Syntax
@@ -240,8 +249,8 @@ docker run -it --name lidar-tile-generator-debug -v "$env:USERPROFILE\.aws-lambd
 **IMPORTANT**: The `--entrypoint` flag must come BEFORE the image name:
 
 ```bash
-# CORRECT:
-docker run -d -v "$env:USERPROFILE\.aws-lambda-rie:/aws-lambda" -v "$env:USERPROFILE\.aws:/root/.aws" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie lidar-tile-generator conda run -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler
+# CORRECT (after setting the AWS/CloudFront variables from Step 3):
+docker run -d -v "$env:USERPROFILE\.aws-lambda-rie:/aws-lambda" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_SESSION_TOKEN -e AWS_DEFAULT_REGION -e CLOUDFRONT_DOMAIN lidar-tile-generator conda run -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler
 
 # WRONG (will cause "executable file not found" error):
 docker run -d -v "$env:USERPROFILE\.aws-lambda-rie:/aws-lambda" -p 9000:8080 lidar-tile-generator --entrypoint /aws-lambda/aws-lambda-rie "conda run -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler"
@@ -249,13 +258,17 @@ docker run -d -v "$env:USERPROFILE\.aws-lambda-rie:/aws-lambda" -p 9000:8080 lid
 
 ### AWS Credentials
 
-For local testing, AWS credentials are mounted into the container:
+For local testing, pass AWS credentials as environment variables (see Step 3). Set them in the host PowerShell before starting the container:
 
 ```powershell
--v "$env:USERPROFILE\.aws:/root/.aws"
+$env:AWS_ACCESS_KEY_ID="your_access_key_id"
+$env:AWS_SECRET_ACCESS_KEY="your_secret_access_key"
+# $env:AWS_SESSION_TOKEN="your_session_token"  # uncomment only for temporary credentials
+$env:AWS_DEFAULT_REGION="us-east-2"
+$env:CLOUDFRONT_DOMAIN="your-cloudfront-domain.cloudfront.net"
 ```
 
-This allows the Lambda function to:
+The `docker run` command passes them into the container with `-e`. This lets the Lambda function:
 
 - Access S3 for tile caching
 - Generate and save tiles successfully
@@ -264,8 +277,7 @@ This allows the Lambda function to:
 #### If you see "Unable to locate credentials" errors
 
 - Make sure AWS CLI is configured: `aws configure list`
-- **SOLUTION**: The conda environment requires AWS credentials as environment variables. Use the PowerShell script above to read credentials from files and pass them as environment variables
-- **DO NOT** use credentials file mounting (`-v "$env:USERPROFILE\.aws:/root/.aws"`) - it doesn't work with conda environments
+- **SOLUTION**: Pass credentials as environment variables as shown above and in Step 3. File mounting (`-v "$env:USERPROFILE\.aws:/root/.aws"`) and `AWS_PROFILE` do not work in this conda-based container.
 - The Lambda function requires AWS credentials to access S3 for tile caching
 
 ### PDAL Warnings
@@ -283,8 +295,8 @@ You may see warnings like:
 If you get import errors:
 
 ```bash
-# Make sure you're in the right directory
-cd "LIDAR tile server"
+# Run from the repository root
+cd path/to/usgs-lidar-tile-server
 
 # Try the interactive shell for debugging
 docker-compose run shell
@@ -294,7 +306,7 @@ docker-compose run shell
 
 1. **Test Lambda function**: Run the docker run command above + `python test_lambda_local.py`
 2. **Edit code**: Modify `lidar_tile_generator.py`
-3. **Rebuild**: `docker build -t lidar-tile-generator .` (if needed)
+3. **Rebuild**: `docker build --platform linux/amd64 --provenance=false --build-arg SERVER_VERSION="$(git rev-parse --short HEAD)" -t lidar-tile-generator .` (if needed)
 4. **Test again**: Run the docker run command + `python test_lambda_local.py`
 5. **Debug**: `docker-compose run shell` for interactive debugging
 
