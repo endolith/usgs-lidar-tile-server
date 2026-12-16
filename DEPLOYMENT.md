@@ -47,10 +47,10 @@ Invalid tile URL handling (CloudFront Function) is configured in **Step 6**.
 2. **Build the image**:
 
    ```bash
-   docker build --platform linux/amd64 --provenance=false -t lidar-tile-generator .
+   docker build --platform linux/amd64 --provenance=false --build-arg SERVER_VERSION="$(git rev-parse --short HEAD)" -t lidar-tile-generator .
    ```
 
-   **Note**: Use `docker build` (not `docker buildx build`) for consistency with local testing.
+   **Note**: Use `docker build` (not `docker buildx build`) for consistency with local testing. Pass the short git commit as `SERVER_VERSION` so tile EXIF metadata records the deployed commit.
 
 3. **Tag for ECR**:
 

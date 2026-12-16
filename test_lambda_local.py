@@ -100,7 +100,7 @@ def test_lambda_local():
         except requests.exceptions.ConnectionError:
             print("❌ Could not connect to Lambda function")
             print("Make sure the Lambda container is running with:")
-            print("docker run -d -v \"$env:USERPROFILE\\.aws-lambda-rie:/aws-lambda\" -v \"$env:USERPROFILE\\.aws:/root/.aws\" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie lidar-tile-generator conda run -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler")
+            print("docker run -d -v \"$env:USERPROFILE\\.aws-lambda-rie:/aws-lambda\" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_DEFAULT_REGION -e CLOUDFRONT_DOMAIN lidar-tile-generator conda run -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler")
         except Exception as e:
             print(f"❌ Error testing Lambda function: {e}")
 

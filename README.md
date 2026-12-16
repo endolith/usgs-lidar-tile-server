@@ -39,9 +39,14 @@ Invoke-WebRequest -OutFile "$env:USERPROFILE\.aws-lambda-rie\aws-lambda-rie" htt
 
 #### Step 2: Build and test
 
-```bash
-docker build -t lidar-tile-generator .
-docker run -d -v "$env:USERPROFILE\.aws-lambda-rie:/aws-lambda" -v "$env:USERPROFILE\.aws:/root/.aws" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie lidar-tile-generator conda run -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler
+```powershell
+$env:AWS_ACCESS_KEY_ID="your_access_key_id"
+$env:AWS_SECRET_ACCESS_KEY="your_secret_access_key"
+$env:AWS_DEFAULT_REGION="us-east-2"
+$env:CLOUDFRONT_DOMAIN="your-cloudfront-domain.cloudfront.net"
+
+docker build --platform linux/amd64 --provenance=false --build-arg SERVER_VERSION="$(git rev-parse --short HEAD)" -t lidar-tile-generator .
+docker run -d -v "$env:USERPROFILE\.aws-lambda-rie:/aws-lambda" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_DEFAULT_REGION -e CLOUDFRONT_DOMAIN lidar-tile-generator conda run -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler
 python test_lambda_local.py
 ```
 
@@ -50,7 +55,7 @@ For detailed local testing instructions, see [LOCAL_TESTING.md](LOCAL_TESTING.md
 ### Deployment
 
 ```bash
-docker build -t lidar-tile-generator .
+docker build --platform linux/amd64 --provenance=false --build-arg SERVER_VERSION="$(git rev-parse --short HEAD)" -t lidar-tile-generator .
 docker tag lidar-tile-generator:latest YOUR_ACCOUNT.dkr.ecr.REGION.amazonaws.com/lidar-tile-generator:latest
 docker push YOUR_ACCOUNT.dkr.ecr.REGION.amazonaws.com/lidar-tile-generator:latest
 ```
