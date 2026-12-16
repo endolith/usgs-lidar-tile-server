@@ -47,10 +47,12 @@ Invalid tile URL handling (CloudFront Function) is configured in **Step 6**.
 2. **Build the image**:
 
    ```bash
-   docker build --platform linux/amd64 --provenance=false -t lidar-tile-generator .
+   SERVER_VERSION="$(git rev-parse --short HEAD)"
+   if [ -n "$(git status --porcelain)" ]; then SERVER_VERSION="${SERVER_VERSION}-dirty"; fi
+   docker build --platform linux/amd64 --provenance=false --build-arg SERVER_VERSION="$SERVER_VERSION" -t lidar-tile-generator .
    ```
 
-   **Note**: Use `docker build` (not `docker buildx build`) for consistency with local testing.
+   **Note**: Use `docker build` (not `docker buildx build`) for consistency with local testing. Pass the short git commit as `SERVER_VERSION` so tile EXIF metadata records the deployed commit. The command appends `-dirty` when there are uncommitted changes; deploy only from a clean checkout so the recorded commit matches the copied source.
 
 3. **Tag for ECR**:
 
@@ -188,19 +190,23 @@ Source: `tileRequestValidator.js` in this repo.
 
 Before deploying, test locally using the Runtime Interface Emulator:
 
-1. **Set environment variables** (PowerShell):
+1. **Set environment variables**:
 
-   ```powershell
-   $env:AWS_ACCESS_KEY_ID="your_access_key_id"
-   $env:AWS_SECRET_ACCESS_KEY="your_secret_access_key"
-   $env:CLOUDFRONT_DOMAIN="your-cloudfront-domain.cloudfront.net"
+   ```bash
+   export AWS_ACCESS_KEY_ID="your_access_key_id"
+   export AWS_SECRET_ACCESS_KEY="your_secret_access_key"
+   # Long-term keys: clear any session token left over from an earlier session.
+   unset AWS_SESSION_TOKEN
+   # Temporary credentials: uncomment the next line. It must follow the unset line.
+   # export AWS_SESSION_TOKEN="your_session_token"
+   export AWS_DEFAULT_REGION="us-east-2"
+   export CLOUDFRONT_DOMAIN="your-cloudfront-domain.cloudfront.net"
+   export S3_BUCKET_NAME="your-test-bucket"
    ```
 
 2. **Run local test**:
 
-   ```bash
-   test_lambda.bat
-   ```
+   Follow the Docker testing steps in [LOCAL_TESTING.md](LOCAL_TESTING.md), or run `test_lambda.bat` on Windows. Use a separate test bucket for `S3_BUCKET_NAME` and credentials that cannot write to the production bucket.
 
 3. **Verify output**: Check for successful tile generation and S3 caching
 
