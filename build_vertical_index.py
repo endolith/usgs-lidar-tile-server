@@ -155,8 +155,10 @@ def classify(row):
 
     # Datasets flagged MIXED by the survey carry more than one vertical CRS
     # across their LAZ files. The stored WKT is only one representative, so we
-    # cannot split them; fall back to the representative and mark it.
-    mixed = bool(row.get('vertical_classes') and len(row['vertical_classes']) > 1)
+    # cannot split them; fall back to the representative and mark it. Repeated
+    # records for the same datum are not mixed.
+    classes = row.get('vertical_classes') or []
+    mixed = len(set(classes)) > 1
 
     status = row.get('status')
     if status != 'ok':
@@ -182,7 +184,7 @@ def classify(row):
         }
 
     if family in ('NAVD88', 'NGVD29', 'PRVD02', 'VIVD09', 'NMVD03',
-                  'GUVD04', 'ASVD02', 'EGM2008') and unit:
+                  'GUVD04', 'ASVD02', 'EGM2008'):
         epsg = FAMILY_EPSG.get(family.lower())
         if epsg is not None:
             return {
