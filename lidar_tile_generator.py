@@ -101,8 +101,11 @@ def _private_cache_root():
     try:
         os.makedirs(root, mode=0o700, exist_ok=True)
         st = os.lstat(root)
+        # Also require owner write+search: a 0500 dir passes the checks above
+        # but cannot accept cache files, and makedirs(exist_ok=True) won't fix it.
         if (stat.S_ISDIR(st.st_mode) and not stat.S_ISLNK(st.st_mode)
-                and st.st_uid == os.geteuid() and (st.st_mode & 0o022) == 0):
+                and st.st_uid == os.geteuid() and (st.st_mode & 0o022) == 0
+                and (st.st_mode & 0o300) == 0o300):
             return root
     except OSError:
         pass
