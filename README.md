@@ -179,7 +179,7 @@ Tiles are generated in **EPSG:3857 (Web Mercator / Pseudo-Mercator)** projection
 - `CLOUDFRONT_DOMAIN`: CloudFront distribution domain for no-data tile redirects
 - `GDAL_DATA`: GDAL data path (set automatically in container)
 - `PROJ_LIB`: PROJ library path (set automatically in container)
-- `PROJ_DATA`: Alternative PROJ data path; the height-conversion grids are looked up here first, then in `PROJ_LIB`
+- `PROJ_DATA`: Height-conversion grid search path; used when nonempty, taking precedence over `PROJ_LIB`, and may be a single directory or an `os.pathsep`-separated list (for example colon-separated on Linux). `PROJ_LIB` is used only when `PROJ_DATA` is unset or empty.
 
 ### Vertical Datums
 
@@ -187,7 +187,7 @@ The 3DEP surveys measure heights from different zero points (NAVD88, NGVD29, loc
 
 `vertical_index.json` records the datum of every 3DEP dataset. Before building a tile, the generator converts every source in that tile to a single datum: NAVD88 metres (`EPSG:5703`) on the US mainland and Alaska, or the local tidal datum in US territories (for example NMVD03 for the Northern Marianas). This removes the constant offset between surveys measured from different datums, so overlapping surveys no longer show a step or spike where they meet (issue #63). Each dataset uses one representative datum, though: when a single dataset mixes datums across its files, points measured in a different datum get no separate correction and a seam can remain.
 
-The conversion uses PROJ geoid, EGM2008 and VERTCON grid models. Those grids are downloaded at image build time by `download_proj_grids.py` (about 110 MB) and **must** be present at runtime. If a grid is missing PROJ silently leaves the height unchanged, so the generator logs a warning at startup and per tile when a dataset is assumed rather than looked up.
+The conversion uses PROJ geoid, EGM2008 and VERTCON grid models. Those grids are downloaded at image build time by `download_proj_grids.py` (about 110 MB) and **must** be present at runtime. If a grid is missing PROJ silently leaves the height unchanged, so startup fails with an error when any required grid file is absent from the resolved grid directories. If `PROJ_DATA`, `PROJ_LIB`, and pyproj all fail to resolve a directory at all, the check logs a warning and continues; per-tile warnings also identify datasets whose datum is assumed rather than looked up.
 
 ### Lambda Settings
 
