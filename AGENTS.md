@@ -13,7 +13,9 @@ These rules apply to anyone — human or agent — changing the code.
 ## Development environment
 
 - **Entry points.** `process_dsm` takes a sample raster, whereas `generate_tile(grid_method, zoom, x, y)` takes a grid method and tile coordinates.
-- **Runs as an AWS Lambda** (`lambda_handler`). Lambda storage is ephemeral, so the `__main__` block's directory creation is for local development only.
+- **Runs as an AWS Lambda** (`lambda_handler`). Lambda storage is ephemeral, so the `__main__` block and local filesystem paths are for local development only.
+- **Conda environment.** Dependencies come from `environment.yml` (env name `lidar`). PDAL must be installed through conda (`python-pdal`), not pip — it links native C++ libraries.
+- **Tests and lint.** CI runs the offline unit tests via `.github/workflows/tests.yml`: `python -m pytest -q` in a separate test environment and `node --test tests/js/*.test.js`. No linter is configured. Manual Lambda/container checks are in `LOCAL_TESTING.md`.
 
 ## Before writing code
 
