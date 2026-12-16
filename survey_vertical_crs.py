@@ -61,6 +61,10 @@ def collect_wkts(obj):
     return found
 
 
+def norm(text):
+    return re.sub(r'[^a-z0-9]', '', (text or '').lower())
+
+
 def classify(wkt):
     if not wkt:
         return "NO_WKT"
@@ -69,23 +73,40 @@ def classify(wkt):
     vname = VERT_CS.search(wkt)
     vname = vname.group(1) if vname else ""
     m = VERT_DATUM.search(wkt)
-    dname, dcode, dauth = (m.group(1), m.group(2), m.group(3)) if m else ("", "", "")
+    dname, dauth = (m.group(1), m.group(3)) if m else ("", "")
     blob = (vname + " " + dname).lower()
-    if "ellipsoid" in blob or dauth == "5030":
+    normalized = norm(blob)
+    identity = norm(dname)
+    if not identity or identity == "unknown":
+        identity = norm(vname)
+        if identity == "unknown":
+            identity = ""
+    if "ellipsoid" in normalized or dauth == "5030":
         return "ELLIPSOIDAL"
-    if dcode == "5103" or "navd88" in blob:
+    if (dauth == "5103" or "navd88" in normalized
+            or "northamericanverticaldatum1988" in normalized):
         return "NAVD88"
-    if "ngvd29" in blob:
+    if (dauth == "5102" or "ngvd29" in normalized
+            or "nationalgeodeticverticaldatum1929" in normalized):
         return "NGVD29"
-    if dcode in ("5101", "5102") or "prvd" in blob:
+    if (dauth == "1123" or "prvd02" in normalized
+            or "puertoricoverticaldatum" in normalized):
         return "PRVD02"
-    if dcode == "5104" or "guvd" in blob:
+    if (dauth == "1126" or "guvd" in normalized
+            or "guamverticaldatum" in normalized):
         return "GUVD04"
-    if dcode == "5105" or "asvd" in blob:
+    if (dauth == "1125" or "asvd" in normalized
+            or "samoaverticaldatum" in normalized):
         return "ASVD02"
-    if dcode == "5106" or "nmvd" in blob:
+    if (dauth == "1119" or "nmvd" in normalized
+            or "northernmarianasverticaldatum" in normalized):
         return "NMVD03"
-    return "OTHER"
+    if (dauth == "1124" or "vivd" in normalized
+            or "virginislandsverticaldatum" in normalized):
+        return "VIVD09"
+    if dauth == "1027" or "egm2008" in normalized:
+        return "EGM2008"
+    return f"OTHER:{identity}" if identity else "OTHER"
 
 
 def survey(feature):

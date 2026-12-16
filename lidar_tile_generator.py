@@ -344,13 +344,7 @@ def require_proj_grids():
     ships the grids via download_proj_grids.py; this check stops a direct run
     (or a bad deployment) rather than serving silently wrong heights.
     """
-    try:
-        from download_proj_grids import PROJ_GRIDS
-    except ImportError:
-        logger.warning(
-            "download_proj_grids.py is not available, so the PROJ grid files "
-            "could not be checked. Height conversions may silently do nothing.")
-        return
+    from download_proj_grids import PROJ_GRIDS
     search_path = os.environ.get('PROJ_DATA') or os.environ.get('PROJ_LIB')
     if not search_path:
         try:
@@ -444,6 +438,13 @@ def build_pdal_pipeline(extent_epsg3857, usgs_3dep_dataset_names,
 
     pipeline_stages = []
     branch_tags = []
+    # SMRF's ground classification and the initial merge run in a metric
+    # Web Mercator pipeline. When reclassify is enabled and the caller wants
+    # another horizontal CRS, reproject once after classification instead of
+    # before it.
+    branch_out_crs = 3857 if reclassify else outCRS
+    branch_out_srs = f"EPSG:{branch_out_crs}+{target_epsg}"
+    final_out_srs = f"EPSG:{outCRS}+{target_epsg}"
     for i, (name, record) in enumerate(zip(usgs_3dep_dataset_names,
                                            vertical_records)):
         # dsg9qw31ql1tp.cloudfront.net is our own cloudfront distribution that
@@ -491,7 +492,7 @@ def build_pdal_pipeline(extent_epsg3857, usgs_3dep_dataset_names,
             pipeline_stages.append({
                 "type": "filters.reprojection",
                 "in_srs": "EPSG:4979",
-                "out_srs": f"EPSG:{outCRS}+{target_epsg}",
+                "out_srs": branch_out_srs,
                 "inputs": [f"ellipsoid_{i}"],
                 "tag": f"reproj_{i}",
             })
@@ -502,19 +503,19 @@ def build_pdal_pipeline(extent_epsg3857, usgs_3dep_dataset_names,
             pipeline_stages.append({
                 "type": "filters.reprojection",
                 "in_srs": "EPSG:3857",
-                "out_srs": f"EPSG:{outCRS}+{target_epsg}",
+                "out_srs": branch_out_srs,
                 "inputs": [f"reader_{i}"],
                 "tag": f"reproj_{i}",
             })
             branch_tags.append(f"reproj_{i}")
-        elif src_epsg != target_epsg or outCRS != 3857:
+        elif src_epsg != target_epsg or branch_out_crs != 3857:
             # Reproject when the vertical datum differs, and also when the
-            # caller asked for a horizontal CRS other than 3857 (e.g. 4326);
+            # branch needs a horizontal CRS other than 3857 (e.g. 4326);
             # skip only when both already match.
             pipeline_stages.append({
                 "type": "filters.reprojection",
                 "in_srs": f"EPSG:3857+{src_epsg}",
-                "out_srs": f"EPSG:{outCRS}+{target_epsg}",
+                "out_srs": branch_out_srs,
                 "inputs": [f"reader_{i}"],
                 "tag": f"reproj_{i}",
             })
@@ -578,6 +579,15 @@ def build_pdal_pipeline(extent_epsg3857, usgs_3dep_dataset_names,
         pointcloud_pipeline['pipeline'].append(remove_classes_stage)
         pointcloud_pipeline['pipeline'].append(classify_ground_stage)
         pointcloud_pipeline['pipeline'].append(reclass_stage)
+
+        if outCRS != 3857:
+            # Reproject once after SMRF so classification still runs in
+            # metric Web Mercator, and before the writer or DEM gridding.
+            pointcloud_pipeline['pipeline'].append({
+                "type": "filters.reprojection",
+                "in_srs": branch_out_srs,
+                "out_srs": final_out_srs,
+            })
 
     if savePointCloud == True:
 
