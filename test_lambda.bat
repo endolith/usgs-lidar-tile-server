@@ -27,6 +27,10 @@ echo.
 echo Step 3: Getting git commit hash for version...
 REM Get the current git commit hash to use as version identifier
 for /f "tokens=*" %%i in ('git rev-parse --short HEAD') do set GIT_COMMIT=%%i
+REM Local helper labels trees with uncommitted changes so builds are not mistaken for clean commits
+set DIRTY=
+for /f "delims=" %%i in ('git status --porcelain') do set DIRTY=1
+if defined DIRTY set GIT_COMMIT=%GIT_COMMIT%-dirty
 echo Using git commit: %GIT_COMMIT%
 
 echo.
@@ -39,6 +43,15 @@ docker build --platform linux/amd64 --provenance=false --build-arg SERVER_VERSIO
 
 echo.
 echo Step 5: Starting Lambda container with RIE...
+REM Local runs write generated tiles and cache entries to S3; refuse the default production bucket
+if not defined S3_BUCKET_NAME (
+    echo ERROR: Set S3_BUCKET_NAME to a separate test bucket before running local tests.
+    exit /b 1
+)
+if /i "%S3_BUCKET_NAME%"=="endolith-usgs-lidar-tiles" (
+    echo ERROR: S3_BUCKET_NAME must not be the production bucket endolith-usgs-lidar-tiles.
+    exit /b 1
+)
 REM Start container in background and capture logs to a file
 REM -d runs container in detached mode (background)
 REM --name lidar-tile-generator-container assigns a specific name for easy reference
@@ -48,9 +61,11 @@ REM -p 9000:8080 maps host port 9000 to container port 8080 (RIE listens on 8080
 REM --entrypoint /aws-lambda/aws-lambda-rie overrides default entrypoint to use RIE
 REM    IMPORTANT: --entrypoint must come BEFORE the image name
 REM -e AWS_ACCESS_KEY_ID=... passes AWS credentials as environment variables
+REM -e AWS_SESSION_TOKEN forwards the token when temporary credentials are in use
 REM    Required because conda environment doesn't read mounted credential files properly
 REM -e AWS_DEFAULT_REGION=us-east-2 sets the AWS region
 REM -e CLOUDFRONT_DOMAIN=... sets CloudFront domain for no-data redirects
+REM -e S3_BUCKET_NAME forwards the separate test bucket used for tile caching
 REM lidar-tile-generator is our image name
 REM conda run --no-capture-output -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler
 REM    --no-capture-output allows Python logs to flow through conda to Docker logs
@@ -58,7 +73,7 @@ REM    Runs Python in the conda environment with the Lambda handler
 REM
 REM IMPORTANT: Replace the AWS credentials and CloudFront domain with your actual values
 REM You can also set these as environment variables and use %AWS_ACCESS_KEY_ID% etc.
-docker run -d --name lidar-tile-generator-container -v "%USERPROFILE%\.aws-lambda-rie:/aws-lambda" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie -e AWS_ACCESS_KEY_ID=%AWS_ACCESS_KEY_ID% -e AWS_SECRET_ACCESS_KEY=%AWS_SECRET_ACCESS_KEY% -e AWS_DEFAULT_REGION=us-east-2 -e CLOUDFRONT_DOMAIN=%CLOUDFRONT_DOMAIN% lidar-tile-generator conda run --no-capture-output -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler
+docker run -d --name lidar-tile-generator-container -v "%USERPROFILE%\.aws-lambda-rie:/aws-lambda" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie -e AWS_ACCESS_KEY_ID=%AWS_ACCESS_KEY_ID% -e AWS_SECRET_ACCESS_KEY=%AWS_SECRET_ACCESS_KEY% -e AWS_SESSION_TOKEN -e AWS_DEFAULT_REGION=us-east-2 -e CLOUDFRONT_DOMAIN=%CLOUDFRONT_DOMAIN% -e S3_BUCKET_NAME=%S3_BUCKET_NAME% lidar-tile-generator conda run --no-capture-output -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler
 
 echo.
 echo Step 6: Waiting for container to start...
