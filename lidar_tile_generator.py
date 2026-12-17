@@ -154,6 +154,10 @@ BUCKET_NAME = os.environ.get('S3_BUCKET_NAME', 'endolith-usgs-lidar-tiles')
 
 # Configuration constants
 TILE_EXPANSION_FACTOR = 0.2  # 20% expansion for seamless tiles (adjust as needed)
+# Drop points that are far below the nearest ground point. The reported
+# artifacts (issue #11, #63) were 60-470 m below ground, while low returns in
+# the inspected clean tiles stayed within 50 m of ground.
+MAX_LOW_OUTLIER_DEPTH_M = 50
 
 # Common headers for tile responses
 # Cache for 24 hours during development
@@ -279,7 +283,8 @@ def ground_area_m2(poly):
 def build_pdal_pipeline(extent_epsg3857, usgs_3dep_dataset_names,
                         pc_resolution, filterNoise=False, reclassify=False,
                         savePointCloud=True, outCRS=3857,
-                        pc_outName='filter_test', pc_outType='laz'):
+                        pc_outName='filter_test', pc_outType='laz',
+                        filterLowOutliers=False):
     """
     Build pdal pipeline for requesting, processing, and saving point cloud data. Each processing step is a 'stage'
     in the final pdal pipeline. Each stages is appended to the 'pointcloud_pipeline' object to produce the final pipeline.
@@ -301,6 +306,8 @@ def build_pdal_pipeline(extent_epsg3857, usgs_3dep_dataset_names,
                             Therefore the result may be a bit more precise than requested.
 
     filterNoise (bool): Option to remove points from USGS Class 7 (Low Noise) and Class 18 (High Noise).
+    filterLowOutliers (bool): Option to remove points more than MAX_LOW_OUTLIER_DEPTH_M
+                                 below the nearest ground point. Default == False.
     reclassify (bool): Option to remove USGS classes and run SMRF to classify ground points only. Default == False.
     savePointCloud (bool): Option to save (or not) the point cloud data. If savePointCloud == False,
            the pc_outName and pc_outType parameters are not used and can be any value.
@@ -337,6 +344,24 @@ def build_pdal_pipeline(extent_epsg3857, usgs_3dep_dataset_names,
         "pipeline":
         readers
     }
+
+    if filterLowOutliers == True:
+        # filters.hag_nn measures height above the nearest ground point (USGS
+        # class 2), which targets below-terrain returns without discarding a
+        # whole class such as low noise. Some EPT sources omit Classification;
+        # creating it leaves no ground points, so HAG is 0 and the range filter
+        # keeps every point instead of failing the tile.
+        pointcloud_pipeline['pipeline'].append({
+            "type": "filters.ferry",
+            "dimensions": "=>Classification"
+        })
+        pointcloud_pipeline['pipeline'].append({
+            "type": "filters.hag_nn"
+        })
+        pointcloud_pipeline['pipeline'].append({
+            "type": "filters.range",
+            "limits": f"HeightAboveGround[-{MAX_LOW_OUTLIER_DEPTH_M}:]"
+        })
 
     if filterNoise == True:
 
@@ -411,7 +436,8 @@ def build_pdal_pipeline(extent_epsg3857, usgs_3dep_dataset_names,
 def make_DEM_pipeline(extent_epsg3857, usgs_3dep_dataset_name, pc_resolution, dem_resolution,
                       filterNoise=True, reclassify=False, savePointCloud=False, outCRS=3857,
                       pc_outName='filter_test', pc_outType='laz', demType='dtm', gridMethod='idw',
-                      dem_outName='dem_test', dem_outExt='tif', driver="GTiff"):
+                      dem_outName='dem_test', dem_outExt='tif', driver="GTiff",
+                      filterLowOutliers=False):
     """
     Build pdal pipeline for creating a digital elevation model (DEM) product from the requested point cloud data. The
     user must specify whether a digital terrain (bare earth) model (DTM) or digital surface model (DSM) will be created,
@@ -445,6 +471,8 @@ def make_DEM_pipeline(extent_epsg3857, usgs_3dep_dataset_name, pc_resolution, de
 
         dem_resolution (float): Desired grid size (in meters) for output raster DEM
         filterNoise (bool): Option to remove points from USGS Class 7 (Low Noise) and Class 18 (High Noise).
+        filterLowOutliers (bool): Option to remove points more than MAX_LOW_OUTLIER_DEPTH_M
+                                  below the nearest ground point. Default == False.
         reclassify (bool): Option to remove USGS classes and run SMRF to classify ground points only. Default == False.
         savePointCloud (bool): Option to save (or not) the point cloud data. If savePointCloud == False, the pc_outName
                                and pc_outType parameters are not used and can be any value.
@@ -472,7 +500,7 @@ def make_DEM_pipeline(extent_epsg3857, usgs_3dep_dataset_name, pc_resolution, de
     dem_pipeline = build_pdal_pipeline(extent_epsg3857, usgs_3dep_dataset_name,
                                        pc_resolution, filterNoise, reclassify,
                                        savePointCloud, outCRS, pc_outName,
-                                       pc_outType)
+                                       pc_outType, filterLowOutliers=filterLowOutliers)
 
     if demType == 'dsm':
         # Get the bounds of the AOI to ensure the raster covers the full tile
@@ -757,6 +785,7 @@ def get_3dep_data(zoom, x, y, grid_method, tile_logger):
     tile_logger.info("get_3dep_data started")
 
     reclassify = False
+    filterLowOutliers = True
 
     # Get expanded AOI for data fetching (to avoid edge effects in filtering)
     # We'll fetch data from a larger area, then crop back to the original tile
@@ -844,15 +873,18 @@ def get_3dep_data(zoom, x, y, grid_method, tile_logger):
             pc_pipeline = build_pdal_pipeline(
                 AOI_EPSG3857_wkt, usgs_3dep_datasets, pointcloud_resolution,
                 filterNoise=False, reclassify=reclassify, savePointCloud=True,
-                outCRS=3857, pc_outName=pc_filename[:-4], pc_outType='laz')
+                outCRS=3857, pc_outName=pc_filename[:-4], pc_outType='laz',
+                filterLowOutliers=filterLowOutliers)
 
             # Enable PDAL threading for point cloud processing
             # With 10GB Lambda memory, we have significant CPU resources available
             # This will parallelize filters, reprojection, and other PDAL operations
             pc_pipeline['threads'] = 8  # Use 8 threads for point cloud processing
 
-    # SMRF reclassification needs every point in memory, so those runs use
-    # execute(); otherwise execute_streaming() keeps memory use bounded.
+    # Reclassification and low-outlier filtering need every point in memory,
+    # so those runs use execute(); otherwise execute_streaming() keeps memory
+    # use bounded.
+    in_memory_pipeline = reclassify or filterLowOutliers
     tile_logger.info("Executing pointcloud pipeline")
     with timed("Point cloud pipeline", tile_logger):
         if not os.path.exists(pc_filename):
@@ -862,7 +894,7 @@ def get_3dep_data(zoom, x, y, grid_method, tile_logger):
 
             # Execute the pipeline
             pipeline_execution_start = time.time()
-            if reclassify:
+            if in_memory_pipeline:
                 pipeline.execute()
             else:
                 pipeline.execute_streaming(chunk_size=1000000)
@@ -908,7 +940,8 @@ def get_3dep_data(zoom, x, y, grid_method, tile_logger):
             dsm_resolution, filterNoise=False, reclassify=reclassify, savePointCloud=False,
             outCRS=3857, pc_outName=pc_filename[:-4], pc_outType='laz',
             demType='dsm', gridMethod=grid_method,
-            dem_outName=dsm_filename[:-4], dem_outExt='tif', driver="GTiff")
+            dem_outName=dsm_filename[:-4], dem_outExt='tif', driver="GTiff",
+            filterLowOutliers=filterLowOutliers)
     tile_logger.info("Executing DSM pipeline")
     with timed("DSM pipeline", tile_logger):
         # Ensure directory exists before writing DSM
@@ -923,7 +956,7 @@ def get_3dep_data(zoom, x, y, grid_method, tile_logger):
 
         # Execute the DSM pipeline
         with timed("DSM pipeline execution", tile_logger):
-            if reclassify:
+            if in_memory_pipeline:
                 dsm_pipeline_obj.execute()
             else:
                 dsm_pipeline_obj.execute_streaming(chunk_size=1000000)
