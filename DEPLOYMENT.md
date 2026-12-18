@@ -182,6 +182,15 @@ Source: `tileRequestValidator.js` in this repo.
 3. **Viewer protocol policy**: `HTTP and HTTPS`
 4. **Cache policy**: `Managed-CachingOptimized`
 
+   This policy honors origin `Cache-Control` headers between its 1-second
+   minimum and 1-year maximum. Rendered tiles are uploaded to S3 with
+   `Cache-Control: public, max-age=31536000`, so the S3 primary origin serves
+   them for a year instead of the policy's 24-hour default. The no-data redirect
+   overrides this with 24 hours. Tiles uploaded before this change keep their
+   old metadata until re-uploaded, so invalidate the distribution (or re-upload
+   the objects with `aws s3 cp --metadata-directive REPLACE`) after deploying to
+   apply the new TTL to existing tiles.
+
 ## Step 9: Test the Deployment
 
 ### Local Testing Setup
