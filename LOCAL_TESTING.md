@@ -58,7 +58,44 @@ This generates tiles directly without Docker, testing the complete pipeline with
 - Saves tiles to `./{method}/18/77154/98583.jpg` directories
 - Tests Statue of Liberty area (zoom 18, tile 77154/98583)
 
-### Option 2: Docker Testing (Recommended for Production Verification)
+### Option 2: Local Flask Server for iD Editor
+
+Use this when you want to inspect rendered tiles live while panning and zooming instead of writing individual test images.
+
+From the repository root with the `lidar` environment activated:
+
+```bash
+python local_tile_server.py
+```
+
+The server listens on all network interfaces on port 5000. Tiles use the same URL layout as production, and the old `/tiles/...` route is also accepted:
+
+```text
+http://<lan-ip>:5000/{grid_method}/{zoom}/{x}/{y}.jpg
+```
+
+Point OSM iD Editor's custom background URL at:
+
+```text
+http://<lan-ip>:5000/min/{zoom}/{x}/{y}.jpg
+```
+
+- Replace `<lan-ip>` with this machine's LAN address. Supported methods are `min`, `max`, `mean`, `idw`, `count`, and `stdev`; supported zooms are 18–19.
+- Missing data returns `tiles/no_data.jpg`; other failures return a text error (for example, HTTP 400 for an unsupported zoom).
+- The first run downloads the 3DEP dataset boundary cache into `./3dep_cache.pkl`.
+- Generated tiles stay in `./{grid_method}/...`. Delete that directory (for example `rm -rf min`) after changing rendering code so the cached JPEG is regenerated. `./pointclouds/` is also cached; delete it when testing changes to data processing or filtering.
+- The server sends `Cache-Control: no-store`, so reloading after regenerating a tile shows the new image.
+- If iD is loaded over HTTPS, load iD over HTTP or serve the tiles over HTTPS with trusted certificates:
+
+```bash
+mkcert -install
+mkcert localhost <lan-ip>
+python local_tile_server.py --cert <cert>.pem --key <key>.pem
+```
+
+Then use `https://<lan-ip>:5000/...`. `--host` and `--port` can change the listen address and port.
+
+### Option 3: Docker Testing (Recommended for Production Verification)
 
 ## Quick Start
 
