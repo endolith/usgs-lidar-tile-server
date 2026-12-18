@@ -8,9 +8,9 @@ later scan is too late.
 
 Deliberately pattern-based and dependency-free: no network, no extra tools.
 It only catches high-signal shapes (AWS key IDs, private keys, GitHub/Slack/
-Google/Stripe tokens) to keep false positives low. An added value that is
-itself an obvious placeholder (e.g. AWS's AKIAIOSFODNN7EXAMPLE) is ignored;
-for a placeholder that does not contain such a token, run with --no-verify.
+Google/Stripe tokens) to keep false positives low. An added value that exactly
+matches a documented placeholder (e.g. AWS's AKIAIOSFODNN7EXAMPLE) is ignored;
+for any other placeholder, run with --no-verify.
 
 The scan must see the bytes that are actually committed, so it disables
 textconv and external diff drivers: those would otherwise let a configured
@@ -21,21 +21,29 @@ import re
 import subprocess
 import sys
 
+# Boundaries exclude only ASCII letters and digits. Python's \b treats "_" as
+# a word character, which would hide MY_AKIA... or TOKEN_ghp_...; a trailing
+# "_" is allowed deliberately.
+TOKEN_START = r"(?<![A-Za-z0-9])"
+TOKEN_END = r"(?![A-Za-z0-9])"
+
 PATTERNS = [
-    ("AWS access key ID", re.compile(r"\b(?:AKIA|ASIA|AIDA|AROA|AGPA|ANPA|ANVA|AIPA)[0-9A-Z]{16}\b")),
+    ("AWS access key ID", re.compile(TOKEN_START + r"(?:AKIA|ASIA|AIDA|AROA|AGPA|ANPA|ANVA|AIPA)[0-9A-Z]{16}" + TOKEN_END)),
     # Built from -{5} so this file's own source does not match the pattern.
     ("private key block", re.compile(r"-{5}BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY-{5}")),
     ("PGP private key block", re.compile(r"-{5}BEGIN PGP PRIVATE KEY BLOCK-{5}")),
-    ("GitHub token", re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{36,251}|github_pat_[A-Za-z0-9_]{82})\b")),
-    ("Slack token", re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b")),
-    ("Google API key", re.compile(r"\bAIza[0-9A-Za-z_\-]{35}\b")),
-    ("Stripe secret key", re.compile(r"\bsk_live_[0-9A-Za-z]{24,}\b")),
+    ("GitHub token", re.compile(TOKEN_START + r"(?:gh[pousr]_[A-Za-z0-9]{36,251}|github_pat_[A-Za-z0-9_]{82})" + TOKEN_END)),
+    ("Slack token", re.compile(TOKEN_START + r"xox[baprs]-[A-Za-z0-9-]{10,}" + TOKEN_END)),
+    ("Google API key", re.compile(TOKEN_START + r"AIza[0-9A-Za-z_\-]{35}" + TOKEN_END)),
+    ("Stripe secret key", re.compile(TOKEN_START + r"sk_live_[0-9A-Za-z]{24,}" + TOKEN_END)),
 ]
 
-# Substrings that mark a matched value itself as a documented placeholder
-# (e.g. AWS's AKIAIOSFODNN7EXAMPLE). Applied to the matched token, not the
-# whole line: surrounding prose like "sample upload" must not hide a real key.
-PLACEHOLDERS = ("example", "redacted", "placeholder", "dummy", "sample", "fake", "xxxx", "<your", "changeme", "****")
+# Exact values documented as placeholders (e.g. AWS's AKIAIOSFODNN7EXAMPLE).
+# Substring matching would let a real token containing "fake" or "xxxx" bypass
+# the scan. For other placeholders, use --no-verify.
+PLACEHOLDERS = frozenset({
+    "AKIAIOSFODNN7EXAMPLE",
+})
 
 HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
 # New-file header. --src-prefix/--dst-prefix force the b/ prefix regardless of
@@ -44,8 +52,7 @@ NEW_FILE = re.compile(r"^\+\+\+ (?:b/)?(.*)$")
 
 
 def _is_placeholder(value):
-    low = value.lower()
-    return any(p in low for p in PLACEHOLDERS)
+    return value in PLACEHOLDERS
 
 
 def find_secrets(diff):
@@ -100,11 +107,13 @@ def main():
     # --no-textconv/--no-ext-diff: scan the committed bytes, not a driver's
     # rewrite. --src-prefix/--dst-prefix: stable paths even with diff.noprefix.
     # --text makes binary files visible; --no-renames turns renames into
-    # delete/add pairs so new content is scanned. Capture bytes and split on
-    # LF only so git's raw content is not altered by universal newlines.
+    # delete/add pairs so new content is scanned. ACMT includes type changes
+    # (e.g. a tracked symlink replaced by a regular file), which ACM would
+    # silently omit. Capture bytes and split on LF only so git's raw content is
+    # not altered by universal newlines.
     diff = subprocess.run(
         ["git", "diff", "--cached", "--unified=0", "--inter-hunk-context=0",
-         "--no-color", "--diff-filter=ACM", "--no-textconv", "--no-ext-diff",
+         "--no-color", "--diff-filter=ACMT", "--no-textconv", "--no-ext-diff",
          "--text", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/"],
         capture_output=True, check=True,
     ).stdout
