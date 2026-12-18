@@ -901,6 +901,10 @@ def get_3dep_data(zoom, x, y, grid_method, tile_logger):
             pipeline_execution_time = time.time() - pipeline_execution_start
             tile_logger.info(f"PDAL pipeline execution: {pipeline_execution_time:.3f}s")
 
+            # Release the completed executor and its point views before the
+            # DSM pipeline loads another full-resolution point cloud.
+            del pipeline
+
             # Check file size to estimate data transfer and point count
             try:
                 file_size = os.path.getsize(pc_filename)
@@ -960,6 +964,9 @@ def get_3dep_data(zoom, x, y, grid_method, tile_logger):
                 dsm_pipeline_obj.execute()
             else:
                 dsm_pipeline_obj.execute_streaming(chunk_size=1000000)
+
+        # The raster diagnostics below read the written file, not this object.
+        del dsm_pipeline_obj
 
         # Check DSM file size and properties
         try:
