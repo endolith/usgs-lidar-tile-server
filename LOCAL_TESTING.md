@@ -83,7 +83,7 @@ http://<lan-ip>:5000/min/{zoom}/{x}/{y}.jpg
 - Replace `<lan-ip>` with this machine's LAN address. Supported methods are `min`, `max`, `mean`, `idw`, `count`, and `stdev`; supported zooms are 18–19.
 - Missing data returns `tiles/no_data.jpg`; other failures return a text error (for example, HTTP 400 for an unsupported zoom).
 - The first run downloads the 3DEP dataset boundary cache into `./3dep_cache.pkl`.
-- Generated tiles stay in `./{grid_method}/...`. Delete that directory (for example `rm -rf min`) after changing rendering code so the cached JPEG is regenerated. `./pointclouds/` is also cached; delete it when testing changes to data processing or filtering.
+- Generated tiles stay in `./{grid_method}/...`. Delete that directory (for example `rm -rf min`) after changing rendering code so the cached JPEG is regenerated. When testing changes to data processing or filtering, delete both `./pointclouds/` and the affected `./{grid_method}/...` tiles: the generator serves an existing JPEG before it reprocesses the point cloud.
 - The server sends `Cache-Control: no-store`, so reloading after regenerating a tile shows the new image.
 - If iD is loaded over HTTPS, load iD over HTTP or serve the tiles over HTTPS with trusted certificates:
 
