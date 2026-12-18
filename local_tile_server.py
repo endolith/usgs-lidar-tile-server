@@ -1,0 +1,77 @@
+"""Run the tile pipeline behind a local Flask server for iD Editor."""
+
+import argparse
+import io
+import os
+
+# lidar_tile_generator builds an S3 client at import time and requires
+# SERVER_VERSION when embedding EXIF metadata. Default both before importing it
+# so local runs do not need AWS region or deployment environment variables.
+os.environ.setdefault('AWS_DEFAULT_REGION', 'us-east-1')
+os.environ.setdefault('SERVER_VERSION', 'local')
+
+from flask import Flask, Response, send_file
+
+from lidar_tile_generator import ERROR_HEADERS, TILE_HEADERS, generate_tile
+
+APP_DIR = os.path.dirname(os.path.abspath(__file__))
+NO_DATA_FILE = os.path.join(APP_DIR, 'tiles', 'no_data.jpg')
+
+app = Flask(__name__)
+
+# Rendering changes should be visible immediately; disable browser caching even
+# though the deployed tile server caches rendered tiles for 24 hours.
+LOCAL_TILE_HEADERS = {**TILE_HEADERS, 'Cache-Control': 'no-store'}
+LOCAL_ERROR_HEADERS = {**ERROR_HEADERS, 'Cache-Control': 'no-store'}
+
+
+@app.route('/')
+def index():
+    with open(os.path.join(APP_DIR, 'tiles', 'index.html'), 'r', encoding='utf-8') as f:
+        return f.read()
+
+
+@app.route('/<string:grid_method>/<int:zoom>/<int:x>/<int:y>.jpg')
+@app.route('/tiles/<string:grid_method>/<int:zoom>/<int:x>/<int:y>.jpg')
+def serve_tile(grid_method, zoom, x, y):
+    tile_data, content_type, status_code = generate_tile(
+        grid_method, zoom, x, y)
+
+    if tile_data is None:
+        if content_type == 'NO_DATA':
+            response = send_file(NO_DATA_FILE, mimetype='image/jpeg')
+            response.headers.update(LOCAL_TILE_HEADERS)
+            return response
+        return Response(
+            content_type,
+            status=status_code,
+            mimetype='text/plain',
+            headers=LOCAL_ERROR_HEADERS,
+        )
+
+    response = send_file(io.BytesIO(tile_data), mimetype=content_type)
+    response.headers.update(LOCAL_TILE_HEADERS)
+    return response
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--host', default='0.0.0.0',
+                        help='Address to listen on (default: all interfaces)')
+    parser.add_argument('--port', type=int, default=5000,
+                        help='Port to listen on (default: 5000)')
+    parser.add_argument('--cert',
+                        help='TLS certificate file (requires --key)')
+    parser.add_argument('--key',
+                        help='TLS private key file (requires --cert)')
+    args = parser.parse_args()
+
+    if bool(args.cert) != bool(args.key):
+        parser.error('--cert and --key must be used together')
+
+    ssl_context = (args.cert, args.key) if args.cert else None
+    app.run(host=args.host, port=args.port, ssl_context=ssl_context)
+
+
+if __name__ == '__main__':
+    main()
