@@ -24,6 +24,10 @@ app = Flask(__name__)
 LOCAL_TILE_HEADERS = {**TILE_HEADERS, 'Cache-Control': 'no-store'}
 LOCAL_ERROR_HEADERS = {**ERROR_HEADERS, 'Cache-Control': 'no-store'}
 
+# Keep in sync with the grid methods exercised by lidar_tile_generator's CLI.
+SUPPORTED_GRID_METHODS = frozenset(
+    {'min', 'max', 'mean', 'idw', 'count', 'stdev'})
+
 
 @app.route('/')
 def index():
@@ -34,6 +38,15 @@ def index():
 @app.route('/<string:grid_method>/<int:zoom>/<int:x>/<int:y>.jpg')
 @app.route('/tiles/<string:grid_method>/<int:zoom>/<int:x>/<int:y>.jpg')
 def serve_tile(grid_method, zoom, x, y):
+    if grid_method not in SUPPORTED_GRID_METHODS:
+        return Response(
+            f"Unsupported grid method: {grid_method}. "
+            f"Supported methods: {', '.join(sorted(SUPPORTED_GRID_METHODS))}.",
+            status=400,
+            mimetype='text/plain',
+            headers=LOCAL_ERROR_HEADERS,
+        )
+
     tile_data, content_type, status_code = generate_tile(
         grid_method, zoom, x, y)
 
@@ -70,7 +83,10 @@ def main():
         parser.error('--cert and --key must be used together')
 
     ssl_context = (args.cert, args.key) if args.cert else None
-    app.run(host=args.host, port=args.port, ssl_context=ssl_context)
+    # The generator publishes cached JPEGs non-atomically, so threaded Flask
+    # requests could serve a partially written image to another request.
+    app.run(host=args.host, port=args.port, ssl_context=ssl_context,
+            threaded=False)
 
 
 if __name__ == '__main__':

@@ -16,4 +16,5 @@ dependencies:
   - boto3
   - python-pdal
   - piexif
+  - flask
   - pytest
