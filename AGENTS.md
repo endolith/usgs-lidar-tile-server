@@ -4,6 +4,12 @@ This repository is the USGS 3DEP LiDAR tile server: it downloads LiDAR point clo
 
 These rules apply to anyone — human or agent — changing the code.
 
+## Development environment
+
+- **Conda environment.** Dependencies come from `environment.yml` (env name `lidar`). PDAL must be installed through conda (`python-pdal`), **not** pip — it links native C++ libraries.
+- **No automated tests and no linter** are configured in this repository. Verify changes by running the code: `process_dsm` takes a sample raster, `generate_tile(grid_method, zoom, x, y)` takes a grid method and tile coordinates, or use the local Lambda harness described in `README.md` → *Local Testing* (`aws-lambda-rie` + `test_lambda_local.py`).
+- **Runs as an AWS Lambda** (`lambda_handler`). Lambda uses ephemeral storage, so the `__main__` block's directory creation is for local development only.
+
 ## Before writing code
 
 - **Don't reinvent the wheel.** Check other branches, old PRs and issues, and upstream projects first. If a working implementation exists, port it instead of writing a second, weaker one. Attribute borrowed code and check its license.
