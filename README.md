@@ -31,6 +31,10 @@ Geospatial stuff and web stuff are not my area of expertise, and this was writte
 
 ### Local Testing
 
+To inspect tiles live in iD Editor, run `python local_tile_server.py` and use `http://<lan-ip>:5000/min/{zoom}/{x}/{y}.jpg` as the custom tile URL. See [LOCAL_TESTING.md](LOCAL_TESTING.md#option-2-local-flask-server-for-id-editor).
+
+For Lambda invocation testing:
+
 #### Step 1: Install RIE locally
 
 ```powershell
@@ -160,6 +164,7 @@ Tiles are generated in **EPSG:3857 (Web Mercator / Pseudo-Mercator)** projection
 
 ```text
 ├── lidar_tile_generator.py  # Main Lambda function
+├── local_tile_server.py     # Local Flask server for live iD testing
 ├── Dockerfile                # Container definition
 ├── docker-compose.yml        # Interactive shell setup
 ├── environment.yml           # Conda environment dependencies
