@@ -44,6 +44,13 @@ python test_multiple_methods.py
 
 This generates tiles directly without Docker, testing the complete pipeline with real LIDAR data.
 
+**Height conversion needs the PROJ grids.** The generator converts every dataset's heights to one vertical datum (see README, "Vertical Datums"). That needs geoid/EGM2008/VERTCON grid files. Download them once into a directory and point PROJ at it. `PROJ_DATA` takes precedence over `PROJ_LIB` when nonempty; both accept a path-separated list of directories. `PROJ_LIB` is used only when `PROJ_DATA` is unset or empty. Startup fails if any required grid file is missing from the directories it resolves, because PROJ would otherwise leave heights unconverted; only an unresolvable PROJ directory logs a warning and skips the check.
+
+```bash
+python download_proj_grids.py --proj-dir /path/to/proj-share
+export PROJ_DATA=/path/to/proj-share
+```
+
 ### What it tests
 
 - ✅ All GDAL grid methods (min, max, idw, mean, count, stdev)

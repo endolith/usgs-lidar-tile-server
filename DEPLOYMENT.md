@@ -52,6 +52,10 @@ Invalid tile URL handling (CloudFront Function) is configured in **Step 6**.
 
    **Note**: Use `docker build` (not `docker buildx build`) for consistency with local testing.
 
+   The build copies `vertical_index.json` into the image and downloads the PROJ geoid/EGM2008/VERTCON grids (about 110 MB, from `https://cdn.proj.org`) into the conda PROJ directory. The build **fails** if a grid cannot be fetched, so a broken network does not produce an image that silently returns unconverted heights.
+
+   **Existing S3 tiles are not regenerated.** The build only replaces the Lambda image; tile JPEGs already stored in the bucket keep the heights they were generated with. CloudFront serves S3 as its primary origin and does not fail over when S3 succeeds, so a tile such as `dsm/18/77027/97567.jpg` can keep its old heights after deployment. After deploying, either delete the affected `{gridMethod}/{z}/{x}/{y}.jpg` objects (they regenerate on the next request) or publish the corrected tiles under new keys. If the tile URLs stay the same, also invalidate the matching CloudFront paths — invalidating CloudFront alone still leaves the old object in S3.
+
 3. **Tag for ECR**:
 
    ```bash
