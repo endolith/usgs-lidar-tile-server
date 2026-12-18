@@ -36,6 +36,7 @@ These rules apply to anyone — human or agent — changing the code.
 - **Prefer small, reviewable PRs.** Split unrelated fixes into separate PRs and cross-link related PRs and issues.
 - **Don't expand a PR's scope** because a reviewer mentioned an out-of-scope issue; fix that separately.
 - PR description: **Background** (what should work), **Problem** (what is wrong), **Visible symptoms**, **What this changes** (scope and non-goals), **Tests**, **Related work**.
+- Whenever a PR modifies the way tiles are rendered, try to generate some example tiles showing the Before and After changes and put them in the PR.
 
 ## Done checklist
 
