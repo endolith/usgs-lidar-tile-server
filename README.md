@@ -156,6 +156,16 @@ Tiles are generated in **EPSG:3857 (Web Mercator / Pseudo-Mercator)** projection
 - Docker Desktop
 - AWS CLI (configured with credentials)
 
+### Secret scanning
+
+A commit hook blocks credentials from being committed locally, before they are pushed to GitHub where they would already be public. Enable it once per clone:
+
+```sh
+git config core.hooksPath .githooks
+```
+
+`.githooks/pre-commit` runs `scripts/check_secrets.py` on the staged diff and refuses the commit if it finds an obvious credential (AWS key ID, PEM/OpenSSH/OpenPGP private key, GitHub/Slack/Google/Stripe token). A value that exactly matches a documented placeholder (e.g. AWS's `AKIAIOSFODNN7EXAMPLE`) is ignored; for any other placeholder use `git commit --no-verify`. It scans only what you are about to commit, not existing history, and reads the staged bytes directly (textconv, external diff drivers, and `-diff` attributes are disabled, and renames are scanned as add/delete) so configured Git behavior cannot mask a key.
+
 ### File Structure
 
 ```text
@@ -164,6 +174,8 @@ Tiles are generated in **EPSG:3857 (Web Mercator / Pseudo-Mercator)** projection
 ├── docker-compose.yml        # Interactive shell setup
 ├── environment.yml           # Conda environment dependencies
 ├── test_lambda_local.py     # Lambda testing script
+├── .githooks/pre-commit     # Local secret scan before commit
+├── scripts/check_secrets.py # Staged-diff credential scanner
 ├── LOCAL_TESTING.md         # Detailed local testing guide
 └── DEPLOYMENT.md            # Detailed deployment guide
 ```
