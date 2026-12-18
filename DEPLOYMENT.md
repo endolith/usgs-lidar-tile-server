@@ -114,7 +114,9 @@ Invalid tile URL handling (CloudFront Function) is configured in **Step 6**.
 
 Source: `tileRequestValidator.js` in this repo.
 
-**Behavior:** Malformed tile paths and unsupported zoom levels → **404** (JSON body). Bare grid-method paths (`/min`, `/min/`, `/max`, …) → **302** to `/`. Supported zoom levels: **14** through **19**.
+**Behavior:** Malformed tile paths and unsupported zoom levels → **404** (JSON body). Bare grid-method paths (`/min`, `/min/`, `/max`, …) → **302** to `/`. Supported zoom levels: **14** through **19**; the generator also returns **404** above a tile's density-limited max zoom, which the CloudFront function cannot compute.
+
+**Existing cached tiles:** Tiles already in S3 above their density-limited max zoom keep returning **200** because the S3 origin serves them before the generator runs. Delete those objects and invalidate their CloudFront paths before relying on the 404 behavior; invalidating alone refetches the same S3 object. Tiles at or below the limit can stay.
 
 **Setup:**
 
