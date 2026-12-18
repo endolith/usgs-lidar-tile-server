@@ -98,17 +98,20 @@ def test_build_pdal_pipeline_reads_each_dataset(generator):
         "polygon": str(EXTENT_3857),
         "requests": 3,
         "resolution": 0.65,
+        "override_srs": "EPSG:3857+5703",
+        "tag": "reader_0",
     }
     assert stages[1]["filename"] == (
         "https://dsg9qw31ql1tp.cloudfront.net/dataset-b/ept.json"
     )
     assert stages[2] == {
-        "type": "filters.ferry",
-        "dimensions": "=>Classification",
+        "type": "filters.merge",
+        "inputs": ["reader_0", "reader_1"],
+        "tag": "merged",
     }
     assert stages[3] == {
-        "type": "filters.reprojection",
-        "out_srs": "EPSG:3857",
+        "type": "filters.ferry",
+        "dimensions": "=>Classification",
     }
 
 
@@ -131,7 +134,11 @@ def test_build_pdal_pipeline_adds_optional_filters_and_writer(generator):
         "compression": "laszip",
         "filename": "points.laz",
     }
-    assert stages[-2] == {"type": "filters.reprojection", "out_srs": "EPSG:4326"}
+    assert stages[-2] == {
+        "type": "filters.reprojection",
+        "in_srs": "EPSG:3857+5703",
+        "out_srs": "EPSG:4326+5703",
+    }
     assert any(
         stage.get("type") == "filters.range"
         and stage.get("limits") == "Classification![18:18]"
