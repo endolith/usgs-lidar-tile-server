@@ -260,3 +260,32 @@ def test_lambda_handler_handles_shared_tile_urls(
         assert response["headers"]["Content-Type"] == "image/jpeg"
         assert response["headers"]["Content-Encoding"] == "base64"
         assert base64.b64decode(response["body"]) == fake_tile_bytes
+
+
+def test_lambda_handler_redirects_uncached_tile_with_no_data(
+    generator, monkeypatch, tmp_path
+):
+    """An uncached tile with no LIDAR coverage redirects to no_data.jpg.
+
+    The shared URL cases that expect a redirect either stop before generation
+    (unsupported zoom, malformed path) or serve a cached tile, so deleting the
+    handler's no-data branch after get_3dep_data reports nothing would leave
+    the suite green. This pins that path.
+    """
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("CLOUDFRONT_DOMAIN", "example.cloudfront.net")
+    monkeypatch.setattr(
+        generator, "get_3dep_data", lambda *args, **kwargs: (None, {})
+    )
+
+    response = generator.lambda_handler(
+        event_from_url("/min/18/131072/87176.jpg"), None
+    )
+
+    assert response["statusCode"] == 302
+    assert response["headers"]["Location"] == (
+        "https://example.cloudfront.net/no_data.jpg"
+    )
+    assert response["headers"]["Cache-Control"] == "public, max-age=86400"
+    assert response["body"] == ""
+    assert not (tmp_path / "min").exists()
