@@ -7,6 +7,10 @@ echo.
 echo Step 1: Getting git commit hash for version...
 REM Get the current git commit hash to use as version identifier
 for /f "tokens=*" %%i in ('git rev-parse --short HEAD') do set GIT_COMMIT=%%i
+REM Label uncommitted trees so local images are not mistaken for clean releases
+set DIRTY=
+for /f "delims=" %%i in ('git status --porcelain') do set DIRTY=1
+if defined DIRTY set GIT_COMMIT=%GIT_COMMIT%-dirty
 echo Using git commit: %GIT_COMMIT%
 
 echo.

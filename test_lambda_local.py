@@ -4,12 +4,28 @@ Test script for local Lambda testing with Runtime Interface Emulator
 """
 
 import json
+import os
 
 import requests
+
+DEFAULT_S3_BUCKET = 'endolith-usgs-lidar-tiles'
+
+
+def validate_test_bucket():
+    """Refuse local runs that would write to the production tile bucket."""
+    bucket = os.environ.get('S3_BUCKET_NAME')
+    if not bucket or bucket == DEFAULT_S3_BUCKET:
+        print("❌ S3_BUCKET_NAME must be set to a separate test bucket "
+              f"(not {DEFAULT_S3_BUCKET!r}) before running local tests.")
+        return False
+    return True
 
 
 def test_lambda_local():
     """Test the Lambda function running locally with RIE"""
+
+    if not validate_test_bucket():
+        return False
 
     # Test events
     test_events = []
@@ -100,10 +116,13 @@ def test_lambda_local():
         except requests.exceptions.ConnectionError:
             print("❌ Could not connect to Lambda function")
             print("Make sure the Lambda container is running with:")
-            print("docker run -d -v \"$env:USERPROFILE\\.aws-lambda-rie:/aws-lambda\" -v \"$env:USERPROFILE\\.aws:/root/.aws\" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie lidar-tile-generator conda run -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler")
+            print("docker run -d -v \"$HOME/.aws-lambda-rie:/aws-lambda\" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_SESSION_TOKEN -e AWS_DEFAULT_REGION -e CLOUDFRONT_DOMAIN -e S3_BUCKET_NAME lidar-tile-generator conda run -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler")
         except Exception as e:
             print(f"❌ Error testing Lambda function: {e}")
 
+    return True
+
 
 if __name__ == "__main__":
-    test_lambda_local()
+    if not test_lambda_local():
+        raise SystemExit(1)

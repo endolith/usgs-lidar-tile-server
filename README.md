@@ -33,27 +33,48 @@ Geospatial stuff and web stuff are not my area of expertise, and this was writte
 
 #### Step 1: Install RIE locally
 
-```powershell
-Invoke-WebRequest -OutFile "$env:USERPROFILE\.aws-lambda-rie\aws-lambda-rie" https://github.com/aws/aws-lambda-runtime-interface-emulator/releases/latest/download/aws-lambda-rie
+```bash
+mkdir -p "$HOME/.aws-lambda-rie"
+curl -fsSL -o "$HOME/.aws-lambda-rie/aws-lambda-rie" https://github.com/aws/aws-lambda-runtime-interface-emulator/releases/latest/download/aws-lambda-rie
+chmod +x "$HOME/.aws-lambda-rie/aws-lambda-rie"
 ```
 
 #### Step 2: Build and test
 
 ```bash
-docker build -t lidar-tile-generator .
-docker run -d -v "$env:USERPROFILE\.aws-lambda-rie:/aws-lambda" -v "$env:USERPROFILE\.aws:/root/.aws" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie lidar-tile-generator conda run -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler
+export AWS_ACCESS_KEY_ID="your_access_key_id"
+export AWS_SECRET_ACCESS_KEY="your_secret_access_key"
+# Long-term keys: clear any session token left over from an earlier session.
+unset AWS_SESSION_TOKEN
+# Temporary credentials: uncomment the next line. It must follow the unset line.
+# export AWS_SESSION_TOKEN="your_session_token"
+export AWS_DEFAULT_REGION="us-east-2"
+export CLOUDFRONT_DOMAIN="your-cloudfront-domain.cloudfront.net"
+export S3_BUCKET_NAME="your-test-bucket"
+
+SERVER_VERSION="$(git rev-parse --short HEAD)"
+if [ -n "$(git status --porcelain)" ]; then SERVER_VERSION="${SERVER_VERSION}-dirty"; fi
+
+docker build --platform linux/amd64 --provenance=false --build-arg SERVER_VERSION="$SERVER_VERSION" -t lidar-tile-generator .
+docker run -d -v "$HOME/.aws-lambda-rie:/aws-lambda" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_SESSION_TOKEN -e AWS_DEFAULT_REGION -e CLOUDFRONT_DOMAIN -e S3_BUCKET_NAME lidar-tile-generator conda run -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler
 python test_lambda_local.py
 ```
+
+Use a separate test bucket for `S3_BUCKET_NAME` and credentials that cannot write to the production bucket. `test_lambda_local.py` refuses to run unless `S3_BUCKET_NAME` is set and is not `endolith-usgs-lidar-tiles`. The `SERVER_VERSION` command appends `-dirty` when the working tree has uncommitted changes; build release images from a clean checkout.
 
 For detailed local testing instructions, see [LOCAL_TESTING.md](LOCAL_TESTING.md)
 
 ### Deployment
 
 ```bash
-docker build -t lidar-tile-generator .
+SERVER_VERSION="$(git rev-parse --short HEAD)"
+if [ -n "$(git status --porcelain)" ]; then SERVER_VERSION="${SERVER_VERSION}-dirty"; fi
+docker build --platform linux/amd64 --provenance=false --build-arg SERVER_VERSION="$SERVER_VERSION" -t lidar-tile-generator .
 docker tag lidar-tile-generator:latest YOUR_ACCOUNT.dkr.ecr.REGION.amazonaws.com/lidar-tile-generator:latest
 docker push YOUR_ACCOUNT.dkr.ecr.REGION.amazonaws.com/lidar-tile-generator:latest
 ```
+
+Build release images from a clean checkout; a `-dirty` suffix records that uncommitted changes were included.
 
 **For detailed deployment instructions, see [DEPLOYMENT.md](DEPLOYMENT.md)**
 
