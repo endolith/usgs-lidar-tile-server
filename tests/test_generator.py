@@ -296,3 +296,40 @@ def test_lambda_handler_redirects_uncached_tile_with_no_data(
     assert response["headers"]["Cache-Control"] == "public, max-age=86400"
     assert response["body"] == ""
     assert not (tmp_path / "min").exists()
+
+def test_require_proj_grids_uses_only_proj_data_when_set(
+        generator, monkeypatch, tmp_path):
+    proj_data = tmp_path / "proj-data"
+    proj_data.mkdir()
+    from download_proj_grids import PROJ_GRIDS
+    for grid_name in PROJ_GRIDS:
+        (proj_data / grid_name).touch()
+    proj_lib = tmp_path / "proj-lib"
+    proj_lib.mkdir()
+    for grid_name in PROJ_GRIDS:
+        (proj_lib / grid_name).touch()
+
+    monkeypatch.setenv("PROJ_DATA", str(proj_data))
+    monkeypatch.setenv("PROJ_LIB", str(proj_lib))
+    generator.require_proj_grids()
+
+    monkeypatch.setenv("PROJ_DATA", "")
+    with pytest.raises(RuntimeError, match="did not resolve to any directory"):
+        generator.require_proj_grids()
+
+
+def test_require_proj_grids_falls_back_to_proj_lib_only_when_proj_data_unset(
+        generator, monkeypatch, tmp_path):
+    proj_lib = tmp_path / "proj-lib"
+    proj_lib.mkdir()
+    from download_proj_grids import PROJ_GRIDS
+    for grid_name in PROJ_GRIDS:
+        (proj_lib / grid_name).touch()
+
+    monkeypatch.delenv("PROJ_DATA", raising=False)
+    monkeypatch.setenv("PROJ_LIB", str(proj_lib))
+    generator.require_proj_grids()
+
+    monkeypatch.setenv("PROJ_DATA", "")
+    with pytest.raises(RuntimeError):
+        generator.require_proj_grids()
