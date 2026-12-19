@@ -47,8 +47,15 @@ Invalid tile URL handling (CloudFront Function) is configured in **Step 6**.
 2. **Build the image**:
 
    ```bash
-   SERVER_VERSION="$(git rev-parse --short HEAD)"
-   if [ -n "$(git status --porcelain)" ]; then SERVER_VERSION="${SERVER_VERSION}-dirty"; fi
+   if ! SERVER_VERSION="$(git rev-parse --short HEAD)"; then
+     echo "git rev-parse failed" >&2
+     exit 1
+   fi
+   if ! GIT_STATUS="$(git status --porcelain)"; then
+     echo "git status failed" >&2
+     exit 1
+   fi
+   if [ -n "$GIT_STATUS" ]; then SERVER_VERSION="${SERVER_VERSION}-dirty"; fi
    docker build --platform linux/amd64 --provenance=false --build-arg SERVER_VERSION="$SERVER_VERSION" -t lidar-tile-generator .
    ```
 

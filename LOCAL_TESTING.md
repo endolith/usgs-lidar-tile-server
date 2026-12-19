@@ -75,8 +75,15 @@ chmod +x "$HOME/.aws-lambda-rie/aws-lambda-rie"
 #### Step 2: Build the container
 
 ```bash
-SERVER_VERSION="$(git rev-parse --short HEAD)"
-if [ -n "$(git status --porcelain)" ]; then SERVER_VERSION="${SERVER_VERSION}-dirty"; fi
+if ! SERVER_VERSION="$(git rev-parse --short HEAD)"; then
+  echo "git rev-parse failed" >&2
+  exit 1
+fi
+if ! GIT_STATUS="$(git status --porcelain)"; then
+  echo "git status failed" >&2
+  exit 1
+fi
+if [ -n "$GIT_STATUS" ]; then SERVER_VERSION="${SERVER_VERSION}-dirty"; fi
 docker build --platform linux/amd64 --provenance=false --build-arg SERVER_VERSION="$SERVER_VERSION" -t lidar-tile-generator .
 ```
 
@@ -99,7 +106,8 @@ export CLOUDFRONT_DOMAIN="your-cloudfront-domain.cloudfront.net"
 # Use a separate test bucket; do not point local tests at the production bucket.
 export S3_BUCKET_NAME="your-test-bucket"
 
-docker run -d -v "$HOME/.aws-lambda-rie:/aws-lambda" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_SESSION_TOKEN -e AWS_DEFAULT_REGION -e CLOUDFRONT_DOMAIN -e S3_BUCKET_NAME lidar-tile-generator conda run -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler
+docker rm -f lidar-tile-generator-container 2>/dev/null || true
+docker run -d --name lidar-tile-generator-container -v "$HOME/.aws-lambda-rie:/aws-lambda" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_SESSION_TOKEN -e AWS_DEFAULT_REGION -e CLOUDFRONT_DOMAIN -e S3_BUCKET_NAME lidar-tile-generator conda run -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler
 ```
 
 **Note**:
@@ -118,7 +126,7 @@ python test_lambda_local.py
 
 This tests the **exact same Lambda function** that will run on AWS, using the Runtime Interface Emulator.
 
-**Note**: Pass AWS credentials as environment variables for S3 access (see Step 3). The function will generate tiles and save them to S3 for caching. `test_lambda_local.py` refuses to run unless `S3_BUCKET_NAME` is set to a separate test bucket.
+**Note**: Pass AWS credentials as environment variables for S3 access (see Step 3). The function will generate tiles and save them to S3 for caching. `test_lambda_local.py` refuses to run unless `S3_BUCKET_NAME` is set to a separate test bucket, and it checks that the container named `lidar-tile-generator-container` has the same `S3_BUCKET_NAME`. Set `LAMBDA_CONTAINER_NAME` if you used a different container name.
 
 ### Interactive Shell for Debugging
 
@@ -279,7 +287,7 @@ docker run -it --name lidar-tile-generator-debug -v "$HOME/.aws-lambda-rie:/aws-
 
 ```bash
 # CORRECT (after setting the AWS/CloudFront and S3_BUCKET_NAME variables from Step 3):
-docker run -d -v "$HOME/.aws-lambda-rie:/aws-lambda" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_SESSION_TOKEN -e AWS_DEFAULT_REGION -e CLOUDFRONT_DOMAIN -e S3_BUCKET_NAME lidar-tile-generator conda run -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler
+docker run -d --name lidar-tile-generator-container -v "$HOME/.aws-lambda-rie:/aws-lambda" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_SESSION_TOKEN -e AWS_DEFAULT_REGION -e CLOUDFRONT_DOMAIN -e S3_BUCKET_NAME lidar-tile-generator conda run -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler
 
 # WRONG (will cause "executable file not found" error):
 docker run -d -v "$HOME/.aws-lambda-rie:/aws-lambda" -p 9000:8080 lidar-tile-generator --entrypoint /aws-lambda/aws-lambda-rie "conda run -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler"
@@ -317,6 +325,7 @@ Use a separate test bucket for `S3_BUCKET_NAME` and credentials that cannot writ
 
 - Set `S3_BUCKET_NAME` to a separate test bucket and make sure it is exported in the shell before starting the container and running the test script
 - Do not use `endolith-usgs-lidar-tiles`; local tests write generated tiles to this bucket
+- The container must also have the same `S3_BUCKET_NAME`; restart it after changing the variable. Name the container `lidar-tile-generator-container`, or set `LAMBDA_CONTAINER_NAME` to its actual name.
 
 ### PDAL Warnings
 
@@ -347,13 +356,20 @@ docker-compose run shell
 3. **Rebuild**:
 
    ```bash
-   SERVER_VERSION="$(git rev-parse --short HEAD)"
-   if [ -n "$(git status --porcelain)" ]; then SERVER_VERSION="${SERVER_VERSION}-dirty"; fi
+   if ! SERVER_VERSION="$(git rev-parse --short HEAD)"; then
+     echo "git rev-parse failed" >&2
+     exit 1
+   fi
+   if ! GIT_STATUS="$(git status --porcelain)"; then
+     echo "git status failed" >&2
+     exit 1
+   fi
+   if [ -n "$GIT_STATUS" ]; then SERVER_VERSION="${SERVER_VERSION}-dirty"; fi
    docker build --platform linux/amd64 --provenance=false --build-arg SERVER_VERSION="$SERVER_VERSION" -t lidar-tile-generator .
    ```
 
    Development builds include `-dirty` while edits are uncommitted. Commit changes and rebuild from a clean tree for release or verification.
-4. **Test again**: Run the docker run command + `python test_lambda_local.py`
+4. **Test again**: Run the `docker rm` and `docker run` commands from the RIE step above so the rebuilt image replaces the old container on port 9000, then run `python test_lambda_local.py`
 5. **Debug**: `docker-compose run shell` for interactive debugging
 
 ## Files Created
