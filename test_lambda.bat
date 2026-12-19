@@ -76,9 +76,8 @@ echo Step 8: Showing container logs...
 REM Show full container logs for complete timing information
 echo.
 echo ====================================================================
-echo NOTE: You may see PDAL warnings about 'draco' plugin not found.
-echo These warnings are harmless - draco is an optional compression
-echo plugin that PDAL can use but isn't required for our tile generation.
+echo NOTE: The Docker image removes PDAL's optional 'draco' plugin during
+echo the build, so these logs should not contain draco load errors.
 echo ====================================================================
 echo.
 docker logs lidar-tile-generator-container
