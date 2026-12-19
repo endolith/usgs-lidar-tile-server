@@ -85,6 +85,21 @@ TERRITORY_NAME_TARGET = [
 ]
 DEFAULT_TARGET = 5703  # NAVD88 metres, for CONUS and Alaska
 
+# The survey preserves the VERT_DATUM AUTHORITY EPSG code when the WKT has one.
+# That code names the datum even when the datum's text labels are unrecognised,
+# so consult it before falling back to matching names.
+AUTHORITY_FAMILY = {
+    '5030': 'ELLIPSOIDAL',
+    '5103': 'NAVD88',
+    '5102': 'NGVD29',
+    '1123': 'PRVD02',
+    '1124': 'VIVD09',
+    '1125': 'ASVD02',
+    '1126': 'GUVD04',
+    '1119': 'NMVD03',
+    '1027': 'EGM2008',
+}
+
 # Order matters: check the more specific/authoritative families first.
 FAMILY_TOKENS = [
     ('egm2008', 'EGM2008'),
@@ -132,7 +147,10 @@ def vertical_unit(wkt):
 
 
 def datum_family(row):
-    """Infer the datum family from the dataset's name fields."""
+    """Infer the datum family from the declared authority or name fields."""
+    authority = str(row.get('vert_datum_epsg') or '').strip()
+    if authority in AUTHORITY_FAMILY:
+        return AUTHORITY_FAMILY[authority]
     blob = norm(row.get('vertical_name')) + ' ' + norm(row.get('vert_datum'))
     for token, family in FAMILY_TOKENS:
         if token in blob:

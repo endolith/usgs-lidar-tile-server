@@ -360,8 +360,13 @@ def require_proj_grids():
     (or a bad deployment) rather than serving silently wrong heights.
     """
     from download_proj_grids import PROJ_GRIDS
-    search_path = os.environ.get('PROJ_DATA') or os.environ.get('PROJ_LIB')
-    if not search_path:
+    # PROJ reads PROJ_DATA whenever it is set, even to an empty value, and only
+    # falls back to PROJ_LIB (or pyproj's default) when PROJ_DATA is absent.
+    if 'PROJ_DATA' in os.environ:
+        search_path = os.environ['PROJ_DATA']
+    elif 'PROJ_LIB' in os.environ:
+        search_path = os.environ['PROJ_LIB']
+    else:
         try:
             import pyproj.datadir
             search_path = pyproj.datadir.get_data_dir()
@@ -372,10 +377,11 @@ def require_proj_grids():
     # it is absent from all of them.
     proj_dirs = [d for d in search_path.split(os.pathsep) if d]
     if not proj_dirs:
-        logger.warning(
-            "Skipped the PROJ grid check: PROJ_DATA/PROJ_LIB and pyproj did "
-            "not resolve to any directory.")
-        return
+        raise RuntimeError(
+            "PROJ grid files required to convert 3DEP heights are missing: "
+            "PROJ_DATA/PROJ_LIB did not resolve to any directory. Set "
+            "PROJ_DATA (or PROJ_LIB when PROJ_DATA is unset) or run "
+            "download_proj_grids.py --proj-dir <dir>.")
     missing = [name for name in PROJ_GRIDS
                if not any(os.path.exists(os.path.join(d, name))
                           for d in proj_dirs)]
