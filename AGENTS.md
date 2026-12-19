@@ -10,6 +10,11 @@ These rules apply to anyone — human or agent — changing the code.
 - **Lead with the effect.** Say what a user of the tiles would see before the mechanism behind it.
 - **Stay coherent.** Write the conclusion once. Don't narrate abandoned ideas or reverse a decision mid-message; when a finding changes, say what was wrong and what the evidence is now.
 
+## Development environment
+
+- **Entry points.** `process_dsm` takes a sample raster, whereas `generate_tile(grid_method, zoom, x, y)` takes a grid method and tile coordinates.
+- **Runs as an AWS Lambda** (`lambda_handler`). Lambda storage is ephemeral, so the `__main__` block's directory creation is for local development only.
+
 ## Before writing code
 
 - **Don't reinvent the wheel.** Check other branches, old PRs and issues, and upstream projects first. If a working implementation exists, port it instead of writing a second, weaker one. Attribute borrowed code and check its license.
