@@ -14,8 +14,11 @@ These rules apply to anyone — human or agent — changing the code.
 
 - **Entry points.** `process_dsm` takes a sample raster, whereas `generate_tile(grid_method, zoom, x, y)` takes a grid method and tile coordinates.
 - **Runs as an AWS Lambda** (`lambda_handler`). Lambda storage is ephemeral, so the `__main__` block and local filesystem paths are for local development only.
-- **Conda environment.** Dependencies come from `environment.yml` (env name `lidar`). PDAL must be installed through conda (`python-pdal`), not pip — it links native C++ libraries.
-- **Tests and lint.** CI runs the offline unit tests via `.github/workflows/tests.yml`: `python -m pytest -q` in a separate test environment and `node --test tests/js/*.test.js`. No linter is configured. Manual Lambda/container checks are in `LOCAL_TESTING.md`.
+- **Production container.** The `Dockerfile` builds from `continuumio/miniconda3` and creates the `lidar` Conda environment from `environment.yml`, which installs `python-pdal=3.2.2` together with its native C++ dependencies when the image is built.
+- **Local development / offline tests.** Use the same Conda environment from `environment.yml` (env name `lidar`). Do not install `python-pdal` separately with pip, because it needs native C++ libraries.
+- **GitHub CI.** `.github/workflows/tests.yml` runs on pull requests and pushes to `main`. It creates a separate `lidar-test` environment from `environment-test.yml`, runs `python -m pytest -q`, and runs `node --test tests/js/*.test.js`. No linter is configured.
+- **Local offline unit tests.** Run these directly on your machine, not in the production container. From the repository root in the `lidar` environment (or the `lidar-test` environment, installing `pytest` from `requirements-dev.txt` if needed), run `python -m pytest -q` and `node --test tests/js/*.test.js`. They need no Docker, AWS credentials, or network access.
+- **Manual Docker/Lambda-emulator checks.** To test the production container or the Lambda emulator by hand, follow `LOCAL_TESTING.md`. These checks are not run by CI.
 
 ## Before writing code
 
