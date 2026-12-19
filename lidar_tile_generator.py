@@ -1075,7 +1075,12 @@ def process_dsm(dsm, zoom, x, y, tile_logger):
 
         # Normalize the cropped high-pass data to the range [-1, 1]
         cropped_data -= np.median(cropped_data)
-        cropped_data /= np.max(np.abs(cropped_data))
+        scale = np.max(np.abs(cropped_data))
+        if np.isfinite(scale) and scale > 0:
+            cropped_data /= scale
+        # A constant tile (for example a perfectly flat surface) has zero scale
+        # after centering. Leave it at zero so it renders as uniform mid-gray
+        # instead of dividing by zero and producing NaNs.
 
         # Scale the normalized data to the range [0, 1]
         final_scaled = (cropped_data + 1) / 2

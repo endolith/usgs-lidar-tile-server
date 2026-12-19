@@ -289,3 +289,48 @@ def test_lambda_handler_redirects_uncached_tile_with_no_data(
     assert response["headers"]["Cache-Control"] == "public, max-age=86400"
     assert response["body"] == ""
     assert not (tmp_path / "min").exists()
+
+
+def make_disk_dsm(generator, tmp_path, values):
+    """Write a Web Mercator DSM covering a tile and reopen it from disk."""
+    import numpy as np
+    import rasterio
+    from rasterio.transform import from_bounds
+    import rioxarray
+
+    zoom, x, y = 18, 77030, 97566
+    aoi = generator.tile_to_aoi(
+        zoom, x, y, expand_factor=generator.TILE_EXPANSION_FACTOR
+    )
+    height, width = values.shape
+    path = tmp_path / "dsm.tif"
+    with rasterio.open(
+        path,
+        "w",
+        driver="GTiff",
+        height=height,
+        width=width,
+        count=1,
+        dtype="float32",
+        crs="EPSG:3857",
+        transform=from_bounds(*aoi.bounds, width=width, height=height),
+    ) as dst:
+        dst.write(np.asarray(values, dtype="float32"), 1)
+    return rioxarray.open_rasterio(path, masked=True).squeeze()
+
+
+def test_process_dsm_flat_tile_renders_mid_gray(generator, tmp_path):
+    """A perfectly flat tile must not divide by zero and become NaN."""
+    import logging
+
+    import numpy as np
+
+    dsm = make_disk_dsm(generator, tmp_path, np.full((80, 80), 123.4))
+
+    result = generator.process_dsm(
+        dsm, 18, 77030, 97566, logging.getLogger("test_flat_tile")
+    )
+
+    assert result.size > 0
+    assert np.isfinite(result).all()
+    assert np.allclose(result, 0.5)
