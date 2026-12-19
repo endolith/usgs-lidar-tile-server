@@ -45,29 +45,72 @@ PLACEHOLDERS = frozenset({
     "AKIAIOSFODNN7EXAMPLE",
 })
 
-HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
+HUNK = re.compile(rb"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
 # New-file header. --src-prefix/--dst-prefix force the b/ prefix regardless of
 # diff.noprefix, but accept its absence too.
-NEW_FILE = re.compile(r"^\+\+\+ (?:b/)?(.*)$")
+NEW_FILE = re.compile(rb"^\+\+\+ (.*)$")
+_GIT_ESCAPES = {
+    97: 7, 98: 8, 116: 9, 110: 10, 118: 11, 102: 12, 114: 13,
+    34: 34, 92: 92,
+}
 
 
 def _is_placeholder(value):
     return value in PLACEHOLDERS
 
 
+def _decode_git_path(raw):
+    """Decode a Git +++ header path, including C-style quoted escapes."""
+    if not raw.startswith(b'"'):
+        if raw.endswith(b"\t"):
+            raw = raw[:-1]
+        return raw.decode("utf-8", errors="replace")
+    out = bytearray()
+    i = 1
+    while i < len(raw):
+        byte = raw[i]
+        if byte == 34:
+            break
+        if byte != 92:
+            out.append(byte)
+            i += 1
+            continue
+        i += 1
+        if i == len(raw):
+            break
+        escaped = raw[i]
+        if 48 <= escaped <= 55:
+            start = i
+            i += 1
+            while i < len(raw) and i - start < 3 and 48 <= raw[i] <= 55:
+                i += 1
+            out.append(int(raw[start:i], 8))
+        else:
+            out.append(_GIT_ESCAPES.get(escaped, escaped))
+            i += 1
+    return out.decode("utf-8", errors="replace")
+
+
+def _content_variants(line):
+    text = line.decode("utf-8", errors="replace")
+    yield text
+    # UTF-16 content keeps NUL bytes between ASCII characters. Removing NULs
+    # exposes token shapes while binary payloads remain unlikely to match.
+    if b"\x00" in line:
+        yield line.replace(b"\x00", b"").decode("utf-8", errors="replace")
+
+
 def find_secrets(diff):
     """Yield (path, line number, pattern name) for credentials in a unified diff."""
-    if isinstance(diff, bytes):
-        lines = (line.decode("utf-8", errors="replace") for line in diff.split(b"\n"))
-    else:
-        lines = diff.split("\n")
+    if isinstance(diff, str):
+        diff = diff.encode("utf-8")
     path = None
     new_line = 0
     in_header = False
-    for line in lines:
-        if line.endswith("\r"):
+    for line in diff.split(b"\n"):
+        if line.endswith(b"\r"):
             line = line[:-1]
-        if line.startswith("diff --git "):
+        if line.startswith(b"diff --git "):
             in_header = True
             path = None
             new_line = 0
@@ -75,9 +118,10 @@ def find_secrets(diff):
         if in_header:
             m = NEW_FILE.match(line)
             if m:
-                path = None if m.group(1) == "/dev/null" else m.group(1)
+                decoded = _decode_git_path(m.group(1))
+                path = None if decoded == "/dev/null" else decoded.removeprefix("b/")
                 continue
-            if not line.startswith("@@"):
+            if not line.startswith(b"@@"):
                 # index/---/mode lines before the first hunk
                 continue
             in_header = False
@@ -89,17 +133,22 @@ def find_secrets(diff):
             continue
         # Inside a hunk every "+" line is added content, including one whose
         # text itself starts with "++" (the patch line begins "+++").
-        if line.startswith("+"):
+        if line.startswith(b"+"):
             if path:
-                for name, pattern in PATTERNS:
-                    if any(
-                        not _is_placeholder(match.group(0))
-                        for match in pattern.finditer(line)
-                    ):
-                        yield path, new_line, name
+                matched = False
+                for text in _content_variants(line):
+                    for name, pattern in PATTERNS:
+                        if any(
+                            not _is_placeholder(match.group(0))
+                            for match in pattern.finditer(text)
+                        ):
+                            yield path, new_line, name
+                            matched = True
+                            break
+                    if matched:
                         break
             new_line += 1
-        elif line.startswith(" "):
+        elif line.startswith(b" "):
             new_line += 1
 
 
