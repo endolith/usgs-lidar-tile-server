@@ -5,7 +5,20 @@ echo ========================================
 REM Container name: lidar-tile-generator-container (used for stop/logs commands)
 
 echo.
-echo Step 1: Waiting for Docker Desktop to be ready...
+echo Step 1: Checking local test bucket...
+REM Local runs write generated tiles and cache entries to S3; refuse the default production bucket
+REM before waiting on, stopping, or building containers.
+if not defined S3_BUCKET_NAME (
+    echo ERROR: Set S3_BUCKET_NAME to a separate test bucket before running local tests.
+    exit /b 1
+)
+if /i "%S3_BUCKET_NAME%"=="endolith-usgs-lidar-tiles" (
+    echo ERROR: S3_BUCKET_NAME must not be the production bucket endolith-usgs-lidar-tiles.
+    exit /b 1
+)
+
+echo.
+echo Step 2: Waiting for Docker Desktop to be ready...
 REM Wait for Docker to be available by checking if docker info command succeeds
 REM This ensures Docker Desktop is fully started before proceeding
 :wait_for_docker
@@ -18,40 +31,57 @@ if errorlevel 1 (
 echo Docker Desktop is ready!
 
 echo.
-echo Step 2: Stopping and removing any existing containers...
+echo Step 3: Stopping and removing any existing containers...
 REM Stop and remove container by name to avoid conflicts
 docker stop lidar-tile-generator-container 2>nul
 docker rm lidar-tile-generator-container 2>nul
 
 echo.
-echo Step 3: Getting git commit hash for version...
-REM Get the current git commit hash to use as version identifier
-for /f "tokens=*" %%i in ('git rev-parse --short HEAD') do set GIT_COMMIT=%%i
+echo Step 4: Getting git commit hash for version...
+REM Get the current git commit hash to use as version identifier.
+REM Write command output to temp files so failures can be checked: a for /f
+REM body runs in a subprocess and resets ERRORLEVEL.
+set "GIT_COMMIT_FILE=%TEMP%\lidar_git_commit_%RANDOM%.tmp"
+git rev-parse --short HEAD > "%GIT_COMMIT_FILE%"
+if errorlevel 1 (
+    del "%GIT_COMMIT_FILE%" 2>nul
+    echo ERROR: git rev-parse failed. Cannot determine the server version.
+    exit /b 1
+)
+set /p GIT_COMMIT=<"%GIT_COMMIT_FILE%"
+del "%GIT_COMMIT_FILE%" 2>nul
+if not defined GIT_COMMIT (
+    echo ERROR: git rev-parse returned an empty commit hash.
+    exit /b 1
+)
 REM Local helper labels trees with uncommitted changes so builds are not mistaken for clean commits
+set "GIT_STATUS_FILE=%TEMP%\lidar_git_status_%RANDOM%.tmp"
+git status --porcelain > "%GIT_STATUS_FILE%"
+if errorlevel 1 (
+    del "%GIT_STATUS_FILE%" 2>nul
+    echo ERROR: git status failed. Refusing to label the build.
+    exit /b 1
+)
 set DIRTY=
-for /f "delims=" %%i in ('git status --porcelain') do set DIRTY=1
+for /f "usebackq delims=" %%i in ("%GIT_STATUS_FILE%") do set DIRTY=1
+del "%GIT_STATUS_FILE%" 2>nul
 if defined DIRTY set GIT_COMMIT=%GIT_COMMIT%-dirty
 echo Using git commit: %GIT_COMMIT%
 
 echo.
-echo Step 4: Building container...
+echo Step 5: Building container...
 REM --platform linux/amd64 required because mercantile/geopandas only support x86_64 (GDAL/PDAL support ARM64 but Python wrappers don't)
 REM --provenance=false tells Docker not to add extra metadata that Lambda doesn't like
 REM -t lidar-tile-generator tags the image with our name
 REM --build-arg SERVER_VERSION=%GIT_COMMIT% passes the git commit hash as build argument
 docker build --platform linux/amd64 --provenance=false --build-arg SERVER_VERSION=%GIT_COMMIT% -t lidar-tile-generator .
+if errorlevel 1 (
+    echo ERROR: docker build failed.
+    exit /b 1
+)
 
 echo.
-echo Step 5: Starting Lambda container with RIE...
-REM Local runs write generated tiles and cache entries to S3; refuse the default production bucket
-if not defined S3_BUCKET_NAME (
-    echo ERROR: Set S3_BUCKET_NAME to a separate test bucket before running local tests.
-    exit /b 1
-)
-if /i "%S3_BUCKET_NAME%"=="endolith-usgs-lidar-tiles" (
-    echo ERROR: S3_BUCKET_NAME must not be the production bucket endolith-usgs-lidar-tiles.
-    exit /b 1
-)
+echo Step 6: Starting Lambda container with RIE...
 REM Start container in background and capture logs to a file
 REM -d runs container in detached mode (background)
 REM --name lidar-tile-generator-container assigns a specific name for easy reference
@@ -76,18 +106,18 @@ REM You can also set these as environment variables and use %AWS_ACCESS_KEY_ID% 
 docker run -d --name lidar-tile-generator-container -v "%USERPROFILE%\.aws-lambda-rie:/aws-lambda" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie -e AWS_ACCESS_KEY_ID=%AWS_ACCESS_KEY_ID% -e AWS_SECRET_ACCESS_KEY=%AWS_SECRET_ACCESS_KEY% -e AWS_SESSION_TOKEN -e AWS_DEFAULT_REGION=us-east-2 -e CLOUDFRONT_DOMAIN=%CLOUDFRONT_DOMAIN% -e S3_BUCKET_NAME=%S3_BUCKET_NAME% lidar-tile-generator conda run --no-capture-output -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler
 
 echo.
-echo Step 6: Waiting for container to start...
+echo Step 7: Waiting for container to start...
 REM timeout /t 5 /nobreak waits 5 seconds for container to fully initialize
 REM /nobreak prevents user from skipping the wait with Ctrl+C
 timeout /t 5 /nobreak >nul
 
 echo.
-echo Step 7: Testing Lambda function...
+echo Step 8: Testing Lambda function...
 REM This runs our test script that sends API Gateway events to the Lambda function
 python test_lambda_local.py
 
 echo.
-echo Step 8: Showing container logs...
+echo Step 9: Showing container logs...
 REM Show full container logs for complete timing information
 echo.
 echo ====================================================================

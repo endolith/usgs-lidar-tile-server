@@ -52,23 +52,25 @@ export AWS_DEFAULT_REGION="us-east-2"
 export CLOUDFRONT_DOMAIN="your-cloudfront-domain.cloudfront.net"
 export S3_BUCKET_NAME="your-test-bucket"
 
-SERVER_VERSION="$(git rev-parse --short HEAD)"
-if [ -n "$(git status --porcelain)" ]; then SERVER_VERSION="${SERVER_VERSION}-dirty"; fi
+SERVER_VERSION="$(git rev-parse --short HEAD)" || { echo "git rev-parse failed" >&2; exit 1; }
+GIT_STATUS="$(git status --porcelain)" || { echo "git status failed" >&2; exit 1; }
+if [ -n "$GIT_STATUS" ]; then SERVER_VERSION="${SERVER_VERSION}-dirty"; fi
 
 docker build --platform linux/amd64 --provenance=false --build-arg SERVER_VERSION="$SERVER_VERSION" -t lidar-tile-generator .
-docker run -d -v "$HOME/.aws-lambda-rie:/aws-lambda" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_SESSION_TOKEN -e AWS_DEFAULT_REGION -e CLOUDFRONT_DOMAIN -e S3_BUCKET_NAME lidar-tile-generator conda run -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler
+docker run -d --name lidar-tile-generator-container -v "$HOME/.aws-lambda-rie:/aws-lambda" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_SESSION_TOKEN -e AWS_DEFAULT_REGION -e CLOUDFRONT_DOMAIN -e S3_BUCKET_NAME lidar-tile-generator conda run -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler
 python test_lambda_local.py
 ```
 
-Use a separate test bucket for `S3_BUCKET_NAME` and credentials that cannot write to the production bucket. `test_lambda_local.py` refuses to run unless `S3_BUCKET_NAME` is set and is not `endolith-usgs-lidar-tiles`. The `SERVER_VERSION` command appends `-dirty` when the working tree has uncommitted changes; build release images from a clean checkout.
+Use a separate test bucket for `S3_BUCKET_NAME` and credentials that cannot write to the production bucket. `test_lambda_local.py` refuses to run unless `S3_BUCKET_NAME` is set and is not `endolith-usgs-lidar-tiles`, and it verifies that the running `lidar-tile-generator-container` uses the same bucket. The `SERVER_VERSION` command appends `-dirty` when the working tree has uncommitted changes; build release images from a clean checkout.
 
 For detailed local testing instructions, see [LOCAL_TESTING.md](LOCAL_TESTING.md)
 
 ### Deployment
 
 ```bash
-SERVER_VERSION="$(git rev-parse --short HEAD)"
-if [ -n "$(git status --porcelain)" ]; then SERVER_VERSION="${SERVER_VERSION}-dirty"; fi
+SERVER_VERSION="$(git rev-parse --short HEAD)" || { echo "git rev-parse failed" >&2; exit 1; }
+GIT_STATUS="$(git status --porcelain)" || { echo "git status failed" >&2; exit 1; }
+if [ -n "$GIT_STATUS" ]; then SERVER_VERSION="${SERVER_VERSION}-dirty"; fi
 docker build --platform linux/amd64 --provenance=false --build-arg SERVER_VERSION="$SERVER_VERSION" -t lidar-tile-generator .
 docker tag lidar-tile-generator:latest YOUR_ACCOUNT.dkr.ecr.REGION.amazonaws.com/lidar-tile-generator:latest
 docker push YOUR_ACCOUNT.dkr.ecr.REGION.amazonaws.com/lidar-tile-generator:latest

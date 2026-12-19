@@ -5,18 +5,46 @@ Test script for local Lambda testing with Runtime Interface Emulator
 
 import json
 import os
+import subprocess
 
 import requests
 
 DEFAULT_S3_BUCKET = 'endolith-usgs-lidar-tiles'
+DEFAULT_CONTAINER_NAME = 'lidar-tile-generator-container'
 
 
-def validate_test_bucket():
+def validate_test_bucket(container_name=None):
     """Refuse local runs that would write to the production tile bucket."""
     bucket = os.environ.get('S3_BUCKET_NAME')
     if not bucket or bucket == DEFAULT_S3_BUCKET:
         print("❌ S3_BUCKET_NAME must be set to a separate test bucket "
               f"(not {DEFAULT_S3_BUCKET!r}) before running local tests.")
+        return False
+
+    container = container_name or os.environ.get(
+        'LAMBDA_CONTAINER_NAME', DEFAULT_CONTAINER_NAME)
+    try:
+        result = subprocess.run(
+            ['docker', 'exec', container, 'printenv', 'S3_BUCKET_NAME'],
+            capture_output=True, text=True, check=False)
+    except OSError as exc:
+        print(f"❌ Could not inspect container {container!r}: {exc}")
+        return False
+
+    container_bucket = result.stdout.strip()
+    if result.returncode != 0:
+        print(f"❌ Could not read S3_BUCKET_NAME from container {container!r}.")
+        if result.stderr.strip():
+            print(result.stderr.strip())
+        return False
+    if not container_bucket or container_bucket == DEFAULT_S3_BUCKET:
+        print(f"❌ Container {container!r} S3_BUCKET_NAME must be a separate "
+              f"test bucket (not {DEFAULT_S3_BUCKET!r}).")
+        return False
+    if container_bucket != bucket:
+        print(f"❌ Container {container!r} uses S3_BUCKET_NAME="
+              f"{container_bucket!r}, but the host shell uses {bucket!r}. "
+              "Restart the container with the same test bucket.")
         return False
     return True
 
@@ -68,6 +96,7 @@ def test_lambda_local():
         }
     })
 
+    failed_events = 0
     for test_case in test_events:
         test_name = test_case["name"]
         test_event = test_case["event"]
@@ -108,18 +137,25 @@ def test_lambda_local():
                           f"{result.get('headers', {}).get('Location')}")
                 else:
                     print(f"Response body: {result.get('body')}")
+                    failed_events += 1
             else:
                 print("❌ Lambda function failed with status "
                       f"{response.status_code}")
                 print(f"Response: {response.text}")
+                failed_events += 1
 
         except requests.exceptions.ConnectionError:
             print("❌ Could not connect to Lambda function")
             print("Make sure the Lambda container is running with:")
-            print("docker run -d -v \"$HOME/.aws-lambda-rie:/aws-lambda\" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_SESSION_TOKEN -e AWS_DEFAULT_REGION -e CLOUDFRONT_DOMAIN -e S3_BUCKET_NAME lidar-tile-generator conda run -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler")
+            print("docker run -d --name lidar-tile-generator-container -v \"$HOME/.aws-lambda-rie:/aws-lambda\" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_SESSION_TOKEN -e AWS_DEFAULT_REGION -e CLOUDFRONT_DOMAIN -e S3_BUCKET_NAME lidar-tile-generator conda run -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler")
+            failed_events += 1
         except Exception as e:
             print(f"❌ Error testing Lambda function: {e}")
+            failed_events += 1
 
+    if failed_events:
+        print(f"\n❌ {failed_events} of {len(test_events)} test events failed.")
+        return False
     return True
 
 
