@@ -42,7 +42,12 @@ for libdir in "${prefix}/lib" "${prefix}/lib/pdal"; do
     echo "Cannot search ${libdir}; refusing to report success." >&2
     exit 1
   fi
-  for f in "${libdir}"/libpdal_plugin_*draco*.so "${libdir}"/libpdal_plugin_*draco*.dylib; do
+  # Conda installs these as versioned shared libraries (for example
+  # libpdal_plugin_reader_draco.so.15 -> .so.15.2.0), so match versioned names too.
+  for f in "${libdir}"/libpdal_plugin_*draco*.so \
+           "${libdir}"/libpdal_plugin_*draco*.so.* \
+           "${libdir}"/libpdal_plugin_*draco*.dylib \
+           "${libdir}"/libpdal_plugin_*draco*.dylib.*; do
     rm -f "${f}"
     removed=$((removed + 1))
   done
