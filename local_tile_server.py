@@ -2,6 +2,7 @@
 
 import argparse
 import io
+import logging
 import os
 
 # lidar_tile_generator builds an S3 client at import time and requires
@@ -18,6 +19,7 @@ APP_DIR = os.path.dirname(os.path.abspath(__file__))
 NO_DATA_FILE = os.path.join(APP_DIR, 'tiles', 'no_data.jpg')
 
 app = Flask(__name__)
+logger = logging.getLogger(__name__)
 
 # Rendering changes should be visible immediately; disable browser caching even
 # though the deployed tile server caches rendered tiles for 24 hours.
@@ -65,6 +67,20 @@ def serve_tile(grid_method, zoom, x, y):
     response = send_file(io.BytesIO(tile_data), mimetype=content_type)
     response.headers.update(LOCAL_TILE_HEADERS)
     return response
+
+
+@app.errorhandler(Exception)
+def handle_unexpected_error(error):
+    logger.error(
+        "Unhandled error while serving tile",
+        exc_info=(type(error), error, error.__traceback__),
+    )
+    return Response(
+        "Internal server error.",
+        status=500,
+        mimetype='text/plain',
+        headers=LOCAL_ERROR_HEADERS,
+    )
 
 
 def main():
