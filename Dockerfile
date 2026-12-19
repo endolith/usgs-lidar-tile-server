@@ -6,6 +6,12 @@ COPY environment.yml /tmp/environment.yml
 # Create environment from file (heavy layer - should be cached)
 RUN conda env create -f /tmp/environment.yml
 
+# Remove PDAL's optional DRACO plugins, which are unusable without libdraco
+# and otherwise emit load errors at startup (see issue #38).
+COPY scripts/remove-pdal-draco-plugins.sh /tmp/remove-pdal-draco-plugins.sh
+RUN chmod +x /tmp/remove-pdal-draco-plugins.sh \
+    && CONDA_PREFIX=/opt/conda/envs/lidar /tmp/remove-pdal-draco-plugins.sh
+
 # Make RUN commands use the new environment
 SHELL ["conda", "run", "-n", "lidar", "/bin/bash", "-c"]
 

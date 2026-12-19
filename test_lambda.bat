@@ -36,6 +36,10 @@ REM --provenance=false tells Docker not to add extra metadata that Lambda doesn'
 REM -t lidar-tile-generator tags the image with our name
 REM --build-arg SERVER_VERSION=%GIT_COMMIT% passes the git commit hash as build argument
 docker build --platform linux/amd64 --provenance=false --build-arg SERVER_VERSION=%GIT_COMMIT% -t lidar-tile-generator .
+if errorlevel 1 (
+    echo Docker build failed. Stopping.
+    exit /b 1
+)
 
 echo.
 echo Step 5: Starting Lambda container with RIE...
@@ -76,9 +80,8 @@ echo Step 8: Showing container logs...
 REM Show full container logs for complete timing information
 echo.
 echo ====================================================================
-echo NOTE: You may see PDAL warnings about 'draco' plugin not found.
-echo These warnings are harmless - draco is an optional compression
-echo plugin that PDAL can use but isn't required for our tile generation.
+echo NOTE: The Docker image removes PDAL's optional 'draco' plugin during
+echo the build, so these logs should not contain draco load errors.
 echo ====================================================================
 echo.
 docker logs lidar-tile-generator-container
