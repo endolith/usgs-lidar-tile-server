@@ -350,6 +350,28 @@ def choose_target_epsg(records):
     return max(pool, key=lambda epsg: (counts[epsg], epsg))
 
 
+def require_vertical_conversion(src_srs, target_srs, dataset_name):
+    """Reject a vertical conversion PROJ can only do as a ballpark no-op.
+
+    PROJ can still return a transform for two vertical CRSs when the required
+    grid is absent or no real transformation exists; it silently applies a
+    ballpark (zero or approximate) vertical shift. That would label heights
+    with the target datum while leaving them unchanged, so fail loudly instead.
+    """
+    from pyproj import Transformer
+    from pyproj.exceptions import CRSError, ProjError
+
+    try:
+        Transformer.from_crs(
+            src_srs, target_srs, always_xy=True, allow_ballpark=False)
+    except (CRSError, ProjError) as e:
+        raise RuntimeError(
+            f"Dataset {dataset_name!r} cannot be converted from {src_srs} to "
+            f"{target_srs} without a ballpark (no-op or approximate) vertical "
+            "transformation. Install the PROJ grid files with "
+            f"download_proj_grids.py. ({e})")
+
+
 def require_proj_grids():
     """Fail at startup if the PROJ grid files for height conversion are absent.
 
@@ -503,6 +525,8 @@ def build_pdal_pipeline(extent_epsg3857, usgs_3dep_dataset_names,
         pipeline_stages.append(reader)
 
         if via_ellipsoid:
+            require_vertical_conversion(
+                "EPSG:4979", branch_out_srs, name)
             pipeline_stages.append({
                 "type": "filters.reprojection",
                 "in_srs": reader_srs,
@@ -533,6 +557,9 @@ def build_pdal_pipeline(extent_epsg3857, usgs_3dep_dataset_names,
             # Reproject when the vertical datum differs, and also when the
             # branch needs a horizontal CRS other than 3857 (e.g. 4326);
             # skip only when both already match.
+            if src_epsg is not None and src_epsg != target_epsg:
+                require_vertical_conversion(
+                    f"EPSG:3857+{src_epsg}", branch_out_srs, name)
             pipeline_stages.append({
                 "type": "filters.reprojection",
                 "in_srs": f"EPSG:3857+{src_epsg}",

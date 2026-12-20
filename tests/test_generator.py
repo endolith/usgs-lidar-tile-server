@@ -152,6 +152,29 @@ def test_build_pdal_pipeline_adds_optional_filters_and_writer(generator):
     assert any(stage.get("type") == "filters.smrf" for stage in stages)
 
 
+def test_build_pdal_pipeline_rejects_ballpark_vertical_conversion(generator):
+    """A missing vertical grid must fail rather than silently keep heights."""
+    record = {
+        "kind": "ngvd29",
+        "unit": "m",
+        "src_epsg": 7968,
+        "assume": False,
+        "mixed": False,
+        "target_epsg": 5703,
+    }
+    with pytest.raises(RuntimeError, match="ballpark"):
+        generator.build_pdal_pipeline(
+            EXTENT_3857,
+            ["dataset-a"],
+            0.5,
+            filterNoise=False,
+            reclassify=False,
+            savePointCloud=False,
+            vertical_records=[record],
+            target_epsg=5703,
+        )
+
+
 def test_build_pdal_pipeline_rejects_unknown_writer_type(generator):
     with pytest.raises(Exception, match="las.*laz"):
         generator.build_pdal_pipeline(

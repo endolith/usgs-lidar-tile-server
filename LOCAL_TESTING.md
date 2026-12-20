@@ -38,11 +38,14 @@ node --test tests/js/*.test.js
 # Set required environment variable
 $env:SERVER_VERSION="local-test"
 
+# S3_BUCKET_NAME must name a non-production test bucket
+$env:S3_BUCKET_NAME="your-test-bucket"
+
 # Test all grid methods
 python test_multiple_methods.py
 ```
 
-This generates tiles directly without Docker, testing the complete pipeline with real LIDAR data.
+This generates tiles directly without Docker, testing the complete pipeline with real LIDAR data. Use a separate test bucket and AWS credentials scoped to that bucket only; the smoke-test scripts refuse to run without an explicit non-production `S3_BUCKET_NAME`.
 
 **Height conversion needs the PROJ grids.** The generator converts every dataset's heights to one vertical datum (see README, "Vertical Datums"). That needs geoid/EGM2008/VERTCON grid files. Download them once into a directory and point PROJ at it. `PROJ_DATA` takes precedence over `PROJ_LIB` when nonempty; both accept a path-separated list of directories. `PROJ_LIB` is used only when `PROJ_DATA` is unset or empty. Startup fails if any required grid file is missing from the directories it resolves, because PROJ would otherwise leave heights unconverted; only an unresolvable PROJ directory logs a warning and skips the check.
 
@@ -61,8 +64,8 @@ export PROJ_DATA=/path/to/proj-share
 
 ### Output
 
-- Creates `direct_test_tile_{method}.jpg` files for each grid method
-- Saves tiles to `./{method}/18/77154/98583.jpg` directories
+- Creates `direct_test_tile_{method}.jpg` files in the directory you ran it from
+- Runs in a temporary empty working directory, so cached `{method}/` tiles and point clouds from earlier runs cannot mask a change to the pipeline
 - Tests Statue of Liberty area (zoom 18, tile 77154/98583)
 
 ### Option 2: Docker Testing (Recommended for Production Verification)
@@ -89,12 +92,13 @@ docker build --platform linux/amd64 --provenance=false -t lidar-tile-generator .
 
 ```powershell
 # Use environment variables for AWS credentials (required for conda environments)
-docker run -d -v "$env:USERPROFILE\.aws-lambda-rie:/aws-lambda" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie -e AWS_ACCESS_KEY_ID=your_access_key_id -e AWS_SECRET_ACCESS_KEY=your_secret_access_key -e AWS_DEFAULT_REGION=us-east-2 -e CLOUDFRONT_DOMAIN=your-cloudfront-domain.cloudfront.net lidar-tile-generator conda run -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler
+$env:S3_BUCKET_NAME="your-test-bucket"
+docker run -d -v "$env:USERPROFILE\.aws-lambda-rie:/aws-lambda" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie -e AWS_ACCESS_KEY_ID=your_access_key_id -e AWS_SECRET_ACCESS_KEY=your_secret_access_key -e AWS_DEFAULT_REGION=us-east-2 -e CLOUDFRONT_DOMAIN=your-cloudfront-domain.cloudfront.net -e S3_BUCKET_NAME=your-test-bucket lidar-tile-generator conda run -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler
 ```
 
 **Note**:
 
-- Replace `your_access_key_id`, `your_secret_access_key`, and `your-cloudfront-domain.cloudfront.net` with your actual values
+- Replace `your-test-bucket`, `your_access_key_id`, `your_secret_access_key`, and `your-cloudfront-domain.cloudfront.net` with your actual values. Use a separate test bucket and credentials scoped to it; the smoke-test script refuses to run without a non-production `S3_BUCKET_NAME` and aborts if the bucket is the production bucket.
 - The conda environment requires environment variables for AWS credentials (file mounting and AWS_PROFILE don't work)
 - The Lambda function requires AWS credentials to access S3 for tile caching
 
