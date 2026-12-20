@@ -48,7 +48,7 @@ for libdir in "${prefix}/lib" "${prefix}/lib/pdal"; do
            "${libdir}"/libpdal_plugin_*draco*.so.* \
            "${libdir}"/libpdal_plugin_*draco*.dylib \
            "${libdir}"/libpdal_plugin_*draco*.dylib.*; do
-    rm -f "${f}"
+    rm -f -- "${f}"
     removed=$((removed + 1))
   done
 done
