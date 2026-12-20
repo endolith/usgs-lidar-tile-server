@@ -323,3 +323,214 @@ def test_seed_mpl_font_cache_preserves_existing_font_list(
     generator._seed_mpl_font_cache()
 
     assert existing.read_text() == '{"_version": 390, "local": true}'
+
+
+def test_seed_mpl_font_cache_removes_partial_copy_on_failure(
+    generator, monkeypatch, tmp_path
+):
+    """A failed copy leaves no partial font list or temp file behind."""
+    prebuilt = tmp_path / "prebuilt"
+    prebuilt.mkdir()
+    (prebuilt / "fontlist-v390.json").write_text('{"_version": 390}')
+    target = tmp_path / "mplconfig"
+    monkeypatch.setattr(generator, "_PREBUILT_MPL_FONTCACHE_DIR", str(prebuilt))
+    monkeypatch.setenv("MPLCONFIGDIR", str(target))
+
+    def fail_copy(source, destination):
+        with open(destination, "w", encoding="utf-8") as partial:
+            partial.write('{"incomplete"')
+        raise OSError("disk full")
+
+    monkeypatch.setattr(generator.shutil, "copy2", fail_copy)
+
+    generator._seed_mpl_font_cache()
+
+    assert target.is_dir()
+    assert list(target.iterdir()) == []
+
+
+def test_seed_mpl_font_cache_does_not_replace_concurrent_font_list(
+    generator, monkeypatch, tmp_path
+):
+    """A font list created during the copy wins over the prebuilt one."""
+    prebuilt = tmp_path / "prebuilt"
+    prebuilt.mkdir()
+    (prebuilt / "fontlist-v390.json").write_text('{"_version": 390}')
+    target = tmp_path / "mplconfig"
+    monkeypatch.setattr(generator, "_PREBUILT_MPL_FONTCACHE_DIR", str(prebuilt))
+    monkeypatch.setenv("MPLCONFIGDIR", str(target))
+    existing = target / "fontlist-v390.json"
+    original_copy = generator.shutil.copy2
+
+    def copy_and_publish(source, destination):
+        original_copy(source, destination)
+        existing.write_text('{"_version": 390, "concurrent": true}')
+
+    monkeypatch.setattr(generator.shutil, "copy2", copy_and_publish)
+
+    generator._seed_mpl_font_cache()
+
+    assert existing.read_text() == '{"_version": 390, "concurrent": true}'
+    assert [path.name for path in target.iterdir()] == ["fontlist-v390.json"]
+
+
+def test_mpl_cache_skips_private_root_when_default_is_usable(
+    generator, monkeypatch, tmp_path
+):
+    """A usable default config dir does not touch the temp directory."""
+    xdg_cache = tmp_path / "xdg-cache"
+    default_config = tmp_path / "matplotlib"
+    monkeypatch.setenv("XDG_CACHE_HOME", str(xdg_cache))
+    monkeypatch.delenv("MPLCONFIGDIR", raising=False)
+    monkeypatch.setattr(
+        generator, "_default_mpl_config_dir", lambda: str(default_config)
+    )
+
+    def unexpected_private_root():
+        raise AssertionError("_private_cache_root should not be called")
+
+    monkeypatch.setattr(generator, "_private_cache_root", unexpected_private_root)
+
+    generator._configure_mpl_cache_dirs()
+
+    assert "MPLCONFIGDIR" not in generator.os.environ
+
+
+def test_mpl_cache_creates_root_for_unusable_default(
+    generator, monkeypatch, tmp_path
+):
+    """An unusable default config dir gets a writable fallback root."""
+    xdg_cache = tmp_path / "xdg-cache"
+    cache_root = tmp_path / "cache-root"
+    default_config = tmp_path / "not-a-directory"
+    default_config.write_text("file")
+    monkeypatch.setenv("XDG_CACHE_HOME", str(xdg_cache))
+    monkeypatch.delenv("MPLCONFIGDIR", raising=False)
+    monkeypatch.setattr(
+        generator, "_default_mpl_config_dir", lambda: str(default_config)
+    )
+    calls = []
+
+    def private_root():
+        calls.append(True)
+        return str(cache_root)
+
+    monkeypatch.setattr(generator, "_private_cache_root", private_root)
+
+    generator._configure_mpl_cache_dirs()
+
+    assert calls == [True]
+    assert generator.os.environ["XDG_CACHE_HOME"] == str(xdg_cache)
+    assert generator.os.environ["MPLCONFIGDIR"] == str(
+        cache_root / "matplotlib"
+    )
+
+
+def test_mpl_cache_replaces_unusable_override(
+    generator, monkeypatch, tmp_path
+):
+    """An unusable MPLCONFIGDIR is redirected to a writable seeded fallback."""
+    prebuilt = tmp_path / "prebuilt"
+    prebuilt.mkdir()
+    (prebuilt / "fontlist-v390.json").write_text('{"_version": 390}')
+    xdg_cache = tmp_path / "xdg-cache"
+    cache_root = tmp_path / "cache-root"
+    unusable = tmp_path / "not-a-directory"
+    unusable.write_text("file")
+    monkeypatch.setenv("XDG_CACHE_HOME", str(xdg_cache))
+    monkeypatch.setenv("MPLCONFIGDIR", str(unusable))
+    monkeypatch.setattr(generator, "_PREBUILT_MPL_FONTCACHE_DIR", str(prebuilt))
+    monkeypatch.setattr(generator, "_private_cache_root", lambda: str(cache_root))
+
+    generator._configure_mpl_cache_dirs()
+    generator._seed_mpl_font_cache()
+
+    fallback = cache_root / "matplotlib"
+    assert generator.os.environ["MPLCONFIGDIR"] == str(fallback)
+    assert (fallback / "fontlist-v390.json").read_text() == '{"_version": 390}'
+    assert unusable.read_text() == "file"
+
+
+def test_mpl_cache_preserves_usable_override(
+    generator, monkeypatch, tmp_path
+):
+    """A writable MPLCONFIGDIR is left unchanged."""
+    xdg_cache = tmp_path / "xdg-cache"
+    override = tmp_path / "custom-mplconfig"
+    override.mkdir()
+    monkeypatch.setenv("XDG_CACHE_HOME", str(xdg_cache))
+    monkeypatch.setenv("MPLCONFIGDIR", str(override))
+    monkeypatch.setattr(
+        generator,
+        "_private_cache_root",
+        lambda: (_ for _ in ()).throw(AssertionError("unexpected cache root")),
+    )
+
+    generator._configure_mpl_cache_dirs()
+
+    assert generator.os.environ["MPLCONFIGDIR"] == str(override)
+
+
+@pytest.mark.parametrize("kind", ["empty", "file"])
+def test_mpl_cache_replaces_unusable_xdg_cache_home(
+    generator, monkeypatch, tmp_path, kind
+):
+    """Empty or unusable XDG_CACHE_HOME values are replaced and seeded."""
+    prebuilt = tmp_path / "prebuilt"
+    prebuilt.mkdir()
+    (prebuilt / "fontlist-v390.json").write_text('{"_version": 390}')
+    cache_root = tmp_path / "cache-root"
+    default_config = tmp_path / "default-mplconfig"
+    if kind == "empty":
+        monkeypatch.setenv("XDG_CACHE_HOME", "")
+    else:
+        unusable = tmp_path / "not-a-directory"
+        unusable.write_text("file")
+        monkeypatch.setenv("XDG_CACHE_HOME", str(unusable))
+    monkeypatch.delenv("MPLCONFIGDIR", raising=False)
+    monkeypatch.setattr(generator.sys, "platform", "linux")
+    monkeypatch.setattr(
+        generator, "_default_mpl_config_dir", lambda: str(default_config)
+    )
+    monkeypatch.setattr(generator, "_PREBUILT_MPL_FONTCACHE_DIR", str(prebuilt))
+    monkeypatch.setattr(generator, "_private_cache_root", lambda: str(cache_root))
+
+    generator._configure_mpl_cache_dirs()
+    generator._seed_mpl_font_cache()
+
+    assert generator.os.environ["XDG_CACHE_HOME"] == str(cache_root)
+    assert "MPLCONFIGDIR" not in generator.os.environ
+    assert (
+        cache_root / "matplotlib" / "fontlist-v390.json"
+    ).read_text() == '{"_version": 390}'
+
+
+@pytest.mark.parametrize(
+    ("platform_name", "use_xdg_override", "expected_relative"),
+    [
+        ("linux", True, "xdg/matplotlib"),
+        ("linux", False, "home/.config/matplotlib"),
+        ("freebsd", True, "xdg/matplotlib"),
+        ("freebsd", False, "home/.config/matplotlib"),
+        ("darwin", True, "home/.matplotlib"),
+        ("win32", True, "home/.matplotlib"),
+    ],
+)
+def test_default_mpl_config_dir_matches_matplotlib(
+    generator, monkeypatch, tmp_path, platform_name, use_xdg_override,
+    expected_relative,
+):
+    """The config dir probe follows Matplotlib's per-platform default."""
+    home = tmp_path / "home"
+    home.mkdir()
+    xdg_config = tmp_path / "xdg"
+    monkeypatch.setattr(generator.sys, "platform", platform_name)
+    monkeypatch.setattr(generator.os.path, "expanduser", lambda path: str(home))
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    monkeypatch.setenv("APPDATA", str(tmp_path / "appdata"))
+    if use_xdg_override:
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg_config))
+
+    assert generator._default_mpl_config_dir() == str(
+        tmp_path / expected_relative
+    )
