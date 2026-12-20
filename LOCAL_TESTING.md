@@ -38,11 +38,14 @@ node --test tests/js/*.test.js
 # Set required environment variable
 $env:SERVER_VERSION="local-test"
 
+# S3_BUCKET_NAME must name a non-production test bucket
+$env:S3_BUCKET_NAME="your-test-bucket"
+
 # Test all grid methods
 python test_multiple_methods.py
 ```
 
-This generates tiles directly without Docker, testing the complete pipeline with real LIDAR data.
+This generates tiles directly without Docker, testing the complete pipeline with real LIDAR data. Use a separate test bucket and AWS credentials scoped to that bucket only. The guarded smoke tests (`test_lambda.bat` and `test_lambda_local.py`) refuse to run without an explicit non-production `S3_BUCKET_NAME`; other launch commands must forward the same checked value themselves.
 
 ### What it tests
 
@@ -120,12 +123,13 @@ docker build --platform linux/amd64 --provenance=false -t lidar-tile-generator .
 
 ```powershell
 # Use environment variables for AWS credentials (required for conda environments)
-docker run -d -v "$env:USERPROFILE\.aws-lambda-rie:/aws-lambda" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie -e AWS_ACCESS_KEY_ID=your_access_key_id -e AWS_SECRET_ACCESS_KEY=your_secret_access_key -e AWS_DEFAULT_REGION=us-east-2 -e CLOUDFRONT_DOMAIN=your-cloudfront-domain.cloudfront.net lidar-tile-generator conda run -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler
+$env:S3_BUCKET_NAME="your-test-bucket"
+docker run -d -v "$env:USERPROFILE\.aws-lambda-rie:/aws-lambda" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie -e AWS_ACCESS_KEY_ID=your_access_key_id -e AWS_SECRET_ACCESS_KEY=your_secret_access_key -e AWS_DEFAULT_REGION=us-east-2 -e CLOUDFRONT_DOMAIN=your-cloudfront-domain.cloudfront.net -e S3_BUCKET_NAME=$env:S3_BUCKET_NAME lidar-tile-generator conda run -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler
 ```
 
 **Note**:
 
-- Replace `your_access_key_id`, `your_secret_access_key`, and `your-cloudfront-domain.cloudfront.net` with your actual values
+- Replace `your-test-bucket`, `your_access_key_id`, `your_secret_access_key`, and `your-cloudfront-domain.cloudfront.net` with your actual values. Use a separate test bucket and credentials scoped to it. The container command forwards the same `$env:S3_BUCKET_NAME` that `test_lambda_local.py` checks, and `test_lambda_local.py` refuses a missing or production bucket. The handler also refuses to start if `S3_BUCKET_NAME` is missing.
 - The conda environment requires environment variables for AWS credentials (file mounting and AWS_PROFILE don't work)
 - The Lambda function requires AWS credentials to access S3 for tile caching
 
@@ -139,7 +143,17 @@ This tests the **exact same Lambda function** that will run on AWS, using the Ru
 
 **Note**: AWS credentials are mounted into the container for S3 access. The function will generate tiles and save them to S3 for caching.
 
+### Run the Lambda Service with Compose
+
+After installing RIE in Step 1, Compose mounts it read-only at `/aws-lambda/aws-lambda-rie` and starts the Lambda handler through the emulator. Set `$env:S3_BUCKET_NAME` to a non-production bucket before starting the service.
+
+```bash
+docker compose up lambda
+```
+
 ### Interactive Shell for Debugging
+
+Set `$env:S3_BUCKET_NAME` to a non-production bucket before running Compose commands; Compose refuses missing or production bucket names.
 
 ```bash
 # Get an interactive shell in the same container
@@ -287,7 +301,7 @@ The supplied `test_lambda.bat` shows the last 200 lines of logs after each test 
 If you want real-time streaming logs instead, start the container interactively:
 
 ```powershell
-docker run -it --name lidar-tile-generator-debug -v "$env:USERPROFILE\.aws-lambda-rie:/aws-lambda" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie <env vars> lidar-tile-generator conda run --no-capture-output -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler
+docker run -it --name lidar-tile-generator-debug -v "$env:USERPROFILE\.aws-lambda-rie:/aws-lambda" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie -e S3_BUCKET_NAME=$env:S3_BUCKET_NAME <env vars> lidar-tile-generator conda run --no-capture-output -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler
 ```
 
 ### Docker Command Syntax
@@ -296,10 +310,10 @@ docker run -it --name lidar-tile-generator-debug -v "$env:USERPROFILE\.aws-lambd
 
 ```bash
 # CORRECT:
-docker run -d -v "$env:USERPROFILE\.aws-lambda-rie:/aws-lambda" -v "$env:USERPROFILE\.aws:/root/.aws" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie lidar-tile-generator conda run -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler
+docker run -d -v "$env:USERPROFILE\.aws-lambda-rie:/aws-lambda" -v "$env:USERPROFILE\.aws:/root/.aws" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie -e S3_BUCKET_NAME=$env:S3_BUCKET_NAME lidar-tile-generator conda run -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler
 
 # WRONG (will cause "executable file not found" error):
-docker run -d -v "$env:USERPROFILE\.aws-lambda-rie:/aws-lambda" -p 9000:8080 lidar-tile-generator --entrypoint /aws-lambda/aws-lambda-rie "conda run -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler"
+docker run -d -v "$env:USERPROFILE\.aws-lambda-rie:/aws-lambda" -p 9000:8080 -e S3_BUCKET_NAME=$env:S3_BUCKET_NAME lidar-tile-generator --entrypoint /aws-lambda/aws-lambda-rie "conda run -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler"
 ```
 
 ### AWS Credentials

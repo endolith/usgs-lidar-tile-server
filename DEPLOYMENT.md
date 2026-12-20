@@ -194,7 +194,10 @@ Before deploying, test locally using the Runtime Interface Emulator:
    $env:AWS_ACCESS_KEY_ID="your_access_key_id"
    $env:AWS_SECRET_ACCESS_KEY="your_secret_access_key"
    $env:CLOUDFRONT_DOMAIN="your-cloudfront-domain.cloudfront.net"
+   $env:S3_BUCKET_NAME="your-test-bucket"
    ```
+
+   Use a separate test bucket and AWS credentials scoped to that bucket only. The `test_lambda.bat` helper validates that `S3_BUCKET_NAME` names a non-production bucket and forwards it to the container; manual launch commands must pass the same checked `S3_BUCKET_NAME` to `docker run`. The handler refuses to start when `S3_BUCKET_NAME` is unset, but it does not itself reject the production bucket name.
 
 2. **Run local test**:
 

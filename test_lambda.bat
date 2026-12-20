@@ -18,6 +18,18 @@ if errorlevel 1 (
 echo Docker Desktop is ready!
 
 echo.
+echo Step 1b: Checking S3_BUCKET_NAME points at a test bucket...
+REM Never run smoke tests against the production bucket
+if "%S3_BUCKET_NAME%"=="" (
+    echo ERROR: S3_BUCKET_NAME is not set. Set it to a non-production test bucket and use credentials scoped to that bucket.
+    exit /b 1
+)
+if /i "%S3_BUCKET_NAME%"=="endolith-usgs-lidar-tiles" (
+    echo ERROR: S3_BUCKET_NAME points at the production bucket. Set it to a non-production test bucket.
+    exit /b 1
+)
+
+echo.
 echo Step 2: Stopping and removing any existing containers...
 REM Stop and remove container by name to avoid conflicts
 docker stop lidar-tile-generator-container 2>nul
@@ -51,6 +63,7 @@ REM -e AWS_ACCESS_KEY_ID=... passes AWS credentials as environment variables
 REM    Required because conda environment doesn't read mounted credential files properly
 REM -e AWS_DEFAULT_REGION=us-east-2 sets the AWS region
 REM -e CLOUDFRONT_DOMAIN=... sets CloudFront domain for no-data redirects
+REM -e S3_BUCKET_NAME=... points the container at an isolated test bucket
 REM lidar-tile-generator is our image name
 REM conda run --no-capture-output -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler
 REM    --no-capture-output allows Python logs to flow through conda to Docker logs
@@ -58,7 +71,7 @@ REM    Runs Python in the conda environment with the Lambda handler
 REM
 REM IMPORTANT: Replace the AWS credentials and CloudFront domain with your actual values
 REM You can also set these as environment variables and use %AWS_ACCESS_KEY_ID% etc.
-docker run -d --name lidar-tile-generator-container -v "%USERPROFILE%\.aws-lambda-rie:/aws-lambda" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie -e AWS_ACCESS_KEY_ID=%AWS_ACCESS_KEY_ID% -e AWS_SECRET_ACCESS_KEY=%AWS_SECRET_ACCESS_KEY% -e AWS_DEFAULT_REGION=us-east-2 -e CLOUDFRONT_DOMAIN=%CLOUDFRONT_DOMAIN% lidar-tile-generator conda run --no-capture-output -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler
+docker run -d --name lidar-tile-generator-container -v "%USERPROFILE%\.aws-lambda-rie:/aws-lambda" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie -e AWS_ACCESS_KEY_ID=%AWS_ACCESS_KEY_ID% -e AWS_SECRET_ACCESS_KEY=%AWS_SECRET_ACCESS_KEY% -e AWS_DEFAULT_REGION=us-east-2 -e CLOUDFRONT_DOMAIN=%CLOUDFRONT_DOMAIN% -e S3_BUCKET_NAME=%S3_BUCKET_NAME% lidar-tile-generator conda run --no-capture-output -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler
 
 echo.
 echo Step 6: Waiting for container to start...

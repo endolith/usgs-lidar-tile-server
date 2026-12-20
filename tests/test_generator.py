@@ -22,6 +22,27 @@ def event_from_url(url):
     return {"pathParameters": path_parameters(url)}
 
 
+@pytest.mark.parametrize("bucket", [None, "", "   "])
+def test_require_bucket_name_rejects_missing_bucket(generator, monkeypatch, bucket):
+    """A missing S3_BUCKET_NAME fails instead of defaulting to production."""
+    if bucket is None:
+        monkeypatch.delenv("S3_BUCKET_NAME", raising=False)
+    else:
+        monkeypatch.setenv("S3_BUCKET_NAME", bucket)
+
+    with pytest.raises(
+        RuntimeError, match="S3_BUCKET_NAME environment variable must be set"
+    ):
+        generator.require_bucket_name()
+
+
+def test_require_bucket_name_trims_whitespace(generator, monkeypatch):
+    """S3_BUCKET_NAME ignores accidental surrounding whitespace."""
+    monkeypatch.setenv("S3_BUCKET_NAME", "  test-bucket  ")
+
+    assert generator.require_bucket_name() == "test-bucket"
+
+
 def test_gcs_to_proj_converts_to_web_mercator(generator):
     import mercantile
 
