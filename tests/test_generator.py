@@ -289,3 +289,37 @@ def test_lambda_handler_redirects_uncached_tile_with_no_data(
     assert response["headers"]["Cache-Control"] == "public, max-age=86400"
     assert response["body"] == ""
     assert not (tmp_path / "min").exists()
+
+
+def test_seed_mpl_font_cache_copies_prebuilt_font_list(
+    generator, monkeypatch, tmp_path
+):
+    prebuilt = tmp_path / "prebuilt"
+    prebuilt.mkdir()
+    font_list = prebuilt / "fontlist-v390.json"
+    font_list.write_text('{"_version": 390}')
+    target = tmp_path / "mplconfig"
+    monkeypatch.setattr(generator, "_PREBUILT_MPL_FONTCACHE_DIR", str(prebuilt))
+    monkeypatch.setenv("MPLCONFIGDIR", str(target))
+
+    generator._seed_mpl_font_cache()
+
+    assert (target / "fontlist-v390.json").read_text() == '{"_version": 390}'
+
+
+def test_seed_mpl_font_cache_preserves_existing_font_list(
+    generator, monkeypatch, tmp_path
+):
+    prebuilt = tmp_path / "prebuilt"
+    prebuilt.mkdir()
+    (prebuilt / "fontlist-v390.json").write_text('{"_version": 390}')
+    target = tmp_path / "mplconfig"
+    target.mkdir()
+    existing = target / "fontlist-v390.json"
+    existing.write_text('{"_version": 390, "local": true}')
+    monkeypatch.setattr(generator, "_PREBUILT_MPL_FONTCACHE_DIR", str(prebuilt))
+    monkeypatch.setenv("MPLCONFIGDIR", str(target))
+
+    generator._seed_mpl_font_cache()
+
+    assert existing.read_text() == '{"_version": 390, "local": true}'

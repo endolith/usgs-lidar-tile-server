@@ -72,6 +72,7 @@ import json
 import logging
 import os
 import pickle
+import shutil
 import stat
 import sys
 import tempfile
@@ -132,6 +133,49 @@ def _default_mpl_config_dir():
     return os.path.join(base, "matplotlib")
 
 
+_PREBUILT_MPL_FONTCACHE_DIR = "/opt/matplotlib-cache"
+
+
+def _mpl_cache_dir():
+    """Return the directory Matplotlib will use for its font cache."""
+    if os.environ.get("MPLCONFIGDIR"):
+        return os.environ["MPLCONFIGDIR"]
+    if sys.platform.startswith(("linux", "freebsd")):
+        return os.path.join(
+            os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"),
+            "matplotlib",
+        )
+    return os.path.join(os.path.expanduser("~"), ".matplotlib")
+
+
+def _seed_mpl_font_cache():
+    """Copy the image's prebuilt font cache into Matplotlib's cache directory.
+
+    Matplotlib still requires a writable cache directory, so the Docker image
+    prebuilds the font list and this copies it into the writable directory
+    selected at runtime. That lets cold starts skip scanning every system font.
+    """
+    try:
+        names = os.listdir(_PREBUILT_MPL_FONTCACHE_DIR)
+    except OSError:
+        return
+    target_dir = _mpl_cache_dir()
+    if not _usable_dir(target_dir):
+        return
+    for name in names:
+        if not (name.startswith("fontlist-v") and name.endswith(".json")):
+            continue
+        target = os.path.join(target_dir, name)
+        if os.path.exists(target):
+            continue
+        try:
+            shutil.copy2(os.path.join(_PREBUILT_MPL_FONTCACHE_DIR, name), target)
+        except OSError as exc:
+            logging.getLogger(__name__).warning(
+                "Could not copy prebuilt Matplotlib font cache %s: %s", name, exc
+            )
+
+
 if "XDG_CACHE_HOME" not in os.environ or "MPLCONFIGDIR" not in os.environ:
     _cache_root = _private_cache_root()
 if "XDG_CACHE_HOME" not in os.environ:
@@ -147,6 +191,7 @@ if "MPLCONFIGDIR" not in os.environ and not _usable_dir(_default_mpl_config_dir(
         logging.getLogger(__name__).warning(
             "Could not create a writable matplotlib config dir; matplotlib "
             "will fall back to a temporary directory.")
+_seed_mpl_font_cache()
 
 import boto3
 import geopandas as gpd
