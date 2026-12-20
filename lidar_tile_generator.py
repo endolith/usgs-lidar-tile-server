@@ -188,6 +188,8 @@ EQUATOR_M_PER_PX = 156543.03392
 # Version prefix for local/Lambda tile, DSM and point-cloud caches so tiles
 # built with older resolution rules are not reused. S3 tile keys remain at the
 # unprefixed URL path because the CloudFront S3 origin maps requests directly.
+# Bumping this therefore clears only local caches; purge S3 tiles and
+# invalidate CloudFront as described in DEPLOYMENT.md.
 RESOLUTION_SCHEME = "v2"
 
 # Common headers for tile responses
