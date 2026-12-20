@@ -20,7 +20,7 @@ Delete cached test tiles before rerunning `test_multiple_methods.py`. Otherwise 
 
 ```bash
 # POSIX shell: direct Python test (conda env with GDAL/PDAL, AWS credentials configured)
-rm -f ./min/18/77154/98583.jpg ./max/18/77154/98583.jpg ./idw/18/77154/98583.jpg ./mean/18/77154/98583.jpg ./count/18/77154/98583.jpg ./stdev/18/77154/98583.jpg && (unset AWS_LAMBDA_FUNCTION_NAME; SERVER_VERSION=local-test python test_multiple_methods.py)
+rm -f ./min/18/77154/98583.jpg ./max/18/77154/98583.jpg ./idw/18/77154/98583.jpg ./mean/18/77154/98583.jpg ./count/18/77154/98583.jpg ./stdev/18/77154/98583.jpg && (unset AWS_LAMBDA_FUNCTION_NAME && SERVER_VERSION=local-test python test_multiple_methods.py)
 ```
 
 ```powershell
