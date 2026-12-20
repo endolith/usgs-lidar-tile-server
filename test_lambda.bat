@@ -63,6 +63,10 @@ REM
 REM IMPORTANT: Replace the AWS credentials and CloudFront domain with your actual values
 REM You can also set these as environment variables and use %AWS_ACCESS_KEY_ID% etc.
 docker run -d --name lidar-tile-generator-container -v "%USERPROFILE%\.aws-lambda-rie:/aws-lambda" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie -e AWS_ACCESS_KEY_ID=%AWS_ACCESS_KEY_ID% -e AWS_SECRET_ACCESS_KEY=%AWS_SECRET_ACCESS_KEY% -e AWS_DEFAULT_REGION=us-east-2 -e CLOUDFRONT_DOMAIN=%CLOUDFRONT_DOMAIN% lidar-tile-generator conda run --no-capture-output -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler
+if errorlevel 1 (
+    echo Docker run failed. Stopping.
+    exit /b 1
+)
 
 echo.
 echo Step 6: Waiting for container to start...
