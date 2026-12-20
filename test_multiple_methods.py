@@ -40,8 +40,13 @@ def test_all_methods():
         if tile_data:
             # Save the tile
             filename = f"direct_test_tile_{method}.jpg"
-            with open(filename, 'wb') as f:
-                f.write(tile_data)
+            try:
+                with open(filename, 'wb') as f:
+                    f.write(tile_data)
+            except OSError as exc:
+                failures.append((method, f"save failed: {type(exc).__name__}: {exc}"))
+                print(f"❌ Tile save failed: {type(exc).__name__}: {exc}")
+                continue
             print(f"✅ Tile saved as {filename} ({len(tile_data)} bytes)")
             print(f"Content-Type: {content_type}")
             print(f"Status Code: {status_code}")
