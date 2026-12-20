@@ -40,25 +40,53 @@ Invalid tile URL handling (CloudFront Function) is configured in **Step 6**.
 
 1. **Login to ECR**:
 
+   **Linux/macOS (Bash) or Windows (PowerShell):**
+
    ```bash
    aws ecr get-login-password --region us-east-2 | docker login --username AWS --password-stdin 123456789012.dkr.ecr.us-east-2.amazonaws.com
    ```
 
 2. **Build the image**:
 
+   **Linux/macOS (Bash):**
+
    ```bash
-   docker build --platform linux/amd64 --provenance=false -t lidar-tile-generator .
+   if ! SERVER_VERSION="$(git rev-parse --short HEAD)"; then
+     echo "git rev-parse failed" >&2
+     exit 1
+   fi
+   if ! GIT_STATUS="$(git status --porcelain)"; then
+     echo "git status failed" >&2
+     exit 1
+   fi
+   if [ -n "$GIT_STATUS" ]; then SERVER_VERSION="${SERVER_VERSION}-dirty"; fi
+   docker build --platform linux/amd64 --provenance=false --build-arg SERVER_VERSION="$SERVER_VERSION" -t lidar-tile-generator .
    ```
 
-   **Note**: Use `docker build` (not `docker buildx build`) for consistency with local testing.
+   **Windows (PowerShell):**
+
+   ```powershell
+   $SERVER_VERSION = git rev-parse --short HEAD
+   if ($LASTEXITCODE -ne 0) { throw "git rev-parse failed" }
+   $GIT_STATUS = git status --porcelain
+   if ($LASTEXITCODE -ne 0) { throw "git status failed" }
+   if ($GIT_STATUS) { $SERVER_VERSION = "$SERVER_VERSION-dirty" }
+   docker build --platform linux/amd64 --provenance=false --build-arg "SERVER_VERSION=$SERVER_VERSION" -t lidar-tile-generator .
+   ```
+
+   **Note**: Use `docker build` (not `docker buildx build`) for consistency with local testing. Pass the short git commit as `SERVER_VERSION` so tile EXIF metadata records the deployed commit. The command appends `-dirty` when there are uncommitted changes; deploy only from a clean checkout so the recorded commit matches the copied source.
 
 3. **Tag for ECR**:
+
+   **Linux/macOS (Bash) or Windows (PowerShell):**
 
    ```bash
    docker tag lidar-tile-generator:latest 123456789012.dkr.ecr.us-east-2.amazonaws.com/lidar-tile-generator:latest
    ```
 
 4. **Push to ECR**:
+
+   **Linux/macOS (Bash) or Windows (PowerShell):**
 
    ```bash
    docker push 123456789012.dkr.ecr.us-east-2.amazonaws.com/lidar-tile-generator:latest
@@ -188,22 +216,39 @@ Source: `tileRequestValidator.js` in this repo.
 
 Before deploying, test locally using the Runtime Interface Emulator:
 
-1. **Set environment variables** (PowerShell):
+1. **Set environment variables**:
 
-   ```powershell
-   $env:AWS_ACCESS_KEY_ID="your_access_key_id"
-   $env:AWS_SECRET_ACCESS_KEY="your_secret_access_key"
-   $env:CLOUDFRONT_DOMAIN="your-cloudfront-domain.cloudfront.net"
-   $env:S3_BUCKET_NAME="your-test-bucket"
+   **Linux/macOS (Bash):**
+
+   ```bash
+   export AWS_ACCESS_KEY_ID="your_access_key_id"
+   export AWS_SECRET_ACCESS_KEY="your_secret_access_key"
+   # Long-term keys: clear any session token left over from an earlier session.
+   unset AWS_SESSION_TOKEN
+   # Temporary credentials: uncomment the next line. It must follow the unset line.
+   # export AWS_SESSION_TOKEN="your_session_token"
+   export AWS_DEFAULT_REGION="us-east-2"
+   export CLOUDFRONT_DOMAIN="your-cloudfront-domain.cloudfront.net"
+   export S3_BUCKET_NAME="your-test-bucket"
    ```
 
-   Use a separate test bucket and AWS credentials scoped to that bucket only. The local smoke tests refuse to run without an explicit non-production `S3_BUCKET_NAME`, so they cannot publish test tiles to the production bucket.
+   **Windows (PowerShell):**
+
+   ```powershell
+   $env:AWS_ACCESS_KEY_ID = "your_access_key_id"
+   $env:AWS_SECRET_ACCESS_KEY = "your_secret_access_key"
+   # Long-term keys: clear any session token left over from an earlier session.
+   Remove-Item Env:AWS_SESSION_TOKEN -ErrorAction SilentlyContinue
+   # Temporary credentials: use the manual docker run command in LOCAL_TESTING.md;
+   # test_lambda.bat does not forward AWS_SESSION_TOKEN.
+   $env:AWS_DEFAULT_REGION = "us-east-2"
+   $env:CLOUDFRONT_DOMAIN = "your-cloudfront-domain.cloudfront.net"
+   $env:S3_BUCKET_NAME = "your-test-bucket"
+   ```
 
 2. **Run local test**:
 
-   ```bash
-   test_lambda.bat
-   ```
+   Follow the Docker testing steps in [LOCAL_TESTING.md](LOCAL_TESTING.md). On Windows, `.\test_lambda.bat` works with long-term credentials from the variables above; for temporary credentials, use the manual `docker run` command in LOCAL_TESTING.md because the helper does not forward `AWS_SESSION_TOKEN`. Use a separate test bucket for `S3_BUCKET_NAME` and credentials that cannot write to the production bucket.
 
 3. **Verify output**: Check for successful tile generation and S3 caching
 
