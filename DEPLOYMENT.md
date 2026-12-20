@@ -216,6 +216,18 @@ aws cloudfront create-invalidation \
   --paths "/min/*" "/max/*" "/mean/*" "/idw/*" "/count/*" "/stdev/*"
 ```
 
+### Local rendered-tile caches
+
+Local runs cache rendered JPEGs under `./v2/{grid_method}/{zoom}/{x}/{y}.jpg`, while Lambda keeps its copies under `/tmp/v2/...`. After a rendering change, remove only the affected grid-method directories so stale local JPEGs cannot be served. For example:
+
+```bash
+rm -rf ./v2/count
+```
+
+Keep the shared `pointclouds/` and `dsms/` directories. `pointclouds/` holds downloaded LiDAR point clouds and `dsms/` holds the intermediate digital surface model (height raster) files used to regenerate tiles, so removing either forces expensive re-downloading and reprocessing even for unaffected zoom levels. Also keep `3dep_cache.pkl` and `resources.geojson` locally, and `no_data.jpg` and `cache/resources.geojson` in S3; the six grid-method prefixes are the only rendered-tile paths.
+
+Inside Lambda, `/tmp` is per-execution-environment and cannot be cleared with S3 or CloudFront commands. Bumping `RESOLUTION_SCHEME` changes the cached path prefix so existing `/tmp` copies are ignored.
+
 ## Step 10: Test the Deployment
 
 ### Local Testing Setup
