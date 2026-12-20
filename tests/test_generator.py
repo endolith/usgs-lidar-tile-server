@@ -73,6 +73,28 @@ def test_density_cell_m_holds_two_returns_per_cell(
         assert cell_m == pytest.approx(expected_cell_m)
 
 
+@pytest.mark.parametrize(
+    ("density_pts_m2", "latitude", "expected_zoom"),
+    [
+        (0, 41.7, 0),
+        (1e-12, 41.7, 0),
+        (6.16, 43.80, 17),
+        (19.58, 41.74, 18),
+        (70.41, 37.77, 19),
+        (150.0, 37.77, 20),
+        (600.0, 37.77, 21),
+        (1e6, 37.77, 22),
+    ],
+)
+def test_max_zoom_for_density_scales_with_density_and_clamps(
+    generator, density_pts_m2, latitude, expected_zoom
+):
+    assert (
+        generator.max_zoom_for_density(density_pts_m2, latitude)
+        == expected_zoom
+    )
+
+
 def test_tile_density_sums_overlapping_dataset_densities(generator):
     import mercantile
 
@@ -708,6 +730,7 @@ def _metadata_with_sources(source_count):
         "z_range": (10.0, 20.0),
         "grid_method": "min",
         "density_pts_m2": 2.5,
+        "max_zoom": 18,
         "z_median": 15.0,
     }
 
@@ -744,6 +767,7 @@ def test_embed_metadata_jpg_caps_sources_and_keeps_details(
     assert "\n\nDetails:\n- GDAL Method: min" in comment
     assert "- Elevation Range: +10m to +20m" in comment
     assert "- Median Elevation: +15m" in comment
+    assert "- Max Zoom: 18" in comment
     assert list(tmp_path.glob("tile.jpg.*.tmp.jpg")) == []
 
 
