@@ -30,6 +30,7 @@ def generator():
         "AWS_ACCESS_KEY_ID": "test",
         "AWS_SECRET_ACCESS_KEY": "test",
         "AWS_EC2_METADATA_DISABLED": "true",
+        "S3_BUCKET_NAME": "test-bucket",
         "MPLCONFIGDIR": str(workdir_path / "mplconfig"),
         "SERVER_VERSION": "test",
     }

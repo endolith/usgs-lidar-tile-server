@@ -1,12 +1,27 @@
+# Compose rejects an unset variable, but cannot compare its value. Guard both
+# services so the production bucket cannot be used accidentally.
+x-test-bucket-guard: &test-bucket-guard
+  - /bin/bash
+  - -c
+  - |
+    bucket="$${S3_BUCKET_NAME,,}"
+    if [ -z "$$bucket" ] || [ "$$bucket" = "endolith-usgs-lidar-tiles" ]; then
+      echo "ERROR: S3_BUCKET_NAME must name a non-production test bucket." >&2
+      exit 1
+    fi
+    exec "$$@"
+  - --
+
 services:
   # Test the Lambda function locally
   lambda:
     build: .
+    entrypoint: *test-bucket-guard
     ports:
       - "9000:8080"
     environment:
       - AWS_LAMBDA_FUNCTION_NAME=test
-      - S3_BUCKET_NAME=endolith-usgs-lidar-tiles
+      - S3_BUCKET_NAME=${S3_BUCKET_NAME:?Set S3_BUCKET_NAME to a non-production test bucket}
       # CLOUDFRONT_DOMAIN must be set for local testing
       - CLOUDFRONT_DOMAIN=${CLOUDFRONT_DOMAIN:-}
     volumes:
@@ -15,8 +30,9 @@ services:
   # Interactive shell for debugging
   shell:
     build: .
+    entrypoint: *test-bucket-guard
     environment:
-      - S3_BUCKET_NAME=endolith-usgs-lidar-tiles
+      - S3_BUCKET_NAME=${S3_BUCKET_NAME:?Set S3_BUCKET_NAME to a non-production test bucket}
       # CLOUDFRONT_DOMAIN must be set for local testing
       - CLOUDFRONT_DOMAIN=${CLOUDFRONT_DOMAIN:-}
     volumes:
