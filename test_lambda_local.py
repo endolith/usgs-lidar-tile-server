@@ -4,12 +4,31 @@ Test script for local Lambda testing with Runtime Interface Emulator
 """
 
 import json
+import os
 
 import requests
+
+PRODUCTION_BUCKET = "endolith-usgs-lidar-tiles"
+
+
+def require_test_bucket():
+    """Require an explicit non-production bucket before invoking the Lambda."""
+    bucket = os.environ.get("S3_BUCKET_NAME", "").strip()
+    if not bucket:
+        raise SystemExit(
+            "S3_BUCKET_NAME is not set. Export it (or set $env:S3_BUCKET_NAME "
+            "on Windows) to a non-production test bucket before running this "
+            "smoke test.")
+    if bucket.lower() == PRODUCTION_BUCKET:
+        raise SystemExit(
+            f"Refusing to run smoke tests against the production bucket "
+            f"{PRODUCTION_BUCKET!r}. Set S3_BUCKET_NAME to a test bucket.")
+    return bucket
 
 
 def test_lambda_local():
     """Test the Lambda function running locally with RIE"""
+    require_test_bucket()
 
     # Test events
     test_events = []
@@ -100,7 +119,8 @@ def test_lambda_local():
         except requests.exceptions.ConnectionError:
             print("❌ Could not connect to Lambda function")
             print("Make sure the Lambda container is running with:")
-            print("docker run -d -v \"$env:USERPROFILE\\.aws-lambda-rie:/aws-lambda\" -v \"$env:USERPROFILE\\.aws:/root/.aws\" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie lidar-tile-generator conda run -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler")
+            print("docker run -d -v \"$env:USERPROFILE\\.aws-lambda-rie:/aws-lambda\" -v \"$env:USERPROFILE\\.aws:/root/.aws\" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie -e S3_BUCKET_NAME=$env:S3_BUCKET_NAME -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY lidar-tile-generator conda run -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler")
+            print("and S3_BUCKET_NAME is set to a non-production test bucket.")
         except Exception as e:
             print(f"❌ Error testing Lambda function: {e}")
 
