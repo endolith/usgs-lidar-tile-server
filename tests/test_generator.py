@@ -379,3 +379,37 @@ def test_process_dsm_high_passes_elevation_methods(generator, tmp_path):
     expected = direct_normalization(generator, dsm, 18, 77030, 97566)
 
     assert not np.allclose(result, expected)
+
+
+def test_seed_mpl_font_cache_copies_prebuilt_font_list(
+    generator, monkeypatch, tmp_path
+):
+    prebuilt = tmp_path / "prebuilt"
+    prebuilt.mkdir()
+    font_list = prebuilt / "fontlist-v390.json"
+    font_list.write_text('{"_version": 390}')
+    target = tmp_path / "mplconfig"
+    monkeypatch.setattr(generator, "_PREBUILT_MPL_FONTCACHE_DIR", str(prebuilt))
+    monkeypatch.setenv("MPLCONFIGDIR", str(target))
+
+    generator._seed_mpl_font_cache()
+
+    assert (target / "fontlist-v390.json").read_text() == '{"_version": 390}'
+
+
+def test_seed_mpl_font_cache_preserves_existing_font_list(
+    generator, monkeypatch, tmp_path
+):
+    prebuilt = tmp_path / "prebuilt"
+    prebuilt.mkdir()
+    (prebuilt / "fontlist-v390.json").write_text('{"_version": 390}')
+    target = tmp_path / "mplconfig"
+    target.mkdir()
+    existing = target / "fontlist-v390.json"
+    existing.write_text('{"_version": 390, "local": true}')
+    monkeypatch.setattr(generator, "_PREBUILT_MPL_FONTCACHE_DIR", str(prebuilt))
+    monkeypatch.setenv("MPLCONFIGDIR", str(target))
+
+    generator._seed_mpl_font_cache()
+
+    assert existing.read_text() == '{"_version": 390, "local": true}'
