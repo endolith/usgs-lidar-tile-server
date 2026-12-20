@@ -12,6 +12,11 @@ SHELL ["conda", "run", "-n", "lidar", "/bin/bash", "-c"]
 # Install AWS Lambda Runtime Interface Client (light layer)
 RUN conda run -n lidar pip install awslambdaric
 
+# Prebuild Matplotlib's font list so cold starts do not scan all system fonts.
+# The module copies this cache into the writable cache directory at runtime.
+RUN mkdir -p /opt/matplotlib-cache && \
+    MPLCONFIGDIR=/opt/matplotlib-cache python -c "import matplotlib.font_manager"
+
 # Copy your code
 COPY lidar_tile_generator.py /app/lidar_tile_generator.py
 
