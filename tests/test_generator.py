@@ -65,6 +65,26 @@ def test_density_cell_m_holds_two_returns_per_cell(
         assert cell_m == pytest.approx(expected_cell_m)
 
 
+@pytest.mark.parametrize(
+    ("density_pts_m2", "latitude", "expected_zoom"),
+    [
+        (0, 41.7, 0),
+        (1e-12, 41.7, 0),
+        (6.16, 43.80, 17),
+        (19.58, 41.74, 18),
+        (70.41, 37.77, 19),
+        (1e6, 37.77, 19),
+    ],
+)
+def test_max_zoom_for_density_scales_with_density_and_clamps(
+    generator, density_pts_m2, latitude, expected_zoom
+):
+    assert (
+        generator.max_zoom_for_density(density_pts_m2, latitude)
+        == expected_zoom
+    )
+
+
 def test_tile_density_sums_overlapping_dataset_densities(generator):
     import mercantile
 
