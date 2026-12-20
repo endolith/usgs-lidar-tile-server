@@ -199,6 +199,8 @@ MIN_DSM_CELLS_PER_TILE = 32
 # Equal-area CRS for ground densities and polygon areas. Web Mercator
 # (EPSG:3857) inflates area by 1/cos²(latitude).
 EQUAL_AREA_CRS = "EPSG:6933"
+# Metres per pixel at the equator on a 256-px slippy-map tile at zoom 0.
+EQUATOR_M_PER_PX = 156543.03392
 # Version prefix for local/Lambda tile, DSM and point-cloud caches so tiles
 # built with older resolution rules are not reused. S3 tile keys remain at the
 # unprefixed URL path because the CloudFront S3 origin maps requests directly.
@@ -819,6 +821,16 @@ def density_cell_m(density_pts_m2):
     return math.sqrt(DENSITY_POINTS_PER_CELL / float(density_pts_m2))
 
 
+def max_zoom_for_density(density_pts_m2, center_lat):
+    """Deepest zoom whose 256-px ground sample still covers a density cell."""
+    if density_pts_m2 <= 0:
+        return MIN_TILE_ZOOM
+    cos_lat = max(math.cos(math.radians(center_lat)), 1e-6)
+    gsd_limit = EQUATOR_M_PER_PX * cos_lat / density_cell_m(density_pts_m2)
+    max_zoom = math.floor(math.log2(gsd_limit))
+    return int(min(max(max_zoom, MIN_TILE_ZOOM), MAX_TILE_ZOOM))
+
+
 def tile_density_pts_m2(zoom, x, y, intersecting_polys):
     """Estimate ground point density covering the unexpanded tile, pts/m².
 
@@ -1043,10 +1055,13 @@ def get_3dep_data(zoom, x, y, grid_method, tile_logger):
 
     # Choose the DSM cell and EPT octree spacing from the tile span and the
     # density of the datasets covering this tile.
+    center_lat = tile_center_latitude(x, y, zoom)
     tile_density = tile_density_pts_m2(zoom, x, y, intersecting_polys)
+    max_zoom = max_zoom_for_density(tile_density, center_lat)
     dsm_resolution_m, pointcloud_resolution = dsm_and_ept_resolution_m(
         x, y, zoom, tile_density)
     tile_logger.info(f"Tile density={tile_density:.2f} pts/m2, "
+                     f"max zoom={max_zoom}, "
                      f"DSM cell={dsm_resolution_m:.3f} m, "
                      f"EPT resolution={pointcloud_resolution:.3f} m")
 
@@ -1261,6 +1276,7 @@ def get_3dep_data(zoom, x, y, grid_method, tile_logger):
     metadata = {
         "sources": source_info,
         "density_pts_m2": round(tile_density, 1),
+        "max_zoom": max_zoom,
         "z_range": [z_min, z_max],
         "z_median": z_median,
         "grid_method": grid_method
@@ -1754,6 +1770,7 @@ def embed_metadata_jpg(jpg_path: str, metadata: dict, tile_logger):
     details_lines = [
         f"- GDAL Method: {metadata['grid_method']}",
         f"- Avg Density: {metadata['density_pts_m2']} pts/m2",
+        f"- Max Zoom: {metadata['max_zoom']}",
     ]
     # Format elevation statistics with consistent sign display
     # All values can be positive or negative (relative to sea level)
