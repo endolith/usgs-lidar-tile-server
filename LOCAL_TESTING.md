@@ -61,8 +61,8 @@ export PROJ_DATA=/path/to/proj-share
 
 ### Output
 
-- Creates `direct_test_tile_{method}.jpg` files for each grid method
-- Saves tiles to `./{method}/18/77154/98583.jpg` directories
+- Creates `direct_test_tile_{method}.jpg` files in the directory you ran it from
+- Runs in a temporary empty working directory, so cached `{method}/` tiles and point clouds from earlier runs cannot mask a change to the pipeline
 - Tests Statue of Liberty area (zoom 18, tile 77154/98583)
 
 ### Option 2: Docker Testing (Recommended for Production Verification)

@@ -152,6 +152,46 @@ def test_build_pdal_pipeline_adds_optional_filters_and_writer(generator):
     assert any(stage.get("type") == "filters.smrf" for stage in stages)
 
 
+def test_build_pdal_pipeline_rejects_ballpark_vertical_conversion(
+        generator, monkeypatch):
+    """A missing vertical grid must fail rather than silently keep heights."""
+    import pyproj
+    from pyproj.exceptions import ProjError
+
+    calls = []
+
+    def fail_from_crs(src_srs, target_srs, **kwargs):
+        calls.append((src_srs, target_srs, kwargs))
+        raise ProjError("missing vertical grid")
+
+    monkeypatch.setattr(
+        pyproj.Transformer, "from_crs", staticmethod(fail_from_crs))
+    record = {
+        "kind": "ngvd29",
+        "unit": "m",
+        "src_epsg": 7968,
+        "assume": False,
+        "mixed": False,
+        "target_epsg": 5703,
+    }
+    with pytest.raises(RuntimeError, match="ballpark"):
+        generator.build_pdal_pipeline(
+            EXTENT_3857,
+            ["dataset-a"],
+            0.5,
+            filterNoise=False,
+            reclassify=False,
+            savePointCloud=False,
+            vertical_records=[record],
+            target_epsg=5703,
+        )
+    assert calls == [(
+        "EPSG:3857+7968",
+        "EPSG:3857+5703",
+        {"always_xy": True, "allow_ballpark": False},
+    )]
+
+
 def test_build_pdal_pipeline_rejects_unknown_writer_type(generator):
     with pytest.raises(Exception, match="las.*laz"):
         generator.build_pdal_pipeline(
