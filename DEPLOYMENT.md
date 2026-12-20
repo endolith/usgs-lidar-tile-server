@@ -194,7 +194,10 @@ Before deploying, test locally using the Runtime Interface Emulator:
    $env:AWS_ACCESS_KEY_ID="your_access_key_id"
    $env:AWS_SECRET_ACCESS_KEY="your_secret_access_key"
    $env:CLOUDFRONT_DOMAIN="your-cloudfront-domain.cloudfront.net"
+   $env:S3_BUCKET_NAME="your-test-bucket"
    ```
+
+   Use a separate test bucket and AWS credentials scoped to that bucket only. The local smoke tests refuse to run without an explicit non-production `S3_BUCKET_NAME`, so they cannot publish test tiles to the production bucket.
 
 2. **Run local test**:
 
