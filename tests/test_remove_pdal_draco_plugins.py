@@ -1,4 +1,5 @@
 import os
+import shutil
 import stat
 import subprocess
 from pathlib import Path
@@ -6,10 +7,13 @@ from pathlib import Path
 import pytest
 
 
+if os.name != "posix" or not hasattr(os, "geteuid") or shutil.which("bash") is None:
+    pytest.skip("requires Bash and POSIX file permissions", allow_module_level=True)
+
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "remove-pdal-draco-plugins.sh"
 
 
-def run_script(*args, env_prefix=None):
+def run_script(*args, env_prefix=None, cwd=None):
     env = os.environ.copy()
     env.pop("CONDA_PREFIX", None)
     if env_prefix is not None:
@@ -19,6 +23,7 @@ def run_script(*args, env_prefix=None):
         capture_output=True,
         text=True,
         env=env,
+        cwd=cwd,
     )
 
 
@@ -88,6 +93,19 @@ def test_accepts_positional_prefix_and_reports_clean_noop(tmp_path):
     assert result.returncode == 0
     assert "nothing to remove" in result.stderr
     assert (prefix / "lib/libpdal_plugin_reader_las.so").exists()
+
+
+def test_removes_plugins_when_relative_prefix_starts_with_dash(tmp_path):
+    prefix = tmp_path / "-env"
+    (prefix / "lib").mkdir(parents=True)
+    plugin = touch_plugins(prefix, ["lib/libpdal_plugin_reader_draco.so"])[
+        "lib/libpdal_plugin_reader_draco.so"
+    ]
+
+    result = run_script("-env", cwd=tmp_path)
+
+    assert result.returncode == 0, result.stderr
+    assert not plugin.exists()
 
 
 def test_works_when_pdal_subdir_is_missing(tmp_path):
