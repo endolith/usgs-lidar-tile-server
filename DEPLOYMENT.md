@@ -56,6 +56,8 @@ Invalid tile URL handling (CloudFront Function) is configured in **Step 6**.
 
    **Existing S3 tiles are not regenerated.** The build only replaces the Lambda image; tile JPEGs already stored in the bucket keep the heights they were generated with. CloudFront serves S3 as its primary origin and does not fail over when S3 succeeds, so a tile such as `dsm/18/77027/97567.jpg` can keep its old heights after deployment. After deploying, either delete the affected `{gridMethod}/{z}/{x}/{y}.jpg` objects (they regenerate on the next request) or publish the corrected tiles under new keys. If the tile URLs stay the same, also invalidate the matching CloudFront paths — invalidating CloudFront alone still leaves the old object in S3.
 
+   **Stop outgoing writers before replacing or rolling back tiles.** Deleting/regenerating shared keys or rolling back the conversion while an old Lambda revision is still serving can race: an in-flight invocation of the old code can finish after your cleanup and write an unconverted tile back to S3, which CloudFront will then serve. Before replacing or deleting shared objects, either stop the outgoing revision (or point its alias/version away from production traffic) and wait for in-flight executions to finish, or route writes to a new key prefix/versioned bucket that the old revision cannot touch. Do the same fence in reverse when rolling back so a lingering invocation from the newer revision cannot overwrite the restored tile. If tiles were already generated from a degraded vertical catalog, fixing the code is not enough: replace or invalidate those S3 objects as well.
+
 3. **Tag for ECR**:
 
    ```bash
@@ -198,7 +200,10 @@ Before deploying, test locally using the Runtime Interface Emulator:
    $env:AWS_ACCESS_KEY_ID="your_access_key_id"
    $env:AWS_SECRET_ACCESS_KEY="your_secret_access_key"
    $env:CLOUDFRONT_DOMAIN="your-cloudfront-domain.cloudfront.net"
+   $env:S3_BUCKET_NAME="your-test-bucket"
    ```
+
+   Use a separate test bucket and AWS credentials scoped to that bucket only. The local smoke tests refuse to run without an explicit non-production `S3_BUCKET_NAME`, so they cannot publish test tiles to the production bucket.
 
 2. **Run local test**:
 

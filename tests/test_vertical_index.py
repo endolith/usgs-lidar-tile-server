@@ -1,3 +1,5 @@
+import json
+
 import pytest
 
 import build_vertical_index as bvi
@@ -51,3 +53,59 @@ def test_datum_family_still_matches_names_without_authority():
         "vert_datum": "North American Vertical Datum 1988",
     }
     assert bvi.datum_family(row) == "NAVD88"
+
+
+GUAM_ROW = {
+    "name": "USGS_LPC_Guam",
+    "status": "ok",
+    "vert_datum_epsg": "1126",
+    "vertical_name": "GUVD04 height",
+    "vert_datum": "GUVD04",
+    "wkt": 'VERT_CS["GUVD04 height",UNIT["metre",1.0]]',
+    "vertical_classes": ["GUVD04"],
+}
+
+
+def run_main(monkeypatch, survey_rows, out_path):
+    survey_path = out_path.with_suffix(".jsonl")
+    survey_path.write_text(
+        "".join(json.dumps(row) + "\n" for row in survey_rows))
+    monkeypatch.setattr(
+        "sys.argv", ["build_vertical_index.py", str(survey_path), "--out",
+                     str(out_path)])
+    bvi.main()
+
+
+def test_main_preserves_known_record_when_survey_lookup_fails(
+        monkeypatch, tmp_path, capsys):
+    out_path = tmp_path / "vertical_index.json"
+
+    run_main(monkeypatch, [GUAM_ROW], out_path)
+    first = json.loads(out_path.read_text())["datasets"]["USGS_LPC_Guam"]
+    assert first["kind"] == "guvd04"
+    assert first["src_epsg"] == 6644
+    assert first["target_epsg"] == 6644
+    assert first["assume"] is False
+
+    failed_row = dict(GUAM_ROW, status="error")
+    run_main(monkeypatch, [failed_row], out_path)
+    second = json.loads(out_path.read_text())["datasets"]["USGS_LPC_Guam"]
+    assert second == first
+    err = capsys.readouterr().err
+    assert "preserved known vertical datum for USGS_LPC_Guam" in err
+    assert "preserved 1 known record(s)" in err
+
+
+def test_main_replaces_assumed_record_with_known_lookup(
+        monkeypatch, tmp_path):
+    out_path = tmp_path / "vertical_index.json"
+
+    failed_row = dict(GUAM_ROW, status="error")
+    run_main(monkeypatch, [failed_row], out_path)
+    first = json.loads(out_path.read_text())["datasets"]["USGS_LPC_Guam"]
+    assert first["assume"] is True
+
+    run_main(monkeypatch, [GUAM_ROW], out_path)
+    second = json.loads(out_path.read_text())["datasets"]["USGS_LPC_Guam"]
+    assert second["kind"] == "guvd04"
+    assert second["assume"] is False
