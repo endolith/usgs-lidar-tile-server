@@ -245,14 +245,36 @@ def target_epsg(name, record):
     return DEFAULT_TARGET
 
 
+def load_existing_index(path):
+    """Return the datasets from an existing index, or {} if there is none.
+
+    A corrupt or unreadable existing index is fatal instead of being silently
+    replaced, because replacing it would drop every known vertical datum.
+    """
+    try:
+        with open(path) as f:
+            index = json.load(f)
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as e:
+        raise SystemExit(f'could not read existing index {path}: {e}')
+    datasets = index.get('datasets') if isinstance(index, dict) else None
+    if not isinstance(datasets, dict):
+        raise SystemExit(
+            f'existing index {path} has no "datasets" object')
+    return datasets
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('survey', help='JSON-lines survey from survey_vertical_crs.py')
     ap.add_argument('--out', default='vertical_index.json')
     args = ap.parse_args()
 
+    existing = load_existing_index(args.out)
     datasets = {}
     counts = {}
+    preserved = 0
     with open(args.survey) as f:
         for line in f:
             line = line.strip()
@@ -260,7 +282,19 @@ def main():
                 continue
             row = json.loads(line)
             rec = classify(row)
-            rec['target_epsg'] = target_epsg(row['name'], rec)
+            previous = existing.get(row['name'])
+            if rec.get('assume') and previous and not previous.get('assume'):
+                # A failed or unknown survey lookup should not erase a datum
+                # that was successfully established on an earlier run.
+                rec = dict(previous)
+                rec['target_epsg'] = target_epsg(row['name'], rec)
+                preserved += 1
+                print(
+                    f"preserved known vertical datum for {row['name']} "
+                    f"(survey now reports assumption: {rec.get('note')!r})",
+                    file=sys.stderr)
+            else:
+                rec['target_epsg'] = target_epsg(row['name'], rec)
             datasets[row['name']] = rec
             key = (rec['kind'], rec['unit'], rec['assume'])
             counts[key] = counts.get(key, 0) + 1
@@ -282,6 +316,11 @@ def main():
         f.write('\n')
 
     print(f'wrote {len(datasets)} datasets to {args.out}', file=sys.stderr)
+    if preserved:
+        print(
+            f'preserved {preserved} known record(s) whose survey lookup '
+            'failed or was unknown',
+            file=sys.stderr)
     for (kind, unit, assume), n in sorted(counts.items(), key=lambda kv: -kv[1]):
         flag = ' (assumed)' if assume else ''
         print(f'{n:5d}  {kind:12s} {str(unit):5s}{flag}', file=sys.stderr)
