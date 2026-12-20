@@ -148,6 +148,36 @@ def _mpl_cache_dir():
     return os.path.join(os.path.expanduser("~"), ".matplotlib")
 
 
+def _publish_font_list(source, target):
+    """Copy a font list into a temp file and publish it without overwriting."""
+    target_dir = os.path.dirname(target) or "."
+    fd, temp_path = tempfile.mkstemp(
+        prefix=".fontlist-", suffix=".tmp", dir=target_dir
+    )
+    os.close(fd)
+    try:
+        shutil.copy2(source, temp_path)
+        try:
+            os.link(temp_path, target)
+        except FileExistsError:
+            return
+        except OSError:
+            if os.name != "nt":
+                raise
+            # Windows rename refuses to replace an existing target.
+            try:
+                os.rename(temp_path, target)
+            except FileExistsError:
+                return
+            temp_path = None
+    finally:
+        if temp_path is not None:
+            try:
+                os.unlink(temp_path)
+            except FileNotFoundError:
+                pass
+
+
 def _seed_mpl_font_cache():
     """Copy the image's prebuilt font cache into Matplotlib's cache directory.
 
@@ -169,28 +199,44 @@ def _seed_mpl_font_cache():
         if os.path.exists(target):
             continue
         try:
-            shutil.copy2(os.path.join(_PREBUILT_MPL_FONTCACHE_DIR, name), target)
+            _publish_font_list(
+                os.path.join(_PREBUILT_MPL_FONTCACHE_DIR, name), target
+            )
         except OSError as exc:
             logging.getLogger(__name__).warning(
                 "Could not copy prebuilt Matplotlib font cache %s: %s", name, exc
             )
 
 
-if "XDG_CACHE_HOME" not in os.environ or "MPLCONFIGDIR" not in os.environ:
-    _cache_root = _private_cache_root()
-if "XDG_CACHE_HOME" not in os.environ:
-    os.environ["XDG_CACHE_HOME"] = _cache_root
-# Keep the user's own matplotlib config dir when it is usable, so a matplotlibrc
-# (including image.origin) still applies; only redirect when the default is
-# missing or read-only, which is the serverless case.
-if "MPLCONFIGDIR" not in os.environ and not _usable_dir(_default_mpl_config_dir()):
-    _mpl_dir = os.path.join(_cache_root, "matplotlib")
-    if _usable_dir(_mpl_dir):
-        os.environ["MPLCONFIGDIR"] = _mpl_dir
+def _configure_mpl_cache_dirs():
+    """Point Matplotlib and fontconfig at writable caches when needed."""
+    cache_root = None
+    if "XDG_CACHE_HOME" not in os.environ:
+        cache_root = _private_cache_root()
+        os.environ["XDG_CACHE_HOME"] = cache_root
+
+    # Keep usable overrides and the user's own matplotlib config dir, so a
+    # matplotlibrc (including image.origin) still applies; only redirect when
+    # the configured or default directory is unusable, which is the serverless
+    # case.
+    mpl_override = os.environ.get("MPLCONFIGDIR")
+    if mpl_override and _usable_dir(mpl_override):
+        return
+    if not mpl_override and _usable_dir(_default_mpl_config_dir()):
+        return
+
+    if cache_root is None:
+        cache_root = _private_cache_root()
+    mpl_dir = os.path.join(cache_root, "matplotlib")
+    if _usable_dir(mpl_dir):
+        os.environ["MPLCONFIGDIR"] = mpl_dir
     else:
         logging.getLogger(__name__).warning(
             "Could not create a writable matplotlib config dir; matplotlib "
             "will fall back to a temporary directory.")
+
+
+_configure_mpl_cache_dirs()
 _seed_mpl_font_cache()
 
 import boto3
