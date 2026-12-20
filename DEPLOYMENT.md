@@ -199,6 +199,23 @@ aws cloudfront create-invalidation \
 
 Delete only the grid methods and zoom levels whose rendering changed. The `v2` prefix applies only to local and Lambda caches, not public S3 keys.
 
+### Tile cache migration after a resolution-scheme change
+
+`RESOLUTION_SCHEME` versions Lambda's local `/tmp` caches only. Generated tiles in S3 keep their unchanged `{grid_method}/{zoom}/{x}/{y}.jpg` keys, and CloudFront checks the S3 origin before invoking Lambda. After deploying a change that bumps `RESOLUTION_SCHEME`, delete the old generated tiles and invalidate their CloudFront paths; otherwise viewers keep receiving old-resolution tiles without the new metadata.
+
+Preserve non-tile objects such as `no_data.jpg` and `cache/resources.geojson`. Deleting the six grid-method prefixes removes only generated tiles:
+
+```bash
+BUCKET=endolith-usgs-lidar-tiles
+DISTRIBUTION_ID=your-distribution-id
+for method in min max mean idw count stdev; do
+  aws s3 rm "s3://$BUCKET/$method/" --recursive
+done
+aws cloudfront create-invalidation \
+  --distribution-id "$DISTRIBUTION_ID" \
+  --paths "/min/*" "/max/*" "/mean/*" "/idw/*" "/count/*" "/stdev/*"
+```
+
 ## Step 10: Test the Deployment
 
 ### Local Testing Setup
