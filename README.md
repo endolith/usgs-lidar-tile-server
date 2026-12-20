@@ -33,13 +33,24 @@ Geospatial stuff and web stuff are not my area of expertise, and this was writte
 
 #### Step 1: Install RIE locally
 
+**Linux/macOS (Bash):**
+
 ```bash
 mkdir -p "$HOME/.aws-lambda-rie"
 curl -fsSL -o "$HOME/.aws-lambda-rie/aws-lambda-rie" https://github.com/aws/aws-lambda-runtime-interface-emulator/releases/latest/download/aws-lambda-rie
 chmod +x "$HOME/.aws-lambda-rie/aws-lambda-rie"
 ```
 
+**Windows (PowerShell):**
+
+```powershell
+New-Item -ItemType Directory -Force -Path "$env:USERPROFILE\.aws-lambda-rie" | Out-Null
+Invoke-WebRequest -OutFile "$env:USERPROFILE\.aws-lambda-rie\aws-lambda-rie" https://github.com/aws/aws-lambda-runtime-interface-emulator/releases/latest/download/aws-lambda-rie
+```
+
 #### Step 2: Build and test
+
+**Linux/macOS (Bash):**
 
 ```bash
 export AWS_ACCESS_KEY_ID="your_access_key_id"
@@ -68,11 +79,29 @@ docker run -d --name lidar-tile-generator-container -v "$HOME/.aws-lambda-rie:/a
 python test_lambda_local.py
 ```
 
-Use a separate test bucket for `S3_BUCKET_NAME` and credentials that cannot write to the production bucket. `test_lambda_local.py` refuses to run unless `S3_BUCKET_NAME` is set and is not `endolith-usgs-lidar-tiles`, and it verifies that the running `lidar-tile-generator-container` uses the same bucket. The `SERVER_VERSION` command appends `-dirty` when the working tree has uncommitted changes; build release images from a clean checkout.
+**Windows (PowerShell):**
+
+```powershell
+$env:AWS_ACCESS_KEY_ID = "your_access_key_id"
+$env:AWS_SECRET_ACCESS_KEY = "your_secret_access_key"
+# Long-term keys: clear any session token left over from an earlier session.
+Remove-Item Env:AWS_SESSION_TOKEN -ErrorAction SilentlyContinue
+# Temporary credentials: uncomment the next line. It must follow the Remove-Item line.
+# $env:AWS_SESSION_TOKEN = "your_session_token"
+$env:AWS_DEFAULT_REGION = "us-east-2"
+$env:CLOUDFRONT_DOMAIN = "your-cloudfront-domain.cloudfront.net"
+$env:S3_BUCKET_NAME = "your-test-bucket"
+
+.\test_lambda.bat
+```
+
+The Windows `test_lambda.bat` helper verifies the separate test bucket, builds and runs the container, and prints the container logs after testing. Use a separate test bucket for `S3_BUCKET_NAME` and credentials that cannot write to the production bucket. `test_lambda_local.py` refuses to run unless `S3_BUCKET_NAME` is set and is not `endolith-usgs-lidar-tiles`, and it verifies that the running `lidar-tile-generator-container` uses the same bucket. The Bash commands and `test_lambda.bat` append `-dirty` to `SERVER_VERSION` when the working tree has uncommitted changes; build release images from a clean checkout.
 
 For detailed local testing instructions, see [LOCAL_TESTING.md](LOCAL_TESTING.md)
 
 ### Deployment
+
+**Linux/macOS (Bash):**
 
 ```bash
 if ! SERVER_VERSION="$(git rev-parse --short HEAD)"; then
@@ -85,6 +114,19 @@ if ! GIT_STATUS="$(git status --porcelain)"; then
 fi
 if [ -n "$GIT_STATUS" ]; then SERVER_VERSION="${SERVER_VERSION}-dirty"; fi
 docker build --platform linux/amd64 --provenance=false --build-arg SERVER_VERSION="$SERVER_VERSION" -t lidar-tile-generator .
+docker tag lidar-tile-generator:latest YOUR_ACCOUNT.dkr.ecr.REGION.amazonaws.com/lidar-tile-generator:latest
+docker push YOUR_ACCOUNT.dkr.ecr.REGION.amazonaws.com/lidar-tile-generator:latest
+```
+
+**Windows (PowerShell):**
+
+```powershell
+$SERVER_VERSION = git rev-parse --short HEAD
+if ($LASTEXITCODE -ne 0) { throw "git rev-parse failed" }
+$GIT_STATUS = git status --porcelain
+if ($LASTEXITCODE -ne 0) { throw "git status failed" }
+if ($GIT_STATUS) { $SERVER_VERSION = "$SERVER_VERSION-dirty" }
+docker build --platform linux/amd64 --provenance=false --build-arg "SERVER_VERSION=$SERVER_VERSION" -t lidar-tile-generator .
 docker tag lidar-tile-generator:latest YOUR_ACCOUNT.dkr.ecr.REGION.amazonaws.com/lidar-tile-generator:latest
 docker push YOUR_ACCOUNT.dkr.ecr.REGION.amazonaws.com/lidar-tile-generator:latest
 ```
