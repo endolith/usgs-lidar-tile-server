@@ -2,7 +2,7 @@
 
 ## Prerequisites
 
-1. **Docker Desktop** - Download and install from [docker.com](https://www.docker.com/products/docker-desktop/)
+1. **Docker** - Docker Desktop or Docker Engine, installed from [docker.com](https://www.docker.com/products/docker-desktop/)
 2. **Git** - To clone/download the project
 3. **AWS CLI** - Configured with credentials for S3 access
 
@@ -34,12 +34,25 @@ node --test tests/js/*.test.js
 
 #### Quick Test
 
-```powershell
-# Set required environment variable
-$env:SERVER_VERSION="local-test"
+**Linux/macOS (Bash):**
 
+```bash
+# Set required environment variables
+export SERVER_VERSION="local-test"
 # S3_BUCKET_NAME must name a non-production test bucket
-$env:S3_BUCKET_NAME="your-test-bucket"
+export S3_BUCKET_NAME="your-test-bucket"
+
+# Test all grid methods
+python test_multiple_methods.py
+```
+
+**Windows (PowerShell):**
+
+```powershell
+# Set required environment variables
+$env:SERVER_VERSION = "local-test"
+# S3_BUCKET_NAME must name a non-production test bucket
+$env:S3_BUCKET_NAME = "your-test-bucket"
 
 # Test all grid methods
 python test_multiple_methods.py
@@ -69,31 +82,101 @@ This generates tiles directly without Docker, testing the complete pipeline with
 
 #### Step 1: Install RIE locally
 
+**Linux/macOS (Bash):**
+
+```bash
+mkdir -p "$HOME/.aws-lambda-rie"
+curl -fsSL -o "$HOME/.aws-lambda-rie/aws-lambda-rie" https://github.com/aws/aws-lambda-runtime-interface-emulator/releases/latest/download/aws-lambda-rie
+chmod +x "$HOME/.aws-lambda-rie/aws-lambda-rie"
+```
+
+**Windows (PowerShell):**
+
 ```powershell
+New-Item -ItemType Directory -Force -Path "$env:USERPROFILE\.aws-lambda-rie" | Out-Null
 Invoke-WebRequest -OutFile "$env:USERPROFILE\.aws-lambda-rie\aws-lambda-rie" https://github.com/aws/aws-lambda-runtime-interface-emulator/releases/latest/download/aws-lambda-rie
 ```
 
 #### Step 2: Build the container
 
+**Linux/macOS (Bash):**
+
 ```bash
-docker build --platform linux/amd64 --provenance=false -t lidar-tile-generator .
+if ! SERVER_VERSION="$(git rev-parse --short HEAD)"; then
+  echo "git rev-parse failed" >&2
+  exit 1
+fi
+if ! GIT_STATUS="$(git status --porcelain)"; then
+  echo "git status failed" >&2
+  exit 1
+fi
+if [ -n "$GIT_STATUS" ]; then SERVER_VERSION="${SERVER_VERSION}-dirty"; fi
+docker build --platform linux/amd64 --provenance=false --build-arg SERVER_VERSION="$SERVER_VERSION" -t lidar-tile-generator .
 ```
+
+**Windows (PowerShell):**
+
+```powershell
+$SERVER_VERSION = git rev-parse --short HEAD
+if ($LASTEXITCODE -ne 0) { throw "git rev-parse failed" }
+$GIT_STATUS = git status --porcelain
+if ($LASTEXITCODE -ne 0) { throw "git status failed" }
+if ($GIT_STATUS) { $SERVER_VERSION = "$SERVER_VERSION-dirty" }
+docker build --platform linux/amd64 --provenance=false --build-arg "SERVER_VERSION=$SERVER_VERSION" -t lidar-tile-generator .
+```
+
+`SERVER_VERSION` appends `-dirty` when the working tree has uncommitted changes, so locally edited development images are not labeled as a clean commit. Build release images from a clean working tree.
 
 #### Step 3: Run with RIE (IMPORTANT: --entrypoint must come BEFORE image name)
 
 **CRITICAL: Pass AWS credentials as environment variables (required for conda environment)**
 
+**Linux/macOS (Bash):**
+
+```bash
+# Set these in the host shell before running docker.
+export AWS_ACCESS_KEY_ID="your_access_key_id"
+export AWS_SECRET_ACCESS_KEY="your_secret_access_key"
+# Long-term keys: clear any session token left over from an earlier session.
+unset AWS_SESSION_TOKEN
+# Temporary credentials: uncomment the next line. It must follow the unset line.
+# export AWS_SESSION_TOKEN="your_session_token"
+export AWS_DEFAULT_REGION="us-east-2"
+export CLOUDFRONT_DOMAIN="your-cloudfront-domain.cloudfront.net"
+# Use a separate test bucket; do not point local tests at the production bucket.
+export S3_BUCKET_NAME="your-test-bucket"
+
+docker rm -f lidar-tile-generator-container 2>/dev/null || true
+docker run -d --name lidar-tile-generator-container -v "$HOME/.aws-lambda-rie:/aws-lambda" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_SESSION_TOKEN -e AWS_DEFAULT_REGION -e CLOUDFRONT_DOMAIN -e S3_BUCKET_NAME lidar-tile-generator conda run -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler
+```
+
+**Windows (PowerShell):**
+
 ```powershell
-# Use environment variables for AWS credentials (required for conda environments)
-$env:S3_BUCKET_NAME="your-test-bucket"
-docker run -d -v "$env:USERPROFILE\.aws-lambda-rie:/aws-lambda" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie -e AWS_ACCESS_KEY_ID=your_access_key_id -e AWS_SECRET_ACCESS_KEY=your_secret_access_key -e AWS_DEFAULT_REGION=us-east-2 -e CLOUDFRONT_DOMAIN=your-cloudfront-domain.cloudfront.net -e S3_BUCKET_NAME=$env:S3_BUCKET_NAME lidar-tile-generator conda run -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler
+# Set these in the host shell before running docker.
+$env:AWS_ACCESS_KEY_ID = "your_access_key_id"
+$env:AWS_SECRET_ACCESS_KEY = "your_secret_access_key"
+# Long-term keys: clear any session token left over from an earlier session.
+Remove-Item Env:AWS_SESSION_TOKEN -ErrorAction SilentlyContinue
+# Temporary credentials: uncomment the next line. It must follow the Remove-Item line.
+# $env:AWS_SESSION_TOKEN = "your_session_token"
+$env:AWS_DEFAULT_REGION = "us-east-2"
+$env:CLOUDFRONT_DOMAIN = "your-cloudfront-domain.cloudfront.net"
+# Use a separate test bucket; do not point local tests at the production bucket.
+$env:S3_BUCKET_NAME = "your-test-bucket"
+
+docker rm -f lidar-tile-generator-container 2>$null
+docker run -d --name lidar-tile-generator-container -v "$env:USERPROFILE\.aws-lambda-rie:/aws-lambda" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_SESSION_TOKEN -e AWS_DEFAULT_REGION -e CLOUDFRONT_DOMAIN -e S3_BUCKET_NAME lidar-tile-generator conda run -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler
 ```
 
 **Note**:
 
-- Replace `your-test-bucket`, `your_access_key_id`, `your_secret_access_key`, and `your-cloudfront-domain.cloudfront.net` with your actual values. Use a separate test bucket and credentials scoped to it. The container command forwards the same `$env:S3_BUCKET_NAME` that `test_lambda_local.py` checks, and `test_lambda_local.py` refuses a missing or production bucket. The handler also refuses to start if `S3_BUCKET_NAME` is missing.
+- Replace the placeholder values with your actual values
+- `AWS_SESSION_TOKEN` is needed only when using temporary credentials; clearing it first prevents a stale token from breaking long-term keys
+- `S3_BUCKET_NAME` must be a separate test bucket, not `endolith-usgs-lidar-tiles`, with credentials that cannot write to the production bucket; local tests write generated tiles there. The container command forwards the same `S3_BUCKET_NAME` value that `test_lambda_local.py` checks, and `test_lambda_local.py` refuses a missing or production bucket. The handler also refuses to start if `S3_BUCKET_NAME` is missing.
 - The conda environment requires environment variables for AWS credentials (file mounting and AWS_PROFILE don't work)
 - The Lambda function requires AWS credentials to access S3 for tile caching
+- On Windows, `.\test_lambda.bat` runs the build, container replacement, test, and log display using the `lidar` conda environment; it verifies `S3_BUCKET_NAME` before stopping an existing container, forwards the long-term AWS credentials, `CLOUDFRONT_DOMAIN`, and `S3_BUCKET_NAME`, and does not forward `AWS_SESSION_TOKEN` (use the manual `docker run` command above for temporary credentials)
 
 #### Step 4: Test the Lambda function
 
@@ -103,11 +186,11 @@ python test_lambda_local.py
 
 This tests the **exact same Lambda function** that will run on AWS, using the Runtime Interface Emulator.
 
-**Note**: AWS credentials are mounted into the container for S3 access. The function will generate tiles and save them to S3 for caching.
+**Note**: Pass AWS credentials as environment variables for S3 access (see Step 3). The function will generate tiles and save them to S3 for caching. `test_lambda_local.py` refuses to run unless `S3_BUCKET_NAME` is set to a separate test bucket. Start the container with the same `S3_BUCKET_NAME` so the Lambda writes to the expected test bucket.
 
 ### Run the Lambda Service with Compose
 
-After installing RIE in Step 1, Compose mounts it read-only at `/aws-lambda/aws-lambda-rie` and starts the Lambda handler through the emulator. Set `$env:S3_BUCKET_NAME` to a non-production bucket before starting the service.
+After installing RIE in Step 1, Compose mounts it read-only at `/aws-lambda/aws-lambda-rie` and starts the Lambda handler through the emulator. Set `S3_BUCKET_NAME` to a non-production bucket before starting the service.
 
 ```bash
 docker compose up lambda
@@ -115,15 +198,21 @@ docker compose up lambda
 
 ### Interactive Shell for Debugging
 
-Set `$env:S3_BUCKET_NAME` to a non-production bucket before running Compose commands; Compose refuses missing or production bucket names.
+Set `S3_BUCKET_NAME` to a non-production bucket before running Compose commands; Compose refuses missing or production bucket names.
+
+**Linux/macOS (Bash):**
 
 ```bash
+export S3_BUCKET_NAME="your-test-bucket"
+
 # Get an interactive shell in the same container
 docker-compose run shell
 
 # Inside the container, you can:
 python -c "from lidar_tile_generator import lambda_handler; print('Lambda handler imported successfully')"
 ```
+
+On Windows (PowerShell), set `$env:S3_BUCKET_NAME = "your-test-bucket"` and run `docker-compose run shell` from the repository root; the commands inside the container are the same.
 
 ## What the Test Does
 
@@ -134,7 +223,7 @@ The local test will:
 3. **Test Lambda handler** - Calls the actual `lambda_handler` function with API Gateway events
 4. **Generate tiles** - Creates sample tiles using multiple grid methods
 5. **Save test images** - Creates `test_lambda_tile.jpg` files you can view
-6. **Save to S3** - Caches tiles in S3 for future requests
+6. **Save to S3** - Caches tiles in the configured test bucket for future requests
 
 #### What this test verifies
 
@@ -258,21 +347,41 @@ conda run --no-capture-output -n lidar python -m awslambdaric lidar_tile_generat
 
 (the `--no-capture-output` flag) the logs stream directly to the AWS Lambda Runtime Interface Emulator and end up in `docker logs`.
 
-The supplied `test_lambda.bat` shows the last 200 lines of logs after each test so you can review timing and any other diagnostic information.
+The supplied `test_lambda.bat` Windows helper shows the full container logs after each test so you can review timing and any other diagnostic information.
 
-If you want real-time streaming logs instead, start the container interactively:
+If you want real-time streaming logs instead, start the container interactively. Set the AWS/CloudFront and `S3_BUCKET_NAME` environment variables from Step 3 in your shell first; the bare `-e` flags forward them to the container:
+
+**Linux/macOS (Bash):**
+
+```bash
+docker run -it --name lidar-tile-generator-debug -v "$HOME/.aws-lambda-rie:/aws-lambda" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_SESSION_TOKEN -e AWS_DEFAULT_REGION -e CLOUDFRONT_DOMAIN -e S3_BUCKET_NAME lidar-tile-generator conda run --no-capture-output -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler
+```
+
+**Windows (PowerShell):**
 
 ```powershell
-docker run -it --name lidar-tile-generator-debug -v "$env:USERPROFILE\.aws-lambda-rie:/aws-lambda" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie -e S3_BUCKET_NAME=$env:S3_BUCKET_NAME <env vars> lidar-tile-generator conda run --no-capture-output -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler
+docker run -it --name lidar-tile-generator-debug -v "$env:USERPROFILE\.aws-lambda-rie:/aws-lambda" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_SESSION_TOKEN -e AWS_DEFAULT_REGION -e CLOUDFRONT_DOMAIN -e S3_BUCKET_NAME lidar-tile-generator conda run --no-capture-output -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler
 ```
 
 ### Docker Command Syntax
 
 **IMPORTANT**: The `--entrypoint` flag must come BEFORE the image name:
 
+**Linux/macOS (Bash):**
+
 ```bash
-# CORRECT:
-docker run -d -v "$env:USERPROFILE\.aws-lambda-rie:/aws-lambda" -v "$env:USERPROFILE\.aws:/root/.aws" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie -e S3_BUCKET_NAME=$env:S3_BUCKET_NAME lidar-tile-generator conda run -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler
+# CORRECT (after setting the AWS/CloudFront and S3_BUCKET_NAME variables from Step 3):
+docker run -d --name lidar-tile-generator-container -v "$HOME/.aws-lambda-rie:/aws-lambda" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_SESSION_TOKEN -e AWS_DEFAULT_REGION -e CLOUDFRONT_DOMAIN -e S3_BUCKET_NAME lidar-tile-generator conda run -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler
+
+# WRONG (will cause "executable file not found" error):
+docker run -d -v "$HOME/.aws-lambda-rie:/aws-lambda" -p 9000:8080 lidar-tile-generator --entrypoint /aws-lambda/aws-lambda-rie "conda run -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler"
+```
+
+**Windows (PowerShell):**
+
+```powershell
+# CORRECT (after setting the AWS/CloudFront and S3_BUCKET_NAME variables from Step 3):
+docker run -d --name lidar-tile-generator-container -v "$env:USERPROFILE\.aws-lambda-rie:/aws-lambda" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_SESSION_TOKEN -e AWS_DEFAULT_REGION -e CLOUDFRONT_DOMAIN -e S3_BUCKET_NAME lidar-tile-generator conda run -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler
 
 # WRONG (will cause "executable file not found" error):
 docker run -d -v "$env:USERPROFILE\.aws-lambda-rie:/aws-lambda" -p 9000:8080 -e S3_BUCKET_NAME=$env:S3_BUCKET_NAME lidar-tile-generator --entrypoint /aws-lambda/aws-lambda-rie "conda run -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler"
@@ -280,13 +389,37 @@ docker run -d -v "$env:USERPROFILE\.aws-lambda-rie:/aws-lambda" -p 9000:8080 -e 
 
 ### AWS Credentials
 
-For local testing, AWS credentials are mounted into the container:
+For local testing, pass AWS credentials as environment variables (see Step 3). Set them in the host shell before starting the container:
 
-```powershell
--v "$env:USERPROFILE\.aws:/root/.aws"
+**Linux/macOS (Bash):**
+
+```bash
+export AWS_ACCESS_KEY_ID="your_access_key_id"
+export AWS_SECRET_ACCESS_KEY="your_secret_access_key"
+# Long-term keys: clear any session token left over from an earlier session.
+unset AWS_SESSION_TOKEN
+# Temporary credentials: uncomment the next line. It must follow the unset line.
+# export AWS_SESSION_TOKEN="your_session_token"
+export AWS_DEFAULT_REGION="us-east-2"
+export CLOUDFRONT_DOMAIN="your-cloudfront-domain.cloudfront.net"
+export S3_BUCKET_NAME="your-test-bucket"
 ```
 
-This allows the Lambda function to:
+**Windows (PowerShell):**
+
+```powershell
+$env:AWS_ACCESS_KEY_ID = "your_access_key_id"
+$env:AWS_SECRET_ACCESS_KEY = "your_secret_access_key"
+# Long-term keys: clear any session token left over from an earlier session.
+Remove-Item Env:AWS_SESSION_TOKEN -ErrorAction SilentlyContinue
+# Temporary credentials: uncomment the next line. It must follow the Remove-Item line.
+# $env:AWS_SESSION_TOKEN = "your_session_token"
+$env:AWS_DEFAULT_REGION = "us-east-2"
+$env:CLOUDFRONT_DOMAIN = "your-cloudfront-domain.cloudfront.net"
+$env:S3_BUCKET_NAME = "your-test-bucket"
+```
+
+Use a separate test bucket for `S3_BUCKET_NAME` and credentials that cannot write to the production bucket. The `docker run` command passes them into the container with `-e`. This lets the Lambda function:
 
 - Access S3 for tile caching
 - Generate and save tiles successfully
@@ -295,9 +428,14 @@ This allows the Lambda function to:
 #### If you see "Unable to locate credentials" errors
 
 - Make sure AWS CLI is configured: `aws configure list`
-- **SOLUTION**: The conda environment requires AWS credentials as environment variables. Use the PowerShell script above to read credentials from files and pass them as environment variables
-- **DO NOT** use credentials file mounting (`-v "$env:USERPROFILE\.aws:/root/.aws"`) - it doesn't work with conda environments
+- **SOLUTION**: Pass credentials as environment variables as shown above and in Step 3. File mounting (`-v "$HOME/.aws:/root/.aws"` on Linux/macOS or `-v "$env:USERPROFILE\.aws:/root/.aws"` on Windows) and `AWS_PROFILE` do not work in this conda-based container.
 - The Lambda function requires AWS credentials to access S3 for tile caching
+
+#### If `test_lambda_local.py` rejects `S3_BUCKET_NAME`
+
+- Set `S3_BUCKET_NAME` to a separate test bucket and make sure it is set in the shell before starting the container and running the test script
+- Do not use `endolith-usgs-lidar-tiles`; local tests write generated tiles to this bucket
+- Start the container with the same `S3_BUCKET_NAME` and restart it after changing the variable so the Lambda uses the new test bucket
 
 ### PDAL Warnings
 
@@ -314,8 +452,8 @@ You may see warnings like:
 If you get import errors:
 
 ```bash
-# Make sure you're in the right directory
-cd "LIDAR tile server"
+# Run from the repository root
+cd path/to/usgs-lidar-tile-server
 
 # Try the interactive shell for debugging
 docker-compose run shell
@@ -325,8 +463,38 @@ docker-compose run shell
 
 1. **Test Lambda function**: Run the docker run command above + `python test_lambda_local.py`
 2. **Edit code**: Modify `lidar_tile_generator.py`
-3. **Rebuild**: `docker build -t lidar-tile-generator .` (if needed)
-4. **Test again**: Run the docker run command + `python test_lambda_local.py`
+3. **Rebuild**:
+
+   **Linux/macOS (Bash):**
+
+   ```bash
+   if ! SERVER_VERSION="$(git rev-parse --short HEAD)"; then
+     echo "git rev-parse failed" >&2
+     exit 1
+   fi
+   if ! GIT_STATUS="$(git status --porcelain)"; then
+     echo "git status failed" >&2
+     exit 1
+   fi
+   if [ -n "$GIT_STATUS" ]; then SERVER_VERSION="${SERVER_VERSION}-dirty"; fi
+   docker build --platform linux/amd64 --provenance=false --build-arg SERVER_VERSION="$SERVER_VERSION" -t lidar-tile-generator .
+   ```
+
+   **Windows (PowerShell):**
+
+   ```powershell
+   $SERVER_VERSION = git rev-parse --short HEAD
+   if ($LASTEXITCODE -ne 0) { throw "git rev-parse failed" }
+   $GIT_STATUS = git status --porcelain
+   if ($LASTEXITCODE -ne 0) { throw "git status failed" }
+   if ($GIT_STATUS) { $SERVER_VERSION = "$SERVER_VERSION-dirty" }
+   docker build --platform linux/amd64 --provenance=false --build-arg "SERVER_VERSION=$SERVER_VERSION" -t lidar-tile-generator .
+   ```
+
+   On Windows, `.\test_lambda.bat` builds the image with the current short commit, replaces the old container, and runs the local test in one step when the environment variables from Step 3 are set.
+
+   The Bash rebuild command appends `-dirty` while edits are uncommitted; `.\test_lambda.bat` uses the short commit without that suffix. Commit changes and rebuild from a clean tree for release or verification.
+4. **Test again**: Run the `docker rm` and `docker run` commands from the RIE step above so the rebuilt image replaces the old container on port 9000, then run `python test_lambda_local.py` (or rerun `.\test_lambda.bat` on Windows)
 5. **Debug**: `docker-compose run shell` for interactive debugging
 
 ## Files Created
