@@ -37,30 +37,105 @@ For Lambda invocation testing:
 
 #### Step 1: Install RIE locally
 
+**Linux/macOS (Bash):**
+
+```bash
+mkdir -p "$HOME/.aws-lambda-rie"
+curl -fsSL -o "$HOME/.aws-lambda-rie/aws-lambda-rie" https://github.com/aws/aws-lambda-runtime-interface-emulator/releases/latest/download/aws-lambda-rie
+chmod +x "$HOME/.aws-lambda-rie/aws-lambda-rie"
+```
+
+**Windows (PowerShell):**
+
 ```powershell
+New-Item -ItemType Directory -Force -Path "$env:USERPROFILE\.aws-lambda-rie" | Out-Null
 Invoke-WebRequest -OutFile "$env:USERPROFILE\.aws-lambda-rie\aws-lambda-rie" https://github.com/aws/aws-lambda-runtime-interface-emulator/releases/latest/download/aws-lambda-rie
 ```
 
 #### Step 2: Build and test
 
-```powershell
-$env:S3_BUCKET_NAME="your-test-bucket"
-docker build -t lidar-tile-generator .
-docker run -d -v "$env:USERPROFILE\.aws-lambda-rie:/aws-lambda" -v "$env:USERPROFILE\.aws:/root/.aws" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie -e S3_BUCKET_NAME=$env:S3_BUCKET_NAME -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY lidar-tile-generator conda run -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler
+**Linux/macOS (Bash):**
+
+```bash
+export AWS_ACCESS_KEY_ID="your_access_key_id"
+export AWS_SECRET_ACCESS_KEY="your_secret_access_key"
+# Long-term keys: clear any session token left over from an earlier session.
+unset AWS_SESSION_TOKEN
+# Temporary credentials: uncomment the next line. It must follow the unset line.
+# export AWS_SESSION_TOKEN="your_session_token"
+export AWS_DEFAULT_REGION="us-east-2"
+export CLOUDFRONT_DOMAIN="your-cloudfront-domain.cloudfront.net"
+export S3_BUCKET_NAME="your-test-bucket"
+
+if ! SERVER_VERSION="$(git rev-parse --short HEAD)"; then
+  echo "git rev-parse failed" >&2
+  exit 1
+fi
+if ! GIT_STATUS="$(git status --porcelain)"; then
+  echo "git status failed" >&2
+  exit 1
+fi
+if [ -n "$GIT_STATUS" ]; then SERVER_VERSION="${SERVER_VERSION}-dirty"; fi
+
+docker build --platform linux/amd64 --provenance=false --build-arg SERVER_VERSION="$SERVER_VERSION" -t lidar-tile-generator .
+docker rm -f lidar-tile-generator-container 2>/dev/null || true
+docker run -d --name lidar-tile-generator-container -v "$HOME/.aws-lambda-rie:/aws-lambda" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_SESSION_TOKEN -e AWS_DEFAULT_REGION -e CLOUDFRONT_DOMAIN -e S3_BUCKET_NAME lidar-tile-generator conda run -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler
 python test_lambda_local.py
 ```
 
-Use a separate test bucket and credentials scoped to it, not the production bucket. `test_lambda_local.py` refuses to run against the production bucket.
+**Windows (PowerShell):**
+
+```powershell
+$env:AWS_ACCESS_KEY_ID = "your_access_key_id"
+$env:AWS_SECRET_ACCESS_KEY = "your_secret_access_key"
+# Long-term keys: clear any session token left over from an earlier session.
+Remove-Item Env:AWS_SESSION_TOKEN -ErrorAction SilentlyContinue
+# Temporary credentials: use the manual docker run command in LOCAL_TESTING.md;
+# test_lambda.bat does not forward AWS_SESSION_TOKEN.
+$env:AWS_DEFAULT_REGION = "us-east-2"
+$env:CLOUDFRONT_DOMAIN = "your-cloudfront-domain.cloudfront.net"
+$env:S3_BUCKET_NAME = "your-test-bucket"
+
+.\test_lambda.bat
+```
+
+The Windows `test_lambda.bat` helper verifies the separate test bucket, builds and runs the container, and prints the container logs after testing. It forwards `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `CLOUDFRONT_DOMAIN`, and `S3_BUCKET_NAME`, but not `AWS_SESSION_TOKEN`; use the manual `docker run` command in [LOCAL_TESTING.md](LOCAL_TESTING.md) when testing with temporary credentials. Use a separate test bucket for `S3_BUCKET_NAME` and credentials that cannot write to the production bucket. `test_lambda_local.py` refuses to run unless `S3_BUCKET_NAME` is set and is not `endolith-usgs-lidar-tiles`. The Bash commands append `-dirty` to `SERVER_VERSION` when the working tree has uncommitted changes, while `test_lambda.bat` uses the current short commit without that suffix; build release images from a clean checkout.
 
 For detailed local testing instructions, see [LOCAL_TESTING.md](LOCAL_TESTING.md)
 
 ### Deployment
 
+**Linux/macOS (Bash):**
+
 ```bash
-docker build -t lidar-tile-generator .
+if ! SERVER_VERSION="$(git rev-parse --short HEAD)"; then
+  echo "git rev-parse failed" >&2
+  exit 1
+fi
+if ! GIT_STATUS="$(git status --porcelain)"; then
+  echo "git status failed" >&2
+  exit 1
+fi
+if [ -n "$GIT_STATUS" ]; then SERVER_VERSION="${SERVER_VERSION}-dirty"; fi
+docker build --platform linux/amd64 --provenance=false --build-arg SERVER_VERSION="$SERVER_VERSION" -t lidar-tile-generator .
 docker tag lidar-tile-generator:latest YOUR_ACCOUNT.dkr.ecr.REGION.amazonaws.com/lidar-tile-generator:latest
 docker push YOUR_ACCOUNT.dkr.ecr.REGION.amazonaws.com/lidar-tile-generator:latest
 ```
+
+**Windows (PowerShell):**
+
+```powershell
+$SERVER_VERSION = git rev-parse --short HEAD
+if ($LASTEXITCODE -ne 0) { throw "git rev-parse failed" }
+$GIT_STATUS = git status --porcelain
+if ($LASTEXITCODE -ne 0) { throw "git status failed" }
+if ($GIT_STATUS) { $SERVER_VERSION = "$SERVER_VERSION-dirty" }
+docker build --platform linux/amd64 --provenance=false --build-arg "SERVER_VERSION=$SERVER_VERSION" -t lidar-tile-generator .
+docker tag lidar-tile-generator:latest YOUR_ACCOUNT.dkr.ecr.REGION.amazonaws.com/lidar-tile-generator:latest
+docker push YOUR_ACCOUNT.dkr.ecr.REGION.amazonaws.com/lidar-tile-generator:latest
+```
+
+Build release images from a clean checkout; a `-dirty` suffix records that uncommitted changes were included.
 
 **For detailed deployment instructions, see [DEPLOYMENT.md](DEPLOYMENT.md)**
 
