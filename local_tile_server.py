@@ -50,7 +50,6 @@ def serve_static_file(filename):
 
 
 @app.route('/<string:grid_method>/<int:zoom>/<int:x>/<int:y>.jpg')
-@app.route('/tiles/<string:grid_method>/<int:zoom>/<int:x>/<int:y>.jpg')
 def serve_tile(grid_method, zoom, x, y):
     if grid_method not in SUPPORTED_GRID_METHODS:
         return Response(

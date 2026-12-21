@@ -31,7 +31,7 @@ Geospatial stuff and web stuff are not my area of expertise, and this was writte
 
 ### Local Testing
 
-To inspect tiles live in iD Editor, run `python local_tile_server.py` and use `http://<lan-ip>:5000/min/{zoom}/{x}/{y}.jpg` as the custom tile URL. See [LOCAL_TESTING.md](LOCAL_TESTING.md#option-2-local-flask-server-for-id-editor).
+To inspect tiles live in iD Editor, install Flask into the `lidar` environment and run `python local_tile_server.py`, then use `http://<lan-ip>:5000/min/{zoom}/{x}/{y}.jpg` as the custom tile URL. See [LOCAL_TESTING.md](LOCAL_TESTING.md#option-2-local-flask-server-for-id-editor).
 
 For Lambda invocation testing:
 

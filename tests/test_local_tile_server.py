@@ -13,12 +13,11 @@ def test_unsupported_grid_method_is_rejected_before_generation(
     monkeypatch.setattr(local_tile_server, "generate_tile", fail_if_called)
     client = local_tile_server.app.test_client()
 
-    for url in ("/bogus/18/1/1.jpg", "/tiles/bogus/18/1/1.jpg"):
-        response = client.get(url)
+    response = client.get("/bogus/18/1/1.jpg")
 
-        assert response.status_code == 400
-        assert response.mimetype == "text/plain"
-        assert b"Unsupported grid method: bogus." in response.data
+    assert response.status_code == 400
+    assert response.mimetype == "text/plain"
+    assert b"Unsupported grid method: bogus." in response.data
 
 
 def test_generator_exceptions_return_local_error_response(
