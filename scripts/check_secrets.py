@@ -63,6 +63,23 @@ def _is_placeholder(value):
     return value in PLACEHOLDERS
 
 
+def _overlaps_span(intervals, start, end):
+    if not intervals:
+        return False
+    index = bisect_left(intervals, (start, end))
+    if index and intervals[index - 1][1] > start:
+        return True
+    return index < len(intervals) and intervals[index][0] < end
+
+
+def _record_non_overlapping_span(groups, key, start, end):
+    intervals = groups.setdefault(key, [])
+    if _overlaps_span(intervals, start, end):
+        return False
+    intervals.insert(bisect_left(intervals, (start, end)), (start, end))
+    return True
+
+
 def _decode_git_path(raw):
     """Return a Git +++ header path as bytes, decoding C-style quoting."""
     if not raw.startswith(b'"'):
@@ -102,9 +119,13 @@ def _display_path(path):
 
 def _content_variants(block):
     """Decode ordinary content, keeping the historical NUL-stripped fallback."""
-    yield block.decode("utf-8", errors="replace")
+    # Latin-1 is one-to-one with raw bytes, so match offsets remain raw byte
+    # offsets. Patterns are ASCII, so decoding non-ASCII text differently
+    # cannot change which credentials match.
+    yield block.decode("latin-1"), None
     if b"\x00" in block:
-        yield block.replace(b"\x00", b"").decode("utf-8", errors="replace")
+        offsets = [index for index, byte in enumerate(block) if byte]
+        yield block.replace(b"\x00", b"").decode("latin-1"), offsets
 
 
 def _newline_offsets(text):
@@ -113,14 +134,18 @@ def _newline_offsets(text):
     ]
 
 
-def _text_hits(text, line_for_offset):
+def _text_hits(text, line_for_offset, with_spans=False):
     """Yield one hit per pattern and reported source line."""
     for name, pattern in PATTERNS:
         reported_lines = set()
         for match in pattern.finditer(text):
-            if _is_placeholder(match.group(0)):
+            value = match.group(0)
+            if _is_placeholder(value):
                 continue
             line = line_for_offset(match.start())
+            if with_spans:
+                yield line, name, value, match.start(), match.end()
+                continue
             if line in reported_lines:
                 continue
             reported_lines.add(line)
@@ -229,7 +254,7 @@ def _utf16_hits(block, pseudo_start, staged, analysis):
         and raw_start is not None
         and staged.startswith(block, raw_start)
     )
-    hits = set()
+    hits = []
     for encoding in encodings:
         for offset in offsets:
             raw = block[offset:]
@@ -237,50 +262,76 @@ def _utf16_hits(block, pseudo_start, staged, analysis):
                 continue
             text = raw.decode(encoding, errors="replace")
             newline_offsets = _newline_offsets(text)
-            prefix_offsets = None
-            if matches_staged and analysis is not None:
-                prefix_offsets = [0]
-                total = 0
-                for character in text:
-                    codepoint = ord(character)
-                    if 0xD800 <= codepoint <= 0xDFFF:
-                        # UTF-16 encoding with errors="ignore" drops surrogates.
-                        pass
-                    elif codepoint <= 0xFFFF:
-                        total += 2
-                    else:
-                        total += 4
-                    prefix_offsets.append(total)
+            # Offsets stay block-relative so they can be compared with the
+            # ordinary byte scan of the same block.
+            prefix_offsets = [offset]
+            total = offset
+            for character in text:
+                codepoint = ord(character)
+                if 0xD800 <= codepoint <= 0xDFFF:
+                    # UTF-16 encoding with errors="ignore" drops surrogates.
+                    pass
+                elif codepoint <= 0xFFFF:
+                    total += 2
+                else:
+                    total += 4
+                prefix_offsets.append(total)
 
             def line_for_offset(
-                index, encoding=encoding, offset=offset,
-                newline_offsets=newline_offsets, prefix_offsets=prefix_offsets,
+                index, encoding=encoding, newline_offsets=newline_offsets,
+                prefix_offsets=prefix_offsets,
             ):
-                if prefix_offsets is not None:
+                if matches_staged:
                     return analysis.line_for_raw_offset(
-                        encoding, raw_start + offset + prefix_offsets[index]
+                        encoding, raw_start + prefix_offsets[index]
                     )
                 # Without the staged blob (e.g. a synthetic diff in a unit
                 # test), fall back to counting decoded newlines in the block.
                 return pseudo_start + bisect_left(newline_offsets, index)
 
-            for line, name in _text_hits(text, line_for_offset):
-                hits.add((line, name))
-    return hits
+            for line, name, value, start, end in _text_hits(
+                text, line_for_offset, with_spans=True
+            ):
+                hits.append((
+                    line, name, value, prefix_offsets[start], prefix_offsets[end]
+                ))
+
+    unique_hits = []
+    seen_spans = {}
+    for hit in hits:
+        line, name, value, start, end = hit
+        if not _record_non_overlapping_span(
+            seen_spans, (name, value), start, end
+        ):
+            continue
+        unique_hits.append(hit)
+    return unique_hits
 
 def _scan_block(path, block, pseudo_start, staged_content, analysis_cache):
-    normal_hits = set()
-    for text in _content_variants(block):
+    normal_hits = []
+    for text, raw_offsets in _content_variants(block):
         newline_offsets = _newline_offsets(text)
-        for line, name in _text_hits(
-            text,
-            lambda index, offsets=newline_offsets: (
-                pseudo_start + bisect_left(offsets, index)
-            ),
-        ):
-            normal_hits.add((line, name))
 
-    utf16_hits = set()
+        def line_for_offset(index, offsets=newline_offsets):
+            return pseudo_start + bisect_left(offsets, index)
+
+        for line, name, value, start, end in _text_hits(
+            text, line_for_offset, with_spans=True
+        ):
+            if raw_offsets is None:
+                raw_start, raw_end = start, end
+                crosses_nul = False
+            else:
+                raw_start = raw_offsets[start]
+                raw_end = (
+                    raw_offsets[end - 1] + 1 if end > start else raw_start
+                )
+                crosses_nul = raw_end - raw_start != end - start
+            normal_hits.append(
+                (line, name, value, raw_start, raw_end, crosses_nul)
+            )
+
+    utf16_hits = []
     if b"\x00" in block:
         analysis = None
         staged = None
@@ -296,11 +347,35 @@ def _scan_block(path, block, pseudo_start, staged_content, analysis_cache):
                 staged = analysis.raw
         utf16_hits = _utf16_hits(block, pseudo_start, staged, analysis)
 
-    # A valid UTF-16 decode gives true source lines; prefer it over the
-    # NUL-stripped fallback, which is only there for content that is not
-    # decodable as UTF-16.
-    chosen = utf16_hits if utf16_hits else normal_hits
-    for line, name in sorted(chosen):
+    # Ordinary and NUL-stripped variants can both find the same ASCII token,
+    # and multiple UTF-16 decodes can expose the same physical match. Keep
+    # distinct occurrences while deduplicating by overlap of their byte spans.
+    unique_normal = []
+    seen_normal_spans = {}
+    for hit in normal_hits:
+        line, name, value, raw_start, raw_end, crosses_nul = hit
+        if not _record_non_overlapping_span(
+            seen_normal_spans, (name, value), raw_start, raw_end
+        ):
+            continue
+        unique_normal.append(hit)
+
+    # The NUL-stripped fallback turns UTF-16 ASCII bytes into apparent ASCII
+    # credentials. Drop only the occurrence that overlaps the same UTF-16
+    # match; a separate ASCII credential in the same block still gets reported.
+    reported = [(line, name) for line, name, _, _, _ in utf16_hits]
+    utf16_spans = {}
+    for _, _, utf_value, utf_start, utf_end in utf16_hits:
+        _record_non_overlapping_span(
+            utf16_spans, utf_value, utf_start, utf_end
+        )
+    for line, name, value, raw_start, raw_end, crosses_nul in unique_normal:
+        if crosses_nul and _overlaps_span(
+            utf16_spans.get(value), raw_start, raw_end
+        ):
+            continue
+        reported.append((line, name))
+    for line, name in sorted(reported):
         yield path, line, name
 
 
@@ -404,7 +479,7 @@ def main():
     def staged_content(path):
         if path not in staged_cache:
             result = subprocess.run(
-                ["git", "show", os.fsdecode(b":" + path)],
+                ["git", "show", os.fsdecode(b":0:" + path)],
                 capture_output=True,
                 check=False,
             )
