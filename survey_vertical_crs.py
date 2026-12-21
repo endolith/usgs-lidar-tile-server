@@ -24,6 +24,8 @@ import sys
 
 import requests
 
+from build_vertical_index import KNOWN_FAMILIES, datum_family_from_values
+
 BASE = "https://s3-us-west-2.amazonaws.com/usgs-lidar-public"
 S3 = "https://s3-us-west-2.amazonaws.com"
 LIST = S3 + "/usgs-lidar-public?list-type=2&prefix={prefix}&max-keys=20"
@@ -80,38 +82,14 @@ def classify(wkt):
     vname = vname.group(1) if vname else ""
     m = VERT_DATUM.search(wkt)
     dname, dauth = (m.group(1), m.group(3)) if m else ("", "")
-    blob = (vname + " " + dname).lower()
-    normalized = norm(blob)
     identity = norm(dname)
     if not identity or identity == "unknown":
         identity = norm(vname)
         if identity == "unknown":
             identity = ""
-    if "ellipsoid" in normalized or dauth == "5030":
-        return "ELLIPSOIDAL"
-    if (dauth == "5103" or "navd88" in normalized
-            or "northamericanverticaldatum1988" in normalized):
-        return "NAVD88"
-    if (dauth == "5102" or "ngvd29" in normalized
-            or "nationalgeodeticverticaldatum1929" in normalized):
-        return "NGVD29"
-    if (dauth == "1123" or "prvd02" in normalized
-            or "puertoricoverticaldatum" in normalized):
-        return "PRVD02"
-    if (dauth == "1126" or "guvd" in normalized
-            or "guamverticaldatum" in normalized):
-        return "GUVD04"
-    if (dauth == "1125" or "asvd" in normalized
-            or "samoaverticaldatum" in normalized):
-        return "ASVD02"
-    if (dauth == "1119" or "nmvd" in normalized
-            or "northernmarianasverticaldatum" in normalized):
-        return "NMVD03"
-    if (dauth == "1124" or "vivd" in normalized
-            or "virginislandsverticaldatum" in normalized):
-        return "VIVD09"
-    if dauth == "1027" or "egm2008" in normalized:
-        return "EGM2008"
+    family = datum_family_from_values(dauth, vname, dname)
+    if family in KNOWN_FAMILIES or family == "ELLIPSOIDAL":
+        return family
     return f"OTHER:{identity}" if identity else "OTHER"
 
 

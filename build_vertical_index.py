@@ -72,6 +72,7 @@ FAMILY_EPSG = {
     'asvd02': 6643,
     'egm2008': 3855,
 }
+KNOWN_FAMILIES = frozenset(family.upper() for family in FAMILY_EPSG)
 
 # Territories have no NAVD88. Converting their heights to NAVD88 would be a
 # ballpark guess, so we keep the local tidal datum as the target instead.
@@ -122,13 +123,21 @@ FAMILY_TOKENS = [
     ('prvd02', 'PRVD02'),
     ('puertoricoverticaldatum', 'PRVD02'),
     ('vivd09', 'VIVD09'),
+    ('vivd', 'VIVD09'),
     ('virginislands', 'VIVD09'),
+    ('virginislandsverticaldatum', 'VIVD09'),
     ('guvd04', 'GUVD04'),
+    ('guvd', 'GUVD04'),
     ('guam', 'GUVD04'),
+    ('guamverticaldatum', 'GUVD04'),
     ('asvd02', 'ASVD02'),
+    ('asvd', 'ASVD02'),
     ('americansamoa', 'ASVD02'),
+    ('samoaverticaldatum', 'ASVD02'),
     ('nmvd03', 'NMVD03'),
+    ('nmvd', 'NMVD03'),
     ('northernmarianas', 'NMVD03'),
+    ('northernmarianasverticaldatum', 'NMVD03'),
 ]
 
 
@@ -155,18 +164,24 @@ def vertical_unit(wkt):
     return None
 
 
-def datum_family(row):
-    """Infer the datum family from the declared authority or name fields."""
-    authority = str(row.get('vert_datum_epsg') or '').strip()
+def datum_family_from_values(authority, *names):
+    """Infer the datum family from a VERT_DATUM authority and text labels."""
+    authority = str(authority or '').strip()
     if authority in AUTHORITY_FAMILY:
         return AUTHORITY_FAMILY[authority]
-    blob = norm(row.get('vertical_name')) + ' ' + norm(row.get('vert_datum'))
+    blob = ' '.join(norm(name) for name in names)
     for token, family in FAMILY_TOKENS:
         if token in blob:
             return family
-    if 'unknown' in blob or not blob.strip():
-        return None
     return None
+
+
+def datum_family(row):
+    """Infer the datum family from the declared authority or name fields."""
+    return datum_family_from_values(
+        row.get('vert_datum_epsg'),
+        row.get('vertical_name'),
+        row.get('vert_datum'))
 
 
 def is_ellipsoidal(row):
@@ -210,8 +225,7 @@ def classify(row):
             'note': 'ellipsoidal heights; needs a geoid model',
         }
 
-    if family in ('NAVD88', 'NGVD29', 'PRVD02', 'VIVD09', 'NMVD03',
-                  'GUVD04', 'ASVD02', 'EGM2008'):
+    if family in KNOWN_FAMILIES:
         epsg = FAMILY_EPSG.get(family.lower())
         if epsg is not None:
             return {
