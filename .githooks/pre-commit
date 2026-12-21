@@ -1,9 +1,0 @@
-#!/bin/sh
-# Local secret scan: refuse a commit that stages an obvious credential, so it
-# never reaches GitHub where it would already be public.
-#
-# Enable once per clone (hooks are not checked out automatically):
-#   git config core.hooksPath .githooks
-#
-# Bypass for a genuine placeholder with: git commit --no-verify
-exec python3 "$(git rev-parse --show-toplevel)/scripts/check_secrets.py"

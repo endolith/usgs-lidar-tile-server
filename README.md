@@ -159,16 +159,19 @@ Tiles are generated in **EPSG:3857 (Web Mercator / Pseudo-Mercator)** projection
 
 - Docker Desktop
 - AWS CLI (configured with credentials)
+- Python 3 on `PATH` as `python3` (for the local secret-scanning commit hook)
 
 ### Secret scanning
 
-A commit hook blocks credentials from being committed locally, before they are pushed to GitHub where they would already be public. Enable it once per clone:
+A commit hook blocks credentials from being committed locally, before they are pushed to GitHub where they would already be public. Install it once per clone from a checkout you trust:
 
 ```sh
-git config core.hooksPath .githooks
+python3 scripts/install_git_hook.py
 ```
 
-`.githooks/pre-commit` runs `scripts/check_secrets.py` on the staged diff and refuses the commit if it finds an obvious credential (AWS key ID, PEM/OpenSSH/OpenPGP private key, GitHub/Slack/Google/Stripe token). A value that exactly matches a documented placeholder (e.g. AWS's `AKIAIOSFODNN7EXAMPLE`) is ignored; for any other placeholder use `git commit --no-verify`. It scans only what you are about to commit, not existing history, and reads the staged bytes directly (textconv, external diff drivers, and `-diff` attributes are disabled, and renames are scanned as add/delete) so configured Git behavior cannot mask a key.
+The installer copies the scanner into the repository's Git directory, so switching branches cannot remove the hook and later edits in the checkout do not replace the installed scanner. It preserves existing executable hooks from the prior hooks directory, running their `pre-commit` before the scanner and delegating the other hooks, and records the previous setting so `python3 scripts/install_git_hook.py --restore` can undo the installation. Re-run the installer after pulling changes to refresh the scanner.
+
+`scripts/check_secrets.py` runs on the staged diff and refuses the commit if it finds an obvious credential (AWS key ID, PEM/OpenSSH/OpenPGP private key, GitHub/Slack/Google/Stripe token). A value that exactly matches a documented placeholder (e.g. AWS's `AKIAIOSFODNN7EXAMPLE`) is ignored; for any other placeholder use `git commit --no-verify`. It scans only what you are about to commit, not existing history, and reads the staged bytes directly (textconv, external diff drivers, and `-diff` attributes are disabled, and renames are scanned as add/delete) so configured Git behavior cannot mask a key.
 
 ### File Structure
 
@@ -179,8 +182,8 @@ git config core.hooksPath .githooks
 ├── docker-compose.yml        # Interactive shell setup
 ├── environment.yml           # Conda environment dependencies
 ├── test_lambda_local.py     # Lambda testing script
-├── .githooks/pre-commit     # Local secret scan before commit
 ├── scripts/check_secrets.py # Staged-diff credential scanner
+├── scripts/install_git_hook.py # Hook installer and restorer
 ├── LOCAL_TESTING.md         # Detailed local testing guide
 └── DEPLOYMENT.md            # Detailed deployment guide
 ```
