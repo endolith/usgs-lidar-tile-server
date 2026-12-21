@@ -151,6 +151,11 @@ class _StagedUTF16:
 
     def __init__(self, raw):
         self.raw = raw
+        self.lf_offsets = []
+        position = raw.find(b"\n")
+        while position >= 0:
+            self.lf_offsets.append(position)
+            position = raw.find(b"\n", position + 1)
         if raw.startswith(b"\xff\xfe"):
             encodings = ("utf-16-le",)
         elif raw.startswith(b"\xfe\xff"):
@@ -180,6 +185,15 @@ class _StagedUTF16:
     def line_for_raw_offset(self, encoding, offset):
         return bisect_left(self.newline_offsets[encoding], offset) + 1
 
+    def raw_line_start(self, line_number):
+        """Return where Git's 1-based LF-delimited line starts in the raw blob."""
+        if line_number <= 1:
+            return 0
+        index = line_number - 2
+        if index >= len(self.lf_offsets):
+            return None
+        return self.lf_offsets[index] + 1
+
 
 def _utf16_hits(block, pseudo_start, staged, analysis):
     """Decode UTF-16LE/BE additions and map matches back to source lines.
@@ -190,7 +204,9 @@ def _utf16_hits(block, pseudo_start, staged, analysis):
     decoding.
     """
     raw_start = None
-    if staged is not None:
+    if analysis is not None:
+        raw_start = analysis.raw_line_start(pseudo_start)
+    elif staged is not None:
         raw_start = _pseudo_line_offset(staged, pseudo_start)
 
     if analysis is not None:
@@ -293,7 +309,12 @@ def find_secrets(diff, staged_content=None):
             m = NEW_FILE.match(line)
             if m:
                 decoded = _decode_git_path(m.group(1))
-                path = None if decoded == b"/dev/null" else decoded.removeprefix(b"b/")
+                if decoded == b"/dev/null":
+                    path = None
+                elif decoded.startswith(b"b/"):
+                    path = decoded[2:]
+                else:
+                    path = decoded
                 continue
             if not line.startswith(b"@@"):
                 # index/---/mode lines before the first hunk

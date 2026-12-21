@@ -336,7 +336,7 @@ def test_install_fails_unless_effective_hooks_directory_changed(
     _init_repo(tmp_path)
     monkeypatch.chdir(tmp_path)
     real = install_git_hook._configured_hooks_path
-    responses = iter([(None, None)])
+    responses = iter([(None, None), (None, None)])
 
     def misleading_configured_path():
         try:
@@ -567,3 +567,136 @@ def test_git_config_cannot_race_a_held_config_lock(tmp_path):
         tmp_path, "config", "--local", "core.hooksPath", str(replacement)
     )
     assert updated.returncode == 0
+
+
+@pytest.mark.skipif(
+    os.name == "nt", reason="Windows paths cannot contain carriage returns"
+)
+def test_install_preserves_carriage_return_in_repository_paths(tmp_path):
+    """Decoding Git output must not turn a trailing CR in a path into a newline."""
+    _init_repo(tmp_path)
+    hooks = tmp_path / "custom-hooks\r"
+    _write_hook(hooks / "pre-commit", "pre")
+    _git(tmp_path, "config", "--local", "core.hooksPath", str(hooks))
+
+    installed = _install(tmp_path)
+    assert installed.returncode == 0, installed.stderr
+    metadata = json.loads(
+        (_common_dir(tmp_path) / "secret-scan-hooks" / "install.json").read_text()
+    )
+    assert metadata["previous_effective_hooks_path"] == str(hooks)
+    restored = _install(tmp_path, "--restore")
+    assert restored.returncode == 0, restored.stderr
+    configured = subprocess.run(
+        ["git", "config", "--local", "--get", "core.hooksPath"],
+        cwd=tmp_path, capture_output=True, check=True,
+    )
+    assert configured.stdout == os.fsencode(str(hooks)) + b"\n"
+
+
+@pytest.mark.skipif(
+    os.name == "nt", reason="creating directory symlinks needs extra privileges"
+)
+def test_install_preserves_symlinked_prior_hooks_directory(tmp_path):
+    """Wrappers and metadata must follow a prior hooks symlink if it is repointed."""
+    _init_repo(tmp_path)
+    first = tmp_path / "first-hooks"
+    second = tmp_path / "second-hooks"
+    _write_hook(first / "pre-commit", "first")
+    _write_hook(second / "pre-commit", "second")
+    hooks = tmp_path / "hooks"
+    hooks.symlink_to(first, target_is_directory=True)
+    _git(tmp_path, "config", "--local", "core.hooksPath", str(hooks))
+
+    installed = _install(tmp_path)
+    assert installed.returncode == 0, installed.stderr
+    managed = _common_dir(tmp_path) / "secret-scan-hooks"
+    metadata = json.loads((managed / "install.json").read_text())
+    assert metadata["previous_effective_hooks_path"] == str(hooks)
+
+    hooks.unlink()
+    hooks.symlink_to(second, target_is_directory=True)
+    (tmp_path / "placeholder.txt").write_text("AKIAIOSFODNN7EXAMPLE\n")
+    _git(tmp_path, "add", "placeholder.txt")
+    committed = _git(tmp_path, "commit", "-q", "-m", "placeholder")
+    assert committed.returncode == 0, committed.stderr
+    assert (second / "hook.log").read_text().splitlines() == ["second"]
+    assert not (first / "hook.log").exists()
+
+    restored = _install(tmp_path, "--restore")
+    assert restored.returncode == 0, restored.stderr
+    configured = _git(tmp_path, "config", "--local", "--get", "core.hooksPath")
+    assert configured.stdout == str(hooks) + "\n"
+
+
+def test_installed_scanner_ignores_sibling_modules(tmp_path):
+    """The commit wrapper must not let a file beside the scanner shadow stdlib imports."""
+    _init_repo(tmp_path)
+    assert _install(tmp_path).returncode == 0
+    managed = _common_dir(tmp_path) / "secret-scan-hooks"
+    (managed / "re.py").write_text(
+        "raise RuntimeError('scanner imported a sibling module')\n"
+    )
+
+    (tmp_path / "placeholder.txt").write_text("AKIAIOSFODNN7EXAMPLE\n")
+    _git(tmp_path, "add", "placeholder.txt")
+    committed = _git(tmp_path, "commit", "-q", "-m", "placeholder")
+    assert committed.returncode == 0, committed.stderr
+
+
+def test_installed_push_to_checkout_updates_worktree_without_prior_hook(tmp_path):
+    """Deleting the wrapped hook must leave Git's updateInstead checkout working."""
+    target = tmp_path / "target"
+    target.mkdir()
+    _init_repo(target)
+    hooks = tmp_path / "custom-hooks"
+    _write_hook(hooks / "push-to-checkout", "push-to-checkout")
+    _git(target, "config", "--local", "core.hooksPath", str(hooks))
+    _git(target, "config", "--local", "receive.denyCurrentBranch", "updateInstead")
+    installed = _install(target)
+    assert installed.returncode == 0, installed.stderr
+    (hooks / "push-to-checkout").unlink()
+
+    source = tmp_path / "source"
+    cloned = subprocess.run(
+        ["git", "clone", "-q", str(target), str(source)],
+        capture_output=True, text=True, check=False,
+    )
+    assert cloned.returncode == 0, cloned.stderr
+    _git(source, "config", "user.email", "test@example.invalid")
+    _git(source, "config", "user.name", "Test User")
+    _git(source, "config", "commit.gpgsign", "false")
+    (source / "pushed.txt").write_text("from push\n")
+    _git(source, "add", "pushed.txt")
+    _git(source, "commit", "-q", "-m", "update through push")
+    branch = _git(source, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
+    pushed = _git(source, "push", "-q", "origin", f"HEAD:{branch}", check=False)
+    assert pushed.returncode == 0, pushed.stderr
+    assert _git(target, "rev-parse", "HEAD").stdout == _git(
+        source, "rev-parse", "HEAD"
+    ).stdout
+    assert (target / "pushed.txt").read_text() == "from push\n"
+
+
+def test_install_reports_stale_config_lock_and_can_retry(tmp_path, monkeypatch):
+    """A stale lock must preserve config and staged state, then allow a retry."""
+    _init_repo(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    common = _common_dir(tmp_path)
+    lock = common / "config.lock"
+    lock.write_text("held by another process")
+    monkeypatch.setattr(install_git_hook, "CONFIG_LOCK_TIMEOUT", 0)
+
+    with pytest.raises(RuntimeError, match="not activated"):
+        install_git_hook.install()
+    assert lock.read_text() == "held by another process"
+    managed = common / "secret-scan-hooks"
+    assert not (managed / "check_secrets.py").exists()
+    assert not (managed / "install.json").exists()
+
+    monkeypatch.setattr(install_git_hook, "CONFIG_LOCK_TIMEOUT", 10)
+    lock.unlink()
+    install_git_hook.install()
+    assert (managed / "check_secrets.py").is_file()
+    configured = _git(tmp_path, "config", "--local", "--get", "core.hooksPath")
+    assert configured.stdout.strip() == str(managed)
