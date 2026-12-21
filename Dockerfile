@@ -23,9 +23,15 @@ RUN python /app/download_proj_grids.py --proj-dir /opt/conda/envs/lidar/share/pr
 # Copy your code
 COPY lidar_tile_generator.py /app/lidar_tile_generator.py
 
+# Lambda rebuilds its vertical datum index from an EPT survey when the S3
+# cache is missing or over 24 hours old, so these modules must ship in the
+# image. Local runs still use the bundled vertical_index.json below.
+COPY survey_vertical_crs.py /app/survey_vertical_crs.py
+COPY build_vertical_index.py /app/build_vertical_index.py
+
 # The generator needs vertical_index.json (vertical datum and unit of every
-# 3DEP dataset) to convert heights to one datum. It fails at startup if the
-# file is missing, so it must be copied alongside the code.
+# 3DEP dataset) outside Lambda to convert heights to one datum. It fails at
+# startup if the file is missing, so it must be copied alongside the code.
 COPY vertical_index.json /app/vertical_index.json
 
 # --- VERSIONING -------------------------------------------------------------

@@ -29,6 +29,15 @@ dataset boundaries and each dataset's ept-sources metadata):
     python survey_vertical_crs.py --geojson resources.geojson --out vcrs_survey.jsonl
     python build_vertical_index.py vcrs_survey.jsonl --out vertical_index.json
 
+Why survey the EPT metadata instead of using the USGS Web Enabled Spatial
+Metadata (WESM) index or NOAA's U.S. Interagency Elevation Inventory (USIEI)?
+Those files describe projects, not the vertical CRS of each published EPT/LAZ
+file; a comparison found hundreds of datasets unmatched and examples where the
+WESM datum contradicts the EPT metadata (for example NV_LASVEGASVALLEY_2010 is
+listed as EPSG:6360 while its EPT/LAZ data is ellipsoidal). See README
+"Vertical Datums" and the WESM service:
+https://www.usgs.gov/3d-elevation-program/3dep-spatial-metadata
+
 Usage:
     python build_vertical_index.py vcrs_survey.jsonl [--out vertical_index.json]
 """
@@ -265,39 +274,33 @@ def load_existing_index(path):
     return datasets
 
 
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument('survey', help='JSON-lines survey from survey_vertical_crs.py')
-    ap.add_argument('--out', default='vertical_index.json')
-    args = ap.parse_args()
+def build_index(rows, existing=None):
+    """Build a vertical index from in-memory survey rows.
 
-    existing = load_existing_index(args.out)
+    Returns ``(index, counts, preserved)``; ``preserved`` lists the names of
+    datasets whose known datum was kept instead of being overwritten by a
+    failed or unknown survey result. ``existing`` is an optional mapping of
+    previously indexed datasets, used by the command-line build to preserve
+    known entries.
+    """
+    existing = existing or {}
     datasets = {}
     counts = {}
-    preserved = 0
-    with open(args.survey) as f:
-        for line in f:
-            line = line.strip()
-            if not line:
-                continue
-            row = json.loads(line)
-            rec = classify(row)
-            previous = existing.get(row['name'])
-            if rec.get('assume') and previous and not previous.get('assume'):
-                # A failed or unknown survey lookup should not erase a datum
-                # that was successfully established on an earlier run.
-                rec = dict(previous)
-                rec['target_epsg'] = target_epsg(row['name'], rec)
-                preserved += 1
-                print(
-                    f"preserved known vertical datum for {row['name']} "
-                    f"(survey now reports assumption: {rec.get('note')!r})",
-                    file=sys.stderr)
-            else:
-                rec['target_epsg'] = target_epsg(row['name'], rec)
-            datasets[row['name']] = rec
-            key = (rec['kind'], rec['unit'], rec['assume'])
-            counts[key] = counts.get(key, 0) + 1
+    preserved = []
+    for row in rows:
+        rec = classify(row)
+        previous = existing.get(row['name'])
+        if rec.get('assume') and previous and not previous.get('assume'):
+            # A failed or unknown survey lookup should not erase a datum
+            # that was successfully established on an earlier run.
+            rec = dict(previous)
+            rec['target_epsg'] = target_epsg(row['name'], rec)
+            preserved.append((row['name'], rec.get('note')))
+        else:
+            rec['target_epsg'] = target_epsg(row['name'], rec)
+        datasets[row['name']] = rec
+        key = (rec['kind'], rec['unit'], rec['assume'])
+        counts[key] = counts.get(key, 0) + 1
 
     index = {
         '_meta': {
@@ -311,14 +314,33 @@ def main():
         },
         'datasets': datasets,
     }
+    return index, counts, preserved
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('survey', help='JSON-lines survey from survey_vertical_crs.py')
+    ap.add_argument('--out', default='vertical_index.json')
+    args = ap.parse_args()
+
+    with open(args.survey) as f:
+        rows = [json.loads(line) for line in f if line.strip()]
+    index, counts, preserved = build_index(
+        rows, existing=load_existing_index(args.out))
+    for name, note in preserved:
+        print(
+            f"preserved known vertical datum for {name} "
+            f"(survey now reports assumption: {note!r})",
+            file=sys.stderr)
     with open(args.out, 'w') as f:
         json.dump(index, f, indent=1, sort_keys=True)
         f.write('\n')
 
-    print(f'wrote {len(datasets)} datasets to {args.out}', file=sys.stderr)
+    print(f'wrote {len(index["datasets"])} datasets to {args.out}',
+          file=sys.stderr)
     if preserved:
         print(
-            f'preserved {preserved} known record(s) whose survey lookup '
+            f'preserved {len(preserved)} known record(s) whose survey lookup '
             'failed or was unknown',
             file=sys.stderr)
     for (kind, unit, assume), n in sorted(counts.items(), key=lambda kv: -kv[1]):
