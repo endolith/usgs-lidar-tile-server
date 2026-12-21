@@ -10,22 +10,26 @@ Deliberately pattern-based and dependency-free: no network, no extra tools.
 It only catches high-signal shapes (AWS key IDs, private keys, GitHub/Slack/
 Google/Stripe tokens) to keep false positives low. An added value that exactly
 matches a documented placeholder (e.g. AWS's AKIAIOSFODNN7EXAMPLE) is ignored;
-for any other placeholder, run with --no-verify.
+for any other placeholder, set CHECK_SECRETS_ALLOW=1 for that commit so only
+this scanner is skipped and the other commit hooks still run.
 
 The scan must see the bytes that are actually committed, so it disables
 textconv and external diff drivers: those would otherwise let a configured
 .gitattributes driver rewrite the staged content before we read it.
 """
 
+import os
 import re
 import subprocess
 import sys
+from bisect import bisect_left
 
 # Boundaries exclude only ASCII letters and digits. Python's \b treats "_" as
 # a word character, which would hide MY_AKIA... or TOKEN_ghp_...; a trailing
 # "_" is allowed deliberately.
 TOKEN_START = r"(?<![A-Za-z0-9])"
 TOKEN_END = r"(?![A-Za-z0-9])"
+ALLOW_ENV = "CHECK_SECRETS_ALLOW"
 
 PATTERNS = [
     ("AWS access key ID", re.compile(TOKEN_START + r"(?:AKIA|ASIA|AIDA|AROA|AGPA|ANPA|ANVA|AIPA)[0-9A-Z]{16}" + TOKEN_END)),
@@ -40,7 +44,7 @@ PATTERNS = [
 
 # Exact values documented as placeholders (e.g. AWS's AKIAIOSFODNN7EXAMPLE).
 # Substring matching would let a real token containing "fake" or "xxxx" bypass
-# the scan. For other placeholders, use --no-verify.
+# the scan. For other placeholders, set CHECK_SECRETS_ALLOW=1 for that commit.
 PLACEHOLDERS = frozenset({
     "AKIAIOSFODNN7EXAMPLE",
 })
@@ -137,54 +141,69 @@ def _utf16_plausibility(text):
     return ascii_text * 4 - bad * 4 - text.count("\ufffd") * 4
 
 
-def _utf16_hits(block, pseudo_start, staged):
+class _StagedUTF16:
+    """File-level UTF-16 analysis reused across every addition block."""
+
+    def __init__(self, raw):
+        self.raw = raw
+        if raw.startswith(b"\xff\xfe"):
+            encodings = ("utf-16-le",)
+        elif raw.startswith(b"\xfe\xff"):
+            encodings = ("utf-16-be",)
+        else:
+            encodings = ("utf-16-le", "utf-16-be")
+        self.decoded = {}
+        self.scores = {}
+        self.newline_offsets = {}
+        for encoding in encodings:
+            text = raw.decode(encoding, errors="replace")
+            self.decoded[encoding] = text
+            self.scores[encoding] = _utf16_plausibility(text)
+            newline = b"\n\x00" if encoding == "utf-16-le" else b"\x00\n"
+            self.newline_offsets[encoding] = [
+                offset
+                for offset in range(0, len(raw) - 1, 2)
+                if raw[offset:offset + 2] == newline
+            ]
+        # Ranking only orders diagnostic work. Every candidate still runs:
+        # ASCII-frequency plausibility can prefer the wrong byte order and
+        # hide a token that the other decode exposes.
+        self.encodings = tuple(
+            sorted(encodings, key=lambda encoding: -self.scores[encoding])
+        )
+
+    def line_for_raw_offset(self, encoding, offset):
+        return bisect_left(self.newline_offsets[encoding], offset) + 1
+
+
+def _utf16_hits(block, pseudo_start, staged, analysis):
     """Decode UTF-16LE/BE additions and map matches back to source lines.
 
     Git splits patch records on byte 0A. UTF-16 code units can contain that
-    byte inside a character or as half of a line ending, so a block can start
-    at either byte offset and its reconstructed bytes need full decoding.
+    byte inside a character or as half of a line ending, so a block starts at
+    the file's known code-unit alignment and its reconstructed bytes need full
+    decoding.
     """
     raw_start = None
     if staged is not None:
         raw_start = _pseudo_line_offset(staged, pseudo_start)
 
-    # A UTF-16 file has one real byte order and code-unit alignment. Trying all
-    # four combinations lets a shifted wrong-order decode turn a 0A 00 line
-    # ending into U+0A00 while still exposing an ASCII token, creating a false
-    # line number. Pick the byte order from the staged blob when possible.
-    if staged is not None and staged.startswith(b"\xff\xfe"):
-        encodings = ["utf-16-le"]
-    elif staged is not None and staged.startswith(b"\xfe\xff"):
-        encodings = ["utf-16-be"]
-    elif staged is not None:
-        encodings = [max(
-            ("utf-16-le", "utf-16-be"),
-            key=lambda encoding: _utf16_plausibility(
-                staged.decode(encoding, errors="replace")
-            ),
-        )]
+    if analysis is not None:
+        encodings = analysis.encodings
     else:
-        encodings = ["utf-16-le", "utf-16-be"]
+        encodings = ("utf-16-le", "utf-16-be")
+    if raw_start is not None:
+        offsets = [raw_start % 2]
+    else:
+        offsets = [0, 1]
 
     hits = set()
     for encoding in encodings:
-        if raw_start is not None:
-            offsets = [raw_start % 2]
-        else:
-            offsets = [0, 1]
-        candidates = []
         for offset in offsets:
             raw = block[offset:]
             if not raw:
                 continue
             text = raw.decode(encoding, errors="replace")
-            candidates.append((offset, text, _utf16_plausibility(text)))
-        if not candidates:
-            continue
-        best_score = max(score for _, _, score in candidates)
-        for offset, text, score in candidates:
-            if score != best_score:
-                continue
 
             def line_for_offset(index, encoding=encoding, offset=offset, text=text):
                 match_raw = None
@@ -192,9 +211,8 @@ def _utf16_hits(block, pseudo_start, staged):
                     if staged[raw_start:raw_start + len(block)] == block:
                         prefix = text[:index].encode(encoding, errors="ignore")
                         match_raw = raw_start + offset + len(prefix)
-                if match_raw is not None:
-                    before = staged[:match_raw].decode(encoding, errors="ignore")
-                    return before.count("\n") + 1
+                if match_raw is not None and analysis is not None:
+                    return analysis.line_for_raw_offset(encoding, match_raw)
                 # Without the staged blob (e.g. a synthetic diff in a unit
                 # test), fall back to counting decoded newlines in the block.
                 return pseudo_start + text.count("\n", 0, index)
@@ -203,7 +221,7 @@ def _utf16_hits(block, pseudo_start, staged):
                 hits.add((line, name))
     return hits
 
-def _scan_block(path, block, pseudo_start, staged_content):
+def _scan_block(path, block, pseudo_start, staged_content, analysis_cache):
     normal_hits = set()
     for text in _content_variants(block):
         for line, name in _text_hits(
@@ -213,8 +231,19 @@ def _scan_block(path, block, pseudo_start, staged_content):
 
     utf16_hits = set()
     if b"\x00" in block:
-        staged = staged_content(path) if staged_content is not None else None
-        utf16_hits = _utf16_hits(block, pseudo_start, staged)
+        analysis = None
+        staged = None
+        if staged_content is not None:
+            if path not in analysis_cache:
+                staged_bytes = staged_content(path)
+                analysis_cache[path] = (
+                    _StagedUTF16(staged_bytes)
+                    if staged_bytes is not None else None
+                )
+            analysis = analysis_cache[path]
+            if analysis is not None:
+                staged = analysis.raw
+        utf16_hits = _utf16_hits(block, pseudo_start, staged, analysis)
 
     # A valid UTF-16 decode gives true source lines; prefer it over the
     # NUL-stripped fallback, which is only there for content that is not
@@ -248,8 +277,6 @@ def find_secrets(diff, staged_content=None):
         added = []
 
     for line in diff.split(b"\n"):
-        if line.endswith(b"\r"):
-            line = line[:-1]
         if line.startswith(b"diff --git "):
             flush_block()
             in_header = True
@@ -293,10 +320,15 @@ def find_secrets(diff, staged_content=None):
             flush_block()
     flush_block()
 
+    analysis_cache = {}
     for path, block, start in blocks:
-        yield from _scan_block(path, block, start, staged_content)
+        yield from _scan_block(
+            path, block, start, staged_content, analysis_cache
+        )
 
 def main():
+    if os.environ.get(ALLOW_ENV) == "1":
+        return 0
     # --no-textconv/--no-ext-diff: scan the committed bytes, not a driver's
     # rewrite. --src-prefix/--dst-prefix: stable paths even with diff.noprefix.
     # --text makes binary files visible; --no-renames turns renames into
@@ -329,7 +361,8 @@ def main():
         for path, lineno, name in hits:
             sys.stderr.write(f"  {path}:{lineno}: {name}\n")
         sys.stderr.write(
-            "Remove the credential, or commit with --no-verify if it is a placeholder.\n"
+            f"Remove the credential, or set {ALLOW_ENV}=1 for this commit "
+            "if it is a placeholder.\n"
         )
         return 1
     return 0
