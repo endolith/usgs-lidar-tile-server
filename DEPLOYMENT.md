@@ -199,6 +199,16 @@ aws cloudfront create-invalidation \
 
 Delete only the grid methods and zoom levels whose rendering changed. The `v2` prefix applies only to local and Lambda caches, not public S3 keys.
 
+Changes that only add or change tile EXIF metadata need the same refresh. Existing tiles are not rendered again: `generate_tile()` returns a cached JPEG before embedding metadata, and the Lambda handler does not overwrite an existing S3 key. Clear local caches for the affected grid methods before deleting the public tiles, or a stale cached JPEG can be uploaded back to S3 after the deletion:
+
+```bash
+for method in min max mean idw count stdev; do
+  rm -rf "v2/$method"
+done
+```
+
+For a deployment without a `RESOLUTION_SCHEME` bump, make sure Lambda execution environments with populated `/tmp` caches have shut down before deleting S3 tiles (or bump `RESOLUTION_SCHEME` to use a new cache directory); a warm environment can serve and re-upload an old cached tile. When checking a metadata change with a direct local test (see [LOCAL_TESTING.md](LOCAL_TESTING.md)), delete the corresponding `./v2/{method}` directory first so the test does not read a pre-change JPEG.
+
 ### Tile cache migration after a resolution-scheme change
 
 `RESOLUTION_SCHEME` versions Lambda's local `/tmp` caches only. Generated tiles in S3 keep their unchanged `{grid_method}/{zoom}/{x}/{y}.jpg` keys, and CloudFront checks the S3 origin before invoking Lambda. After deploying a change that bumps `RESOLUTION_SCHEME`, delete the old generated tiles and invalidate their CloudFront paths; otherwise viewers keep receiving old-resolution tiles without the new metadata.
@@ -206,6 +216,8 @@ Delete only the grid methods and zoom levels whose rendering changed. The `v2` p
 Preserve non-tile objects such as `no_data.jpg` and `cache/resources.geojson`. Deleting the six grid-method prefixes removes only generated tiles:
 
 ```bash
+# Stop before invalidation if any prefix deletion fails.
+set -euo pipefail
 BUCKET=endolith-usgs-lidar-tiles
 DISTRIBUTION_ID=your-distribution-id
 for method in min max mean idw count stdev; do
