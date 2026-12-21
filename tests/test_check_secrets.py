@@ -125,3 +125,72 @@ def test_main_maps_utf16_diagnostics_to_decoded_source_lines(
     assert check_secrets.main() == 1
     captured = capsys.readouterr()
     assert "encoded.txt:2: AWS access key ID" in captured.err
+
+
+@pytest.mark.parametrize("encoding", ["utf-16-le", "utf-16-be"])
+def test_main_scans_both_bomless_utf16_byte_orders(
+    tmp_path, monkeypatch, encoding
+):
+    """Plausibility ranking must not hide a token in the other byte order."""
+    def git(*args):
+        subprocess.run(
+            ["git", *args], cwd=tmp_path, check=True, capture_output=True
+        )
+
+    monkeypatch.chdir(tmp_path)
+    git("init", "-q")
+    content = "一" * 30 + "\n中AKIAQWERTYUIOPASDFGH\n"
+    (tmp_path / "encoded.txt").write_bytes(content.encode(encoding))
+    git("add", "encoded.txt")
+
+    assert check_secrets.main() == 1
+
+
+def test_main_preserves_cr_byte_from_a_utf16_code_unit(
+    tmp_path, monkeypatch
+):
+    """A CR before Git's LF split can still be part of a UTF-16 character."""
+    def git(*args):
+        subprocess.run(
+            ["git", *args], cwd=tmp_path, check=True, capture_output=True
+        )
+
+    monkeypatch.chdir(tmp_path)
+    git("init", "-q")
+    content = "ഊരMY_AKIAQWERTYUIOPASDFGH\n"
+    (tmp_path / "encoded.txt").write_bytes(content.encode("utf-16-be"))
+    git("add", "encoded.txt")
+
+    assert check_secrets.main() == 1
+
+
+def test_find_secrets_caches_staged_utf16_analysis(monkeypatch):
+    """Multiple NUL-containing blocks must reuse one per-path decode."""
+    calls = []
+    original = check_secrets._StagedUTF16
+
+    def counting_analysis(raw):
+        calls.append(raw)
+        return original(raw)
+
+    monkeypatch.setattr(check_secrets, "_StagedUTF16", counting_analysis)
+    raw = b"\xff\xfeA\x00B\x00\n\x00"
+    path = "encoded.txt"
+    diff = (
+        f"diff --git a/{path} b/{path}\n"
+        f"--- a/{path}\n"
+        f"+++ b/{path}\n"
+        "@@ -1 +1 @@\n"
+        "+\x00first\n"
+        "@@ -10 +10 @@\n"
+        "+\x00second\n"
+    ).encode("utf-8")
+    staged_reads = []
+
+    def staged_content(name):
+        staged_reads.append(name)
+        return raw
+
+    assert not list(check_secrets.find_secrets(diff, staged_content))
+    assert calls == [raw]
+    assert staged_reads == [path]
