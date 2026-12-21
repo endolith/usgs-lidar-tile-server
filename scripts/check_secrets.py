@@ -107,6 +107,12 @@ def _content_variants(block):
         yield block.replace(b"\x00", b"").decode("utf-8", errors="replace")
 
 
+def _newline_offsets(text):
+    return [
+        index for index, character in enumerate(text) if character == "\n"
+    ]
+
+
 def _text_hits(text, line_for_offset):
     """Yield one hit per pattern and reported source line."""
     for name, pattern in PATTERNS:
@@ -218,6 +224,11 @@ def _utf16_hits(block, pseudo_start, staged, analysis):
     else:
         offsets = [0, 1]
 
+    matches_staged = (
+        staged is not None
+        and raw_start is not None
+        and staged.startswith(block, raw_start)
+    )
     hits = set()
     for encoding in encodings:
         for offset in offsets:
@@ -225,18 +236,33 @@ def _utf16_hits(block, pseudo_start, staged, analysis):
             if not raw:
                 continue
             text = raw.decode(encoding, errors="replace")
+            newline_offsets = _newline_offsets(text)
+            prefix_offsets = None
+            if matches_staged and analysis is not None:
+                prefix_offsets = [0]
+                total = 0
+                for character in text:
+                    codepoint = ord(character)
+                    if 0xD800 <= codepoint <= 0xDFFF:
+                        # UTF-16 encoding with errors="ignore" drops surrogates.
+                        pass
+                    elif codepoint <= 0xFFFF:
+                        total += 2
+                    else:
+                        total += 4
+                    prefix_offsets.append(total)
 
-            def line_for_offset(index, encoding=encoding, offset=offset, text=text):
-                match_raw = None
-                if staged is not None and raw_start is not None:
-                    if staged[raw_start:raw_start + len(block)] == block:
-                        prefix = text[:index].encode(encoding, errors="ignore")
-                        match_raw = raw_start + offset + len(prefix)
-                if match_raw is not None and analysis is not None:
-                    return analysis.line_for_raw_offset(encoding, match_raw)
+            def line_for_offset(
+                index, encoding=encoding, offset=offset,
+                newline_offsets=newline_offsets, prefix_offsets=prefix_offsets,
+            ):
+                if prefix_offsets is not None:
+                    return analysis.line_for_raw_offset(
+                        encoding, raw_start + offset + prefix_offsets[index]
+                    )
                 # Without the staged blob (e.g. a synthetic diff in a unit
                 # test), fall back to counting decoded newlines in the block.
-                return pseudo_start + text.count("\n", 0, index)
+                return pseudo_start + bisect_left(newline_offsets, index)
 
             for line, name in _text_hits(text, line_for_offset):
                 hits.add((line, name))
@@ -245,8 +271,12 @@ def _utf16_hits(block, pseudo_start, staged, analysis):
 def _scan_block(path, block, pseudo_start, staged_content, analysis_cache):
     normal_hits = set()
     for text in _content_variants(block):
+        newline_offsets = _newline_offsets(text)
         for line, name in _text_hits(
-            text, lambda index, start=pseudo_start: start + text.count("\n", 0, index)
+            text,
+            lambda index, offsets=newline_offsets: (
+                pseudo_start + bisect_left(offsets, index)
+            ),
         ):
             normal_hits.add((line, name))
 
