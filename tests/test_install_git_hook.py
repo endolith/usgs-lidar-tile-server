@@ -16,13 +16,46 @@ from scripts import install_git_hook
 INSTALLER = Path(__file__).resolve().parents[1] / "scripts" / "install_git_hook.py"
 
 
-@pytest.fixture(autouse=True)
-def _isolate_git_config(monkeypatch):
-    """Do not let a machine-wide hooksPath change the test repositories."""
+REPOSITORY_ENV_VARS = (
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_CONFIG",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_COUNT",
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_IMPLICIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_GRAFT_FILE",
+    "GIT_NO_REPLACE_OBJECTS",
+    "GIT_REPLACE_REF_BASE",
+    "GIT_PREFIX",
+    "GIT_SHALLOW_FILE",
+    "GIT_COMMON_DIR",
+)
+
+
+def _clear_git_environment(monkeypatch):
+    """Keep host Git config and repository selection out of test repos."""
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
     monkeypatch.setenv("GIT_CONFIG_SYSTEM", os.devnull)
-    monkeypatch.delenv("GIT_CONFIG_PARAMETERS", raising=False)
-    monkeypatch.delenv("GIT_CONFIG_COUNT", raising=False)
+    monkeypatch.delenv("CHECK_SECRETS_ALLOW", raising=False)
+    for name in REPOSITORY_ENV_VARS:
+        monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _isolate_git_config(monkeypatch):
+    _clear_git_environment(monkeypatch)
+
+
+def test_clears_inherited_scanner_and_repository_environment(monkeypatch):
+    """An enclosing commit hook must not redirect test repositories or bypass scans."""
+    for name in ("CHECK_SECRETS_ALLOW", *REPOSITORY_ENV_VARS):
+        monkeypatch.setenv(name, "inherited")
+    _clear_git_environment(monkeypatch)
+    for name in ("CHECK_SECRETS_ALLOW", *REPOSITORY_ENV_VARS):
+        assert name not in os.environ
 
 
 def _git(repo, *args, check=True, env=None):
@@ -407,6 +440,47 @@ def test_install_wraps_standard_hook_added_after_installation(tmp_path):
     _git(tmp_path, "add", "new.txt")
     _git(tmp_path, "commit", "-q", "-m", "new")
     assert (hooks / "hook.log").read_text().splitlines() == ["post-added"]
+
+
+@pytest.mark.parametrize("present", [False, True], ids=["missing", "present"])
+def test_install_wraps_existing_prior_push_to_checkout_only(tmp_path, present):
+    """A missing prior push-to-checkout must leave Git's update behavior alone."""
+    _init_repo(tmp_path)
+    hooks = tmp_path / "custom-hooks"
+    hooks.mkdir()
+    if present:
+        _write_hook(hooks / "push-to-checkout", "push-to-checkout")
+    _git(tmp_path, "config", "--local", "core.hooksPath", str(hooks))
+
+    installed = _install(tmp_path)
+    assert installed.returncode == 0, installed.stderr
+    wrapper = _common_dir(tmp_path) / "secret-scan-hooks" / "push-to-checkout"
+    assert wrapper.exists() is present
+    if present:
+        subprocess.run([str(wrapper)], check=True)
+        assert (hooks / "hook.log").read_text().splitlines() == [
+            "push-to-checkout"
+        ]
+
+
+@pytest.mark.skipif(
+    os.name == "nt", reason="Windows paths cannot end in spaces or newlines"
+)
+def test_install_preserves_trailing_whitespace_in_repository_paths(tmp_path):
+    """Only Git's output terminator may be stripped from repository paths."""
+    repo = tmp_path / "repo "
+    repo.mkdir()
+    _init_repo(repo)
+    hooks = tmp_path / "custom-hooks\n"
+    _write_hook(hooks / "pre-commit", "pre")
+    _git(repo, "config", "--local", "core.hooksPath", str(hooks))
+
+    installed = _install(repo)
+    assert installed.returncode == 0, installed.stderr
+    restored = _install(repo, "--restore")
+    assert restored.returncode == 0, restored.stderr
+    configured = _git(repo, "config", "--local", "--get", "core.hooksPath")
+    assert configured.stdout == str(hooks) + "\n"
 
 
 def test_refresh_keeps_stale_wrapper_owned_when_cleanup_fails(
