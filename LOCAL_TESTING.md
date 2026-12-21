@@ -68,7 +68,7 @@ From the repository root with the `lidar` environment activated:
 python local_tile_server.py
 ```
 
-The server listens on all network interfaces on port 5000. Tiles use the same URL layout as production, and the old `/tiles/...` route is also accepted:
+The server listens on all network interfaces on port 5000 and has no authentication. Anyone who can reach the machine on port 5000 can request tiles and trigger point-cloud downloads and rendering, so use it only on a trusted network. Pass `--host 127.0.0.1` to restrict access to the local machine (and use `http://localhost:5000/...` instead of the LAN address). Tiles use the same URL layout as production, and the old `/tiles/...` route is also accepted:
 
 ```text
 http://<lan-ip>:5000/{grid_method}/{zoom}/{x}/{y}.jpg
