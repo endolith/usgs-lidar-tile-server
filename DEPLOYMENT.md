@@ -207,11 +207,11 @@ for method in min max mean idw count stdev; do
 done
 ```
 
-For a deployment without a `RESOLUTION_SCHEME` bump, make sure Lambda execution environments with populated `/tmp` caches have shut down before deleting S3 tiles (or bump `RESOLUTION_SCHEME` to use a new cache directory); a warm environment can serve and re-upload an old cached tile. When checking a metadata change with a direct local test (see [LOCAL_TESTING.md](LOCAL_TESTING.md)), delete the corresponding `./v2/{method}` directory first so the test does not read a pre-change JPEG.
+Stop routing traffic to the old Lambda version and wait for all in-flight invocations to finish before deleting the public S3 tiles. An invocation that started before the deployment can still upload a tile after the deletion, recreating a stale key. Bumping `RESOLUTION_SCHEME` gives new invocations a new local cache directory, but it does not stop already-running old invocations from repopulating unchanged S3 keys. When checking a metadata change with a direct local test (see [LOCAL_TESTING.md](LOCAL_TESTING.md)), delete the corresponding `./v2/{method}` directory first so the test does not read a pre-change JPEG.
 
 ### Tile cache migration after a resolution-scheme change
 
-`RESOLUTION_SCHEME` versions Lambda's local `/tmp` caches only. Generated tiles in S3 keep their unchanged `{grid_method}/{zoom}/{x}/{y}.jpg` keys, and CloudFront checks the S3 origin before invoking Lambda. After deploying a change that bumps `RESOLUTION_SCHEME`, delete the old generated tiles and invalidate their CloudFront paths; otherwise viewers keep receiving old-resolution tiles without the new metadata.
+`RESOLUTION_SCHEME` versions Lambda's local `/tmp` caches only. Generated tiles in S3 keep their unchanged `{grid_method}/{zoom}/{x}/{y}.jpg` keys, and CloudFront checks the S3 origin before invoking Lambda. After deploying a change that bumps `RESOLUTION_SCHEME`, stop routing traffic to the old Lambda version and wait for in-flight invocations to drain, then delete the old generated tiles and invalidate their CloudFront paths; otherwise viewers keep receiving old-resolution tiles without the new metadata, or old invocations recreate them.
 
 Preserve non-tile objects such as `no_data.jpg` and `cache/resources.geojson`. Deleting the six grid-method prefixes removes only generated tiles:
 

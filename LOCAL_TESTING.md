@@ -96,7 +96,7 @@ python local_tile_server.py --cert <cert>.pem --key <key>.pem
 
 Then use `https://<lan-ip>:5000/...`. `--host` and `--port` can change the listen address and port.
 
-`generate_tile()` returns an existing cached JPEG before embedding metadata, so direct tests reuse tiles left in `./v2/`. To verify an EXIF or metadata change, delete the affected `./v2/{method}` cache first (or run in a fresh checkout) so the test does not check a pre-change tile.
+`generate_tile()` returns an existing cached JPEG before embedding metadata, so direct tests reuse tiles left in `./v2/`; a tile whose metadata write failed is not kept in that cache. To verify an EXIF or metadata change, delete the affected `./v2/{method}` cache first (or run in a fresh checkout) so the test does not check a pre-change tile.
 
 ### Option 3: Docker Testing (Recommended for Production Verification)
 
