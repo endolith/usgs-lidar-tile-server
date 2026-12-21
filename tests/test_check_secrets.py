@@ -103,3 +103,25 @@ def test_main_scans_utf16_encoded_credentials(tmp_path, monkeypatch, encoding):
     git("add", "encoded.txt")
 
     assert check_secrets.main() == 1
+
+
+@pytest.mark.parametrize("encoding", ["utf-16-le", "utf-16-be"])
+def test_main_maps_utf16_diagnostics_to_decoded_source_lines(
+    tmp_path, monkeypatch, capsys, encoding
+):
+    """Embedded LF bytes must not shift a UTF-16 credential's reported line."""
+    def git(*args):
+        subprocess.run(
+            ["git", *args], cwd=tmp_path, check=True, capture_output=True
+        )
+
+    monkeypatch.chdir(tmp_path)
+    git("init", "-q")
+    (tmp_path / "encoded.txt").write_bytes(
+        "上\n中AKIAQWERTYUIOPASDFGH\n".encode(encoding)
+    )
+    git("add", "encoded.txt")
+
+    assert check_secrets.main() == 1
+    captured = capsys.readouterr()
+    assert "encoded.txt:2: AWS access key ID" in captured.err
