@@ -160,8 +160,9 @@ Tiles are generated in **EPSG:3857 (Web Mercator / Pseudo-Mercator)** projection
 
 ```text
 ├── lidar_tile_generator.py  # Main Lambda function
-├── vertical_index.json       # Vertical datum/unit of every 3DEP dataset
-├── build_vertical_index.py   # Regenerates vertical_index.json from a survey
+├── vertical_index.json       # Vertical datum/unit of every 3DEP dataset (local)
+├── build_vertical_index.py   # Builds a vertical index from a survey
+├── survey_vertical_crs.py    # Surveys EPT metadata for each dataset's datum
 ├── download_proj_grids.py    # Fetches the PROJ geoid/VERTCON grid files
 ├── Dockerfile                # Container definition
 ├── docker-compose.yml        # Interactive shell setup
@@ -178,16 +179,18 @@ Tiles are generated in **EPSG:3857 (Web Mercator / Pseudo-Mercator)** projection
 - `S3_BUCKET_NAME`: S3 bucket for tile caching
 - `CLOUDFRONT_DOMAIN`: CloudFront distribution domain for no-data tile redirects
 - `GDAL_DATA`: GDAL data path (set automatically in container)
-- `PROJ_LIB`: PROJ library path (set automatically in container)
-- `PROJ_DATA`: Height-conversion grid search path; used when nonempty, taking precedence over `PROJ_LIB`, and may be a single directory or an `os.pathsep`-separated list (for example colon-separated on Linux). `PROJ_LIB` is used only when `PROJ_DATA` is unset or empty.
+- `PROJ_LIB`: PROJ library path (set automatically in container); used as the grid search path only when `PROJ_DATA` is unset
+- `PROJ_DATA`: Height-conversion grid search path; may be a single directory or an `os.pathsep`-separated list (for example colon-separated on Linux). When nonempty it takes precedence over `PROJ_LIB`. Setting it to an empty value suppresses `PROJ_LIB`, and startup treats that as an unconfigured grid directory rather than falling back.
 
 ### Vertical Datums
 
 The 3DEP surveys measure heights from different zero points (NAVD88, NGVD29, local tidal datums, or the ellipsoid) and, in the original LAS files, sometimes in feet. The EPT point clouds this server reads always store the heights in metres, but the *datum* is still different from dataset to dataset.
 
-`vertical_index.json` records the datum of every 3DEP dataset. Before building a tile, the generator converts every source in that tile to a single datum: NAVD88 metres (`EPSG:5703`) on the US mainland and Alaska, or the local tidal datum in US territories (for example NMVD03 for the Northern Marianas). This removes the constant offset between surveys measured from different datums, so overlapping surveys no longer show a step or spike where they meet (issue #63). Each dataset uses one representative datum, though: when a single dataset mixes datums across its files, points measured in a different datum get no separate correction and a seam can remain.
+The vertical index records the datum of every 3DEP dataset. Local development reads the bundled `vertical_index.json`; in Lambda, cold initialization loads `cache/vertical_index.json` from S3 when it is less than 24 hours old. If the S3 copy is missing, stale, or invalid, Lambda surveys the EPT metadata for every loaded dataset, rebuilds and validates the index, then uploads it to S3. A failed upload logs a warning and still uses the in-memory index, while a failed survey or invalid build fails startup. Warm Lambda invocations reuse the in-memory index without rechecking S3. The survey reads each dataset's EPT metadata rather than the USGS WESM or NOAA USIEI inventories, because those describe projects and sometimes disagree with the per-file vertical CRS.
 
-The conversion uses PROJ geoid, EGM2008 and VERTCON grid models. Those grids are downloaded at image build time by `download_proj_grids.py` (about 110 MB) and **must** be present at runtime. If a grid is missing PROJ silently leaves the height unchanged, so startup fails with an error when any required grid file is absent from the resolved grid directories. If `PROJ_DATA`, `PROJ_LIB`, and pyproj all fail to resolve a directory at all, the check logs a warning and continues; per-tile warnings also identify datasets whose datum is assumed rather than looked up.
+Before building a tile, the generator converts every source in that tile to a single datum: NAVD88 metres (`EPSG:5703`) on the US mainland and Alaska, or the local tidal datum in US territories (for example NMVD03 for the Northern Marianas). This removes the constant offset between surveys measured from different datums, reducing datum-related steps and spikes where overlapping surveys meet (issue #63). Each dataset uses one representative datum, though: when a single dataset mixes datums across its files, points measured in a different datum get no separate correction and a seam can remain.
+
+The conversion uses PROJ geoid, EGM2008 and VERTCON grid models. Those grids are downloaded at image build time by `download_proj_grids.py` (about 110 MB) and **must** be present at runtime. If a grid is missing PROJ silently leaves the height unchanged, so startup fails with an error when any required grid file is absent from the resolved grid directories. An explicitly empty `PROJ_DATA` is treated as no configured grid directory (PROJ ignores `PROJ_LIB` when `PROJ_DATA` is set) and fails the same way. Only when neither variable is set and pyproj raises while finding its default data directory does the check log a warning and continue; per-tile warnings also identify datasets whose datum is assumed rather than looked up.
 
 ### Lambda Settings
 

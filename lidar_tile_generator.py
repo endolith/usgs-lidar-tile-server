@@ -289,13 +289,17 @@ def ground_area_m2(poly):
 DEFAULT_VERTICAL_EPSG = 5703  # NAVD88 metres
 VERTICAL_INDEX_FILE = os.path.join(
     os.path.dirname(os.path.abspath(__file__)), 'vertical_index.json')
+VERTICAL_INDEX_CACHE_KEY = 'cache/vertical_index.json'
+VERTICAL_INDEX_MAX_AGE = timedelta(hours=24)
 
 
-def _load_vertical_index(path):
-    with open(path) as f:
-        datasets = json.load(f)['datasets']
+def _validate_vertical_index(index):
     # `{"datasets": null}` parses fine, so validate before VERTICAL_INDEX is
     # published; otherwise the first tile lookup raises and returns HTTP 500.
+    if not isinstance(index, dict):
+        raise ValueError(
+            f"vertical index must be an object, not {type(index).__name__}")
+    datasets = index.get('datasets')
     if not isinstance(datasets, dict):
         raise ValueError(
             f"'datasets' must be an object, not {type(datasets).__name__}")
@@ -303,18 +307,63 @@ def _load_vertical_index(path):
         if not isinstance(record, dict) or 'target_epsg' not in record:
             raise ValueError(
                 f"dataset {name!r} is not an object with a 'target_epsg' field")
+        target_epsg = record['target_epsg']
+        if not isinstance(target_epsg, int) or isinstance(target_epsg, bool):
+            raise ValueError(
+                f"dataset {name!r} has a non-integer 'target_epsg': "
+                f"{target_epsg!r}")
     return datasets
 
 
-try:
-    VERTICAL_INDEX = _load_vertical_index(VERTICAL_INDEX_FILE)
-except (OSError, ValueError, KeyError) as e:
-    raise RuntimeError(
-        f"Could not load the vertical datum index at {VERTICAL_INDEX_FILE}. "
-        "It is required to convert 3DEP heights to a common datum and must be "
-        "copied into the container alongside lidar_tile_generator.py. "
-        "Regenerate it with build_vertical_index.py. "
-        f"({e.__class__.__name__}: {e})")
+def _load_vertical_index(path):
+    with open(path) as f:
+        return _validate_vertical_index(json.load(f))
+
+
+def _load_lambda_vertical_index(names):
+    """Load a fresh S3 vertical index or rebuild it from an EPT survey.
+
+    A warm Lambda keeps the returned mapping in memory; this runs only during
+    cold initialization. If S3 has no usable copy, or its copy is over 24
+    hours old, rebuild from the loaded dataset names and upload the result so
+    the next cold start can reuse it. Survey/build failures are fatal: serving
+    tiles with an untrusted datum index would silently mislabel heights.
+    """
+    try:
+        head = s3.head_object(
+            Bucket=BUCKET_NAME, Key=VERTICAL_INDEX_CACHE_KEY)
+        last_modified = head['LastModified']
+        if datetime.now(timezone.utc) - last_modified < VERTICAL_INDEX_MAX_AGE:
+            logger.info("Using cached vertical index from S3 (fresh)")
+            obj = s3.get_object(
+                Bucket=BUCKET_NAME, Key=VERTICAL_INDEX_CACHE_KEY)
+            index = json.loads(obj['Body'].read().decode('utf-8'))
+            return _validate_vertical_index(index)
+        logger.info("S3 cached vertical index is stale - rebuilding from EPT")
+    except Exception as e:
+        logger.info(f"No usable S3 vertical index cache found: {e}")
+
+    from build_vertical_index import build_index
+    from survey_vertical_crs import survey_names
+
+    logger.info("Surveying 3DEP datasets for vertical CRS...")
+    rows = survey_names(list(names), workers=16)
+    index, counts, preserved = build_index(rows)
+    datasets = _validate_vertical_index(index)
+    logger.info(
+        "Built vertical index for %d datasets (%d preserved known entries)",
+        len(datasets), len(preserved))
+
+    try:
+        s3.put_object(
+            Bucket=BUCKET_NAME,
+            Key=VERTICAL_INDEX_CACHE_KEY,
+            Body=json.dumps(index, indent=1, sort_keys=True).encode('utf-8'),
+            ContentType='application/json')
+        logger.info("Uploaded fresh vertical index to S3 cache")
+    except Exception as e:
+        logger.warning(f"Failed to upload vertical index to S3: {e}")
+    return datasets
 
 
 def get_vertical_record(name):
@@ -379,11 +428,15 @@ def require_proj_grids():
     failing, but the reprojection still writes the target datum, so the tiles
     would be labelled with a datum their heights don't use. The Docker image
     ships the grids via download_proj_grids.py; this check stops a direct run
-    (or a bad deployment) rather than serving silently wrong heights.
+    (or a bad deployment) rather than serving silently wrong heights. An
+    explicitly empty PROJ_DATA is treated as an unconfigured grid directory
+    rather than falling back to PROJ_LIB.
     """
     from download_proj_grids import PROJ_GRIDS
-    # PROJ reads PROJ_DATA whenever it is set, even to an empty value, and only
-    # falls back to PROJ_LIB (or pyproj's default) when PROJ_DATA is absent.
+    # A nonempty PROJ_DATA takes precedence over PROJ_LIB, while an explicitly
+    # empty PROJ_DATA suppresses PROJ_LIB and makes PROJ use its compiled-in
+    # paths. Treat empty PROJ_DATA as no configured grid directory and fail
+    # closed instead of silently using whichever system directory exists.
     if 'PROJ_DATA' in os.environ:
         search_path = os.environ['PROJ_DATA']
     elif 'PROJ_LIB' in os.environ:
@@ -401,8 +454,8 @@ def require_proj_grids():
     if not proj_dirs:
         raise RuntimeError(
             "PROJ grid files required to convert 3DEP heights are missing: "
-            "PROJ_DATA/PROJ_LIB did not resolve to any directory. Set "
-            "PROJ_DATA (or PROJ_LIB when PROJ_DATA is unset) or run "
+            "PROJ_DATA/PROJ_LIB did not resolve to any directory. Set a "
+            "nonempty PROJ_DATA (or PROJ_LIB when PROJ_DATA is unset) or run "
             "download_proj_grids.py --proj-dir <dir>.")
     missing = [name for name in PROJ_GRIDS
                if not any(os.path.exists(os.path.join(d, name))
@@ -948,6 +1001,20 @@ else:
 
 logger.info('Done. 3DEP polygons downloaded and projected to Web Mercator '
             '(EPSG:3857)')
+
+# The Lambda vertical index is refreshed from S3 (or an EPT survey) after the
+# dataset names are loaded. Local development uses the bundled snapshot.
+if os.getenv('AWS_LAMBDA_FUNCTION_NAME'):
+    VERTICAL_INDEX = _load_lambda_vertical_index(names)
+else:
+    try:
+        VERTICAL_INDEX = _load_vertical_index(VERTICAL_INDEX_FILE)
+    except (OSError, ValueError, KeyError) as e:
+        raise RuntimeError(
+            f"Could not load the vertical datum index at {VERTICAL_INDEX_FILE}. "
+            "It is required to convert 3DEP heights to a common datum. "
+            "Regenerate it with build_vertical_index.py. "
+            f"({e.__class__.__name__}: {e})") from e
 
 """
 If **option 1** is chosen, running the next cell will load the shapefile and

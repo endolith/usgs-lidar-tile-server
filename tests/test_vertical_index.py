@@ -55,6 +55,27 @@ def test_datum_family_still_matches_names_without_authority():
     assert bvi.datum_family(row) == "NAVD88"
 
 
+@pytest.mark.parametrize("authority, name, expected_kind, expected_epsg", [
+    ("5103", "NAVD88 height", "navd88", 5703),
+    ("5102", "NGVD29 height", "ngvd29", 7968),
+])
+def test_classify_known_datum_without_unit_uses_metre_epsg(
+        authority, name, expected_kind, expected_epsg):
+    row = {
+        "status": "ok",
+        "vert_datum_epsg": authority,
+        "vertical_name": name,
+        "vert_datum": "",
+        "wkt": f'VERT_CS["{name}"]',
+        "vertical_classes": [name],
+    }
+    record = bvi.classify(row)
+    assert record["kind"] == expected_kind
+    assert record["unit"] is None
+    assert record["src_epsg"] == expected_epsg
+    assert record["assume"] is False
+
+
 GUAM_ROW = {
     "name": "USGS_LPC_Guam",
     "status": "ok",
