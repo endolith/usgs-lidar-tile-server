@@ -131,7 +131,7 @@ Examples of each for the Statue of Liberty:
 
 ## Tile Metadata
 
-Tiles include EXIF metadata with: server image git commit hash, datasets used to create the tile, point density, elevation statistics, timestamp of tile generation. To stay within JPEG metadata limits, the dataset list is capped at 60,000 UTF-16 bytes and may end with a `... N more datasets omitted (EXIF size limit)` line. Metadata embedding is best-effort: if the EXIF write fails, the tile is still served without it. Existing S3 objects are never overwritten, so a later render cannot add or update metadata for an existing public tile.
+Tiles include EXIF metadata with: server image git commit hash, datasets used to create the tile, point density, elevation statistics, timestamp of tile generation. To stay within JPEG metadata limits, the dataset list is capped at 60,000 UTF-16 bytes and may end with a `... N more datasets omitted (EXIF size limit)` line. Metadata embedding is best-effort: if the EXIF write fails, the tile is still served without it, but it is not stored in the local cache or uploaded to S3 so a later request can retry. Existing S3 objects are never overwritten, so a later render cannot add or update metadata for an existing public tile.
 
 ## Coordinate System
 
