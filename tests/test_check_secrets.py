@@ -286,3 +286,42 @@ def test_staged_utf16_raw_line_start_uses_cached_lf_offsets():
     assert [analysis.raw_line_start(line) for line in range(1, 5)] == [
         0, 5, 10, None
     ]
+
+
+@pytest.mark.parametrize("encoding", ["utf-16-le", "utf-16-be"])
+def test_main_maps_utf16_lines_after_non_bmp_characters(
+    tmp_path, monkeypatch, capsys, encoding
+):
+    """Non-BMP characters occupy four UTF-16 bytes when mapping to source lines."""
+    def git(*args):
+        subprocess.run(
+            ["git", *args], cwd=tmp_path, check=True, capture_output=True
+        )
+
+    monkeypatch.chdir(tmp_path)
+    git("init", "-q")
+    (tmp_path / "encoded.txt").write_bytes(
+        "😀\n中AKIAQWERTYUIOPASDFGH\n".encode(encoding)
+    )
+    git("add", "encoded.txt")
+
+    assert check_secrets.main() == 1
+    captured = capsys.readouterr()
+    assert "encoded.txt:2: AWS access key ID" in captured.err
+
+
+def test_find_secrets_maps_multiline_block_to_source_lines():
+    """Added lines must retain their source line numbers within a hunk."""
+    diff = (
+        "diff --git a/example.txt b/example.txt\n"
+        "--- a/example.txt\n"
+        "+++ b/example.txt\n"
+        "@@ -6,0 +7,3 @@\n"
+        "+first\n"
+        "+second\n"
+        "+AKIAQWERTYUIOPASDFGH\n"
+    )
+
+    assert list(check_secrets.find_secrets(diff)) == [
+        (b"example.txt", 9, "AWS access key ID")
+    ]
