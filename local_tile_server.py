@@ -11,12 +11,13 @@ import os
 os.environ.setdefault('AWS_DEFAULT_REGION', 'us-east-1')
 os.environ.setdefault('SERVER_VERSION', 'local')
 
-from flask import Flask, Response, send_file
+from flask import Flask, Response, send_file, send_from_directory
 
 from lidar_tile_generator import ERROR_HEADERS, TILE_HEADERS, generate_tile
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
-NO_DATA_FILE = os.path.join(APP_DIR, 'tiles', 'no_data.jpg')
+STATIC_DIR = os.path.join(APP_DIR, 'tiles')
+NO_DATA_FILE = os.path.join(STATIC_DIR, 'no_data.jpg')
 
 app = Flask(__name__)
 logger = logging.getLogger(__name__)
@@ -31,10 +32,20 @@ SUPPORTED_GRID_METHODS = frozenset(
     {'min', 'max', 'mean', 'idw', 'count', 'stdev'})
 
 
+def send_static_file(filename):
+    response = send_from_directory(STATIC_DIR, filename)
+    response.headers['Cache-Control'] = 'no-store'
+    return response
+
+
 @app.route('/')
 def index():
-    with open(os.path.join(APP_DIR, 'tiles', 'index.html'), 'r', encoding='utf-8') as f:
-        return f.read()
+    return send_static_file('index.html')
+
+
+@app.route('/<path:filename>')
+def serve_static_file(filename):
+    return send_static_file(filename)
 
 
 @app.route('/<string:grid_method>/<int:zoom>/<int:x>/<int:y>.jpg')
