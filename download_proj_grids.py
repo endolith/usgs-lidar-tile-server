@@ -18,7 +18,6 @@ file fails the build instead of producing wrong heights later.
 """
 import argparse
 import os
-import shutil
 import sys
 import urllib.error
 import urllib.request
@@ -52,10 +51,26 @@ PROJ_GRIDS = {
 }
 
 
+class GridDownloadError(RuntimeError):
+    """A grid could not be fetched from the CDN or failed its size check."""
+
+
 def missing_grids(proj_dir):
     """Return the grid basenames in PROJ_GRIDS that are absent from proj_dir."""
     return [name for name in PROJ_GRIDS
             if not os.path.exists(os.path.join(proj_dir, name))]
+
+
+def _copy_response(response, out, url):
+    """Stream response body, treating only network read failures as download errors."""
+    while True:
+        try:
+            chunk = response.read(1024 * 1024)
+        except (urllib.error.URLError, TimeoutError) as e:
+            raise GridDownloadError(f'{url}: {e}') from e
+        if not chunk:
+            return
+        out.write(chunk)
 
 
 def download_grid(name, expected_size, proj_dir):
@@ -68,15 +83,21 @@ def download_grid(name, expected_size, proj_dir):
     url = f'{PROJ_CDN}/{name}'
     print(f'downloading {url}', file=sys.stderr)
     # urlretrieve() has no timeout and can hang the build on a stalled
-    # connection; urlopen() streams with an explicit timeout instead.
-    with urllib.request.urlopen(url, timeout=60) as response, \
-            open(tmp, 'wb') as out:
-        shutil.copyfileobj(response, out)
+    # connection; urlopen() streams with an explicit timeout instead. Keep the
+    # timeout handling scoped to network reads so a filesystem timeout (for
+    # example from a network-mounted --proj-dir) is not misreported as a CDN
+    # problem.
+    try:
+        response = urllib.request.urlopen(url, timeout=60)
+    except (urllib.error.URLError, TimeoutError) as e:
+        raise GridDownloadError(f'{url}: {e}') from e
+    with response, open(tmp, 'wb') as out:
+        _copy_response(response, out, url)
 
     got = os.path.getsize(tmp)
     if got != expected_size:
         os.remove(tmp)
-        raise RuntimeError(
+        raise GridDownloadError(
             f'{name}: expected {expected_size} bytes but got {got}. '
             'The download was truncated or the file changed on the CDN.')
 
@@ -95,10 +116,10 @@ def main():
     try:
         for name, size in PROJ_GRIDS.items():
             counts[download_grid(name, size, args.proj_dir)] += 1
-    except (RuntimeError, urllib.error.URLError, TimeoutError) as e:
-        # External-service failures (network, truncated CDN upload) get a
-        # one-line message; system errors such as a failed write keep their
-        # traceback so they are not mistaken for a download problem.
+    except GridDownloadError as e:
+        # Network and truncated-CDN failures get a one-line message; system
+        # errors such as a failed write keep their traceback so they are not
+        # mistaken for a download problem.
         print(f'error: {e}', file=sys.stderr)
         return 1
 
