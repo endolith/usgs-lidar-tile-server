@@ -22,6 +22,7 @@ REPOSITORY_ENV_VARS = (
     "GIT_PREFIX",
     "GIT_SHALLOW_FILE",
     "GIT_COMMON_DIR",
+    "GIT_TEMPLATE_DIR",
 )
 
 
@@ -145,6 +146,53 @@ def test_main_scans_utf16_encoded_credentials(tmp_path, monkeypatch, encoding):
     git("add", "encoded.txt")
 
     assert check_secrets.main() == 1
+
+
+def test_main_scans_staged_files_outside_subdirectory_with_diff_relative(
+    tmp_path, monkeypatch
+):
+    """diff.relative must not hide staged files above the current directory."""
+    def git(*args):
+        subprocess.run(
+            ["git", *args], cwd=tmp_path, check=True, capture_output=True
+        )
+
+    git("init", "-q")
+    git("config", "diff.relative", "true")
+    (tmp_path / "secret.txt").write_text("MY_AKIAQWERTYUIOPASDFGH\n")
+    git("add", "secret.txt")
+    subdirectory = tmp_path / "sub"
+    subdirectory.mkdir()
+    monkeypatch.chdir(subdirectory)
+
+    assert check_secrets.main() == 1
+
+
+@pytest.mark.skipif(
+    os.name == "nt", reason="Windows paths cannot contain a colon"
+)
+def test_main_reads_paths_that_look_like_index_stage_prefixes(
+    tmp_path, monkeypatch, capsys
+):
+    """A filename like 0:secret.txt must not select secret.txt's staged blob."""
+    def git(*args):
+        subprocess.run(
+            ["git", *args], cwd=tmp_path, check=True, capture_output=True
+        )
+
+    monkeypatch.chdir(tmp_path)
+    git("init", "-q")
+    (tmp_path / "secret.txt").write_bytes(
+        b"\xfe\xff" + "harmless\n".encode("utf-16-be")
+    )
+    (tmp_path / "0:secret.txt").write_bytes(
+        b"\xff\xfe" + "中AKIAQWERTYUIOPASDFGH\n".encode("utf-16-le")
+    )
+    git("add", "secret.txt", "0:secret.txt")
+
+    assert check_secrets.main() == 1
+    captured = capsys.readouterr()
+    assert "0:secret.txt:1: AWS access key ID" in captured.err
 
 
 @pytest.mark.parametrize("encoding", ["utf-16-le", "utf-16-be"])
@@ -324,4 +372,49 @@ def test_find_secrets_maps_multiline_block_to_source_lines():
 
     assert list(check_secrets.find_secrets(diff)) == [
         (b"example.txt", 9, "AWS access key ID")
+    ]
+
+
+def test_find_secrets_reports_ascii_and_utf16_occurrences_on_one_line():
+    """Distinct credentials must survive deduplication even on a shared line."""
+    utf16 = "AKIAZXCVBNMLKJHGFDSA".encode("utf-16-le")
+    block = utf16 + b" AKIAQWERTYUIOPASDFGH"
+    staged = b"\xff\xfe" + block
+    diff = (
+        b"diff --git a/mixed.txt b/mixed.txt\n"
+        b"--- /dev/null\n"
+        b"+++ b/mixed.txt\n"
+        b"@@ -0,0 +1 @@\n"
+        b"+" + block + b"\n"
+    )
+
+    assert list(check_secrets.find_secrets(diff, lambda path: staged)) == [
+        (b"mixed.txt", 1, "AWS access key ID"),
+        (b"mixed.txt", 1, "AWS access key ID"),
+    ]
+
+
+def test_find_secrets_reports_mixed_credentials_on_source_lines(tmp_path, monkeypatch):
+    """A raw ASCII credential after UTF-16 content keeps its own diagnostic."""
+    def git(*args):
+        subprocess.run(
+            ["git", *args], cwd=tmp_path, check=True, capture_output=True
+        )
+
+    monkeypatch.chdir(tmp_path)
+    git("init", "-q")
+    content = (
+        "UTF16 AKIAZXCVBNMLKJHGFDSA\r\n".encode("utf-16-le")
+        + b"ASCII AKIAQWERTYUIOPASDFGH\r\n"
+    )
+    (tmp_path / "mixed.txt").write_bytes(content)
+    git("add", "mixed.txt")
+    diff = subprocess.run(
+        ["git", "diff", "--cached", "--no-ext-diff", "--text", "--unified=0"],
+        cwd=tmp_path, check=True, capture_output=True,
+    ).stdout
+
+    assert list(check_secrets.find_secrets(diff)) == [
+        (b"mixed.txt", 1, "AWS access key ID"),
+        (b"mixed.txt", 2, "AWS access key ID"),
     ]
