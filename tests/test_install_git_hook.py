@@ -1,8 +1,11 @@
+import json
 import os
 import shlex
 import shutil
 import subprocess
 import sys
+import time
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -11,6 +14,15 @@ from scripts import install_git_hook
 
 
 INSTALLER = Path(__file__).resolve().parents[1] / "scripts" / "install_git_hook.py"
+
+
+@pytest.fixture(autouse=True)
+def _isolate_git_config(monkeypatch):
+    """Do not let a machine-wide hooksPath change the test repositories."""
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_SYSTEM", os.devnull)
+    monkeypatch.delenv("GIT_CONFIG_PARAMETERS", raising=False)
+    monkeypatch.delenv("GIT_CONFIG_COUNT", raising=False)
 
 
 def _git(repo, *args, check=True, env=None):
@@ -307,3 +319,177 @@ def test_install_fails_unless_effective_hooks_directory_changed(
     assert real() == ("local", str(
         (tmp_path / ".git" / "secret-scan-hooks").resolve()
     ))
+
+
+def _common_dir(repo):
+    common = Path(_git(repo, "rev-parse", "--git-common-dir").stdout.strip())
+    return common if common.is_absolute() else repo / common
+
+
+@contextmanager
+def _hold_lock(repo, lock_name, tmp_path):
+    """Hold an installer lock in another process until the test releases it."""
+    common = _common_dir(repo)
+    ready = tmp_path / f"{lock_name}-ready"
+    release = tmp_path / f"{lock_name}-release"
+    script = f"""
+import sys
+import time
+from pathlib import Path
+sys.path.insert(0, {str(INSTALLER.parents[1])!r})
+from scripts import install_git_hook
+with getattr(install_git_hook, {lock_name!r})(Path({str(common)!r})):
+    Path({str(ready)!r}).write_text("ready")
+    while not Path({str(release)!r}).exists():
+        time.sleep(0.02)
+"""
+    process = subprocess.Popen(
+        [sys.executable, "-c", script], cwd=repo,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+    )
+    try:
+        deadline = time.monotonic() + 5
+        while not ready.exists():
+            if process.poll() is not None:
+                stdout, stderr = process.communicate()
+                raise AssertionError(f"lock holder exited early: {stdout}{stderr}")
+            if time.monotonic() >= deadline:
+                raise AssertionError("lock holder did not become ready")
+            time.sleep(0.02)
+        yield
+    finally:
+        release.write_text("release")
+        try:
+            process.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.communicate()
+
+
+def test_install_does_not_wrap_reserved_scanner_or_metadata_names(tmp_path):
+    """An executable scanner name in the prior directory must not replace us."""
+    _init_repo(tmp_path)
+    hooks = tmp_path / "custom-hooks"
+    _write_hook(hooks / "pre-commit", "pre")
+    _write_hook(hooks / "check_secrets.py", "hijacked-scanner")
+    _write_hook(hooks / "install.json", "hijacked-metadata")
+    _git(tmp_path, "config", "--local", "core.hooksPath", str(hooks))
+
+    installed = _install(tmp_path)
+    assert installed.returncode == 0, installed.stderr
+    managed = _common_dir(tmp_path) / "secret-scan-hooks"
+    assert "hijacked" not in (managed / "check_secrets.py").read_text()
+    metadata = json.loads((managed / "install.json").read_text())
+    assert not {
+        "check_secrets.py", "install.json"
+    } & set(metadata["installed_hooks"])
+
+    (tmp_path / "placeholder.txt").write_text("AKIAIOSFODNN7EXAMPLE\n")
+    _git(tmp_path, "add", "placeholder.txt")
+    committed = _git(tmp_path, "commit", "-q", "-m", "placeholder")
+    assert committed.returncode == 0
+    assert (hooks / "hook.log").read_text().splitlines() == ["pre"]
+
+    assert _install(tmp_path, "--restore").returncode == 0
+    assert (managed / "check_secrets.py").exists() is False
+    assert (hooks / "check_secrets.py").is_file()
+
+
+def test_install_wraps_standard_hook_added_after_installation(tmp_path):
+    """A hook manager enabling another standard hook must work immediately."""
+    _init_repo(tmp_path)
+    hooks = tmp_path / "custom-hooks"
+    _git(tmp_path, "config", "--local", "core.hooksPath", str(hooks))
+    assert _install(tmp_path).returncode == 0
+
+    _write_hook(hooks / "post-commit", "post-added")
+    (tmp_path / "new.txt").write_text("new\n")
+    _git(tmp_path, "add", "new.txt")
+    _git(tmp_path, "commit", "-q", "-m", "new")
+    assert (hooks / "hook.log").read_text().splitlines() == ["post-added"]
+
+
+def test_refresh_keeps_stale_wrapper_owned_when_cleanup_fails(
+    tmp_path, monkeypatch
+):
+    """Interrupted refresh must leave enough metadata to remove old wrappers."""
+    _init_repo(tmp_path)
+    hooks = tmp_path / "custom-hooks"
+    _write_hook(hooks / "pre-commit", "pre")
+    _write_hook(hooks / "custom-hook", "custom")
+    _git(tmp_path, "config", "--local", "core.hooksPath", str(hooks))
+    assert _install(tmp_path).returncode == 0
+    managed = _common_dir(tmp_path) / "secret-scan-hooks"
+    stale = managed / "custom-hook"
+    assert stale.is_file()
+
+    (hooks / "custom-hook").unlink()
+    monkeypatch.chdir(tmp_path)
+    original_unlink = Path.unlink
+
+    def fail_stale_unlink(path, *args, **kwargs):
+        if path == stale:
+            raise OSError("simulated cleanup failure")
+        return original_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", fail_stale_unlink)
+    with pytest.raises(OSError, match="simulated cleanup failure"):
+        install_git_hook.install()
+    monkeypatch.setattr(Path, "unlink", original_unlink)
+
+    metadata = json.loads((managed / "install.json").read_text())
+    assert "custom-hook" in metadata["installed_hooks"]
+    assert stale.is_file()
+    restored = _install(tmp_path, "--restore")
+    assert restored.returncode == 0, restored.stderr
+    assert not managed.exists()
+
+
+def test_restore_waits_for_an_in_progress_install_operation(tmp_path):
+    """An older restore must not delete files written by a newer install."""
+    _init_repo(tmp_path)
+    hooks = tmp_path / "custom-hooks"
+    _write_hook(hooks / "pre-commit", "pre")
+    _git(tmp_path, "config", "--local", "core.hooksPath", str(hooks))
+    assert _install(tmp_path).returncode == 0
+    managed = _common_dir(tmp_path) / "secret-scan-hooks"
+
+    with _hold_lock(tmp_path, "_operation_lock", tmp_path):
+        restore = subprocess.Popen(
+            [sys.executable, str(INSTALLER), "--restore"],
+            cwd=tmp_path, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=True,
+        )
+        time.sleep(0.2)
+        assert restore.poll() is None
+        assert (managed / "check_secrets.py").is_file()
+        configured = _git(
+            tmp_path, "config", "--local", "--get", "core.hooksPath"
+        )
+        assert configured.stdout.strip() == str(managed)
+    stdout, stderr = restore.communicate(timeout=10)
+    assert restore.returncode == 0, stdout + stderr
+    assert not managed.exists()
+
+
+def test_git_config_cannot_race_a_held_config_lock(tmp_path):
+    """The installer's config lock uses Git's config.lock protocol."""
+    _init_repo(tmp_path)
+    replacement = tmp_path / "replacement-hooks"
+    with _hold_lock(tmp_path, "_git_config_lock", tmp_path):
+        raced = _git(
+            tmp_path, "config", "--local", "core.hooksPath", str(replacement),
+            check=False,
+        )
+        assert raced.returncode != 0
+        assert "could not lock config file" in raced.stderr
+        unchanged = _git(
+            tmp_path, "config", "--local", "--get", "core.hooksPath",
+            check=False,
+        )
+        assert unchanged.returncode != 0
+
+    updated = _git(
+        tmp_path, "config", "--local", "core.hooksPath", str(replacement)
+    )
+    assert updated.returncode == 0
