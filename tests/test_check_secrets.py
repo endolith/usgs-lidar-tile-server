@@ -275,3 +275,14 @@ def test_main_preserves_non_utf8_path_for_utf16_analysis(
     assert check_secrets.main() == 1
     captured = capsys.readouterr()
     assert "bad\\xff.txt:1: AWS access key ID" in captured.err
+
+
+def test_staged_utf16_raw_line_start_uses_cached_lf_offsets():
+    """Raw LF offsets must map each Git patch line number back into the blob."""
+    raw = b"\xff\xfeA\x00\n\x00B\x00\r\n\x00C\x00"
+    analysis = check_secrets._StagedUTF16(raw)
+
+    assert analysis.lf_offsets == [4, 9]
+    assert [analysis.raw_line_start(line) for line in range(1, 5)] == [
+        0, 5, 10, None
+    ]

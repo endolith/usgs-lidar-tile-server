@@ -56,17 +56,23 @@ GIT_HOOK_NAMES = frozenset({
 
 def _without_output_terminator(output):
     """Drop Git's single trailing LF without trimming path whitespace."""
-    return output[:-1] if output.endswith("\n") else output
+    return output[:-1] if output.endswith(b"\n") else output
 
 
 def _git(*args, check=True):
     result = subprocess.run(
-        ["git", *args], capture_output=True, text=True, check=False
+        ["git", *args], capture_output=True, check=False
     )
     if check and result.returncode != 0:
-        message = result.stderr.strip() or result.stdout.strip()
+        stderr = result.stderr.decode("utf-8", errors="replace").strip()
+        stdout = result.stdout.decode("utf-8", errors="replace").strip()
+        message = stderr or stdout
         raise RuntimeError(f"git {' '.join(args)} failed: {message}")
     return result
+
+
+def _git_path(result):
+    return os.fsdecode(_without_output_terminator(result.stdout))
 
 
 @contextmanager
@@ -104,6 +110,43 @@ def _operation_lock(common):
                 msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
 
 
+class _GitConfigTransaction:
+    """Hold Git's config.lock and turn it into the replacement config file."""
+
+    def __init__(self, lock_path, config_path, fd):
+        self.lock_path = lock_path
+        self.config_path = config_path
+        self._fd = fd
+        self._activated = False
+
+    def commit(self, data, mode):
+        if self._fd is None:
+            raise RuntimeError("Git configuration transaction already committed")
+        try:
+            with os.fdopen(self._fd, "wb") as handle:
+                self._fd = None
+                handle.write(data)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.chmod(self.lock_path, mode)
+            os.replace(self.lock_path, self.config_path)
+        finally:
+            if self._fd is not None:
+                os.close(self._fd)
+                self._fd = None
+        self._activated = True
+
+    def close(self):
+        if self._fd is not None:
+            os.close(self._fd)
+            self._fd = None
+        if not self._activated:
+            try:
+                self.lock_path.unlink()
+            except FileNotFoundError:
+                pass
+
+
 @contextmanager
 def _git_config_lock(common):
     """Use Git's config.lock protocol so config writers serialize with us."""
@@ -119,27 +162,26 @@ def _git_config_lock(common):
         except FileExistsError:
             if time.monotonic() >= deadline:
                 raise RuntimeError(
-                    f"timed out waiting for Git configuration lock {lock_path}; "
-                    "another Git process may be editing the repository"
+                    f"timed out waiting for Git configuration lock {lock_path}. "
+                    "The update was not activated; if no Git process is still "
+                    f"running, remove {lock_path} and retry"
                 )
             time.sleep(0.05)
+    transaction = _GitConfigTransaction(lock_path, config_path, fd)
     try:
-        yield config_path
+        yield transaction
     finally:
-        os.close(fd)
-        try:
-            lock_path.unlink()
-        except FileNotFoundError:
-            pass
+        transaction.close()
 
 
-def _edit_local_config(config_path, *args, missing_ok=False):
+def _edit_local_config(config_lock, *args, missing_ok=False):
     """Apply one local-config edit while the caller holds config.lock.
 
     Copying the file lets us use Git's own config parser without it trying to
-    acquire config.lock a second time. The replacement is atomic under the
-    same lock protocol Git uses for ``git config --local``.
+    acquire config.lock a second time. The result is written into config.lock,
+    whose atomic rename to config commits the edit and releases the lock.
     """
+    config_path = config_lock.config_path
     original_exists = config_path.exists()
     original = config_path.read_bytes() if original_exists else b""
     mode = config_path.stat().st_mode & 0o7777 if original_exists else 0o600
@@ -158,11 +200,10 @@ def _edit_local_config(config_path, *args, missing_ok=False):
         if result.returncode != 0 and not (
             missing_ok and result.returncode == 5
         ):
-            raise RuntimeError(
-                result.stderr.strip() or "could not update Git configuration"
-            )
-        temp.chmod(mode)
-        os.replace(temp, config_path)
+            stderr = result.stderr.decode("utf-8", errors="replace").strip()
+            raise RuntimeError(stderr or "could not update Git configuration")
+        updated = temp.read_bytes()
+        config_lock.commit(updated, mode)
     finally:
         try:
             temp.unlink()
@@ -170,26 +211,24 @@ def _edit_local_config(config_path, *args, missing_ok=False):
             pass
 
 
-def _set_local_hooks_path(config_path, value):
+def _set_local_hooks_path(config_lock, value):
     _edit_local_config(
-        config_path, "--replace-all", "core.hooksPath", value
+        config_lock, "--replace-all", "core.hooksPath", value
     )
 
 
-def _unset_local_hooks_path(config_path):
+def _unset_local_hooks_path(config_lock):
     _edit_local_config(
-        config_path, "--unset-all", "core.hooksPath", missing_ok=True
+        config_lock, "--unset-all", "core.hooksPath", missing_ok=True
     )
 
 
 def _repo_paths():
     top = Path(
-        _without_output_terminator(
-            _git("rev-parse", "--show-toplevel").stdout
-        )
+        _git_path(_git("rev-parse", "--show-toplevel"))
     ).resolve()
-    common_raw = _without_output_terminator(
-        _git("-C", str(top), "rev-parse", "--git-common-dir").stdout
+    common_raw = _git_path(
+        _git("-C", str(top), "rev-parse", "--git-common-dir")
     )
     common = Path(common_raw)
     if not common.is_absolute():
@@ -202,6 +241,10 @@ def _absolute_hook_path(raw, top):
     path = Path(os.path.expanduser(raw))
     if not path.is_absolute():
         path = top / path
+    return Path(os.path.abspath(str(path)))
+
+
+def _resolved_identity(path):
     return path.resolve()
 
 
@@ -210,20 +253,23 @@ def _configured_hooks_path():
     if result.returncode == 1:
         return None, None
     if result.returncode != 0:
-        message = result.stderr.strip() or result.stdout.strip()
-        raise RuntimeError(f"could not read core.hooksPath: {message}")
+        stderr = result.stderr.decode("utf-8", errors="replace").strip()
+        stdout = result.stdout.decode("utf-8", errors="replace").strip()
+        raise RuntimeError(
+            f"could not read core.hooksPath: {stderr or stdout}"
+        )
     line = _without_output_terminator(result.stdout)
-    scope, separator, value = line.partition("\t")
+    scope, separator, value = line.partition(b"\t")
     if not separator:
         raise RuntimeError("unexpected git config --show-scope output")
-    return scope, value
+    return os.fsdecode(scope), os.fsdecode(value)
 
 
 def _effective_hooks_dir(top, configured):
     if configured is not None:
         return _absolute_hook_path(configured, top)
-    default = _without_output_terminator(
-        _git("-C", str(top), "rev-parse", "--git-path", "hooks").stdout
+    default = _git_path(
+        _git("-C", str(top), "rev-parse", "--git-path", "hooks")
     )
     return _absolute_hook_path(default, top)
 
@@ -251,16 +297,20 @@ def _configuration_snapshot(top, action):
 
 
 def _selects_directory(raw, top, install_dir):
-    return raw is not None and _absolute_hook_path(raw, top) == install_dir
+    return (
+        raw is not None
+        and _resolved_identity(_absolute_hook_path(raw, top)) == install_dir
+    )
 
 
 def _local_hooks_path():
     result = _git("config", "--local", "--get", "core.hooksPath", check=False)
     if result.returncode == 0:
-        return _without_output_terminator(result.stdout)
+        return _git_path(result)
     if result.returncode == 1:
         return None
-    raise RuntimeError(result.stderr.strip() or "could not read core.hooksPath")
+    stderr = result.stderr.decode("utf-8", errors="replace").strip()
+    raise RuntimeError(stderr or "could not read core.hooksPath")
 
 
 def _read_metadata(path):
@@ -296,7 +346,24 @@ if [ -x "$prior" ]; then
     status=$?
     [ "$status" -eq 0 ] || exit "$status"
 fi
-exec python3 {scanner}
+exec python3 -I {scanner}
+"""
+    if name == "push-to-checkout":
+        return f"""#!/bin/sh
+# Generated by scripts/install_git_hook.py; rerun it instead of editing.
+prior={prior}
+if [ -x "$prior" ]; then
+    exec "$prior" "$@"
+fi
+if base=$(git rev-parse --verify -q 'HEAD^{{commit}}'); then
+    :
+else
+    base=4b825dc642cb6eb9a060e54bf8d69288fbee4904
+fi
+git update-index -q --ignore-submodules --refresh &&
+git diff-files --quiet --ignore-submodules -- &&
+git diff-index --quiet --cached --ignore-submodules "$base" &&
+git read-tree -u -m "$1"
 """
     return f"""#!/bin/sh
 # Generated by scripts/install_git_hook.py; rerun it instead of editing.
@@ -332,18 +399,25 @@ def _stage_files(files):
     return staged
 
 
+def _commit_staged(staged):
+    for temp, path in staged:
+        os.replace(temp, path)
+
+
+def _discard_staged(staged):
+    for temp, _ in staged:
+        try:
+            temp.unlink()
+        except FileNotFoundError:
+            pass
+
+
 def _replace_files(files):
-    staged = []
+    staged = _stage_files(files)
     try:
-        staged = _stage_files(files)
-        for temp, path in staged:
-            os.replace(temp, path)
+        _commit_staged(staged)
     finally:
-        for temp, _ in staged:
-            try:
-                temp.unlink()
-            except FileNotFoundError:
-                pass
+        _discard_staged(staged)
 
 
 def _remove_owned_files(install_dir, metadata):
@@ -378,19 +452,11 @@ def _metadata_bytes(previous_local, previous_effective, hook_names):
     )
 
 
-def install():
-    top, common = _repo_paths()
-    install_dir = (common / INSTALL_DIR_NAME).resolve()
-    with _operation_lock(common):
-        with _git_config_lock(common) as config_path:
-            _install_locked(top, install_dir, config_path)
-
-
-def _install_locked(top, install_dir, config_path):
+def _prepare_install(top, install_dir):
     metadata_path = install_dir / METADATA_NAME
     old_metadata = _read_metadata(metadata_path)
     current_local, current_effective = _configuration_snapshot(top, "install")
-    managed = current_effective == install_dir
+    managed = _resolved_identity(current_effective) == install_dir
 
     if managed and old_metadata is None:
         raise RuntimeError(
@@ -402,7 +468,7 @@ def _install_locked(top, install_dir, config_path):
         previous_local = old_metadata.get("previous_local_hooks_path")
         previous_effective = Path(
             old_metadata["previous_effective_hooks_path"]
-        ).resolve()
+        )
     else:
         previous_local = current_local
         previous_effective = current_effective
@@ -434,7 +500,59 @@ def _install_locked(top, install_dir, config_path):
         body = _wrapper_body(previous_effective, name, install_dir)
         files.append((install_dir / name, body.encode("utf-8"), 0o755))
     install_dir.mkdir(parents=True, exist_ok=True)
-    _replace_files(files)
+    staged = _stage_files(files)
+    try:
+        final_metadata = _metadata_bytes(
+            previous_local, previous_effective, hook_names
+        )
+        staged_final = _stage_files([(metadata_path, final_metadata, 0o644)])
+    except BaseException:
+        _discard_staged(staged)
+        raise
+    return (
+        current_local,
+        current_effective,
+        previous_effective,
+        old_installed,
+        hook_names,
+        staged,
+        staged_final,
+    )
+
+
+def install():
+    top, common = _repo_paths()
+    install_dir = (common / INSTALL_DIR_NAME).resolve()
+    with _operation_lock(common):
+        prepared = _prepare_install(top, install_dir)
+        staged = prepared[5]
+        staged_final = prepared[6]
+        try:
+            with _git_config_lock(common) as config_lock:
+                _install_locked(top, install_dir, config_lock, prepared)
+        finally:
+            _discard_staged(staged)
+            _discard_staged(staged_final)
+
+
+def _install_locked(top, install_dir, config_lock, prepared):
+    (
+        staged_local,
+        staged_effective,
+        previous_effective,
+        old_installed,
+        hook_names,
+        staged,
+        staged_final,
+    ) = prepared
+    fresh_local, fresh_effective = _configuration_snapshot(top, "install")
+    if fresh_local != staged_local or fresh_effective != staged_effective:
+        raise RuntimeError(
+            "Git hooks configuration changed while installation was being "
+            "staged; retry"
+        )
+    metadata_path = install_dir / METADATA_NAME
+    _commit_staged(staged)
 
     stale_names = old_installed - hook_names
     for name in sorted(stale_names):
@@ -442,12 +560,8 @@ def _install_locked(top, install_dir, config_path):
         if stale.is_file():
             stale.unlink()
 
-    final_metadata = _metadata_bytes(
-        previous_local, previous_effective, hook_names
-    )
-    _replace_files([(metadata_path, final_metadata, 0o644)])
-
-    _set_local_hooks_path(config_path, str(install_dir))
+    _commit_staged(staged_final)
+    _set_local_hooks_path(config_lock, str(install_dir))
     after_scope, after_configured = _configured_hooks_path()
     after_local = _local_hooks_path()
     confirmed_effective = _effective_hooks_dir(top, after_configured)
@@ -455,7 +569,7 @@ def _install_locked(top, install_dir, config_path):
         after_scope != "local"
         or not _selects_directory(after_configured, top, install_dir)
         or not _selects_directory(after_local, top, install_dir)
-        or confirmed_effective != install_dir
+        or _resolved_identity(confirmed_effective) != install_dir
     ):
         raise RuntimeError(
             f"core.hooksPath did not resolve to {install_dir} after installation "
@@ -471,11 +585,11 @@ def restore():
     top, common = _repo_paths()
     install_dir = (common / INSTALL_DIR_NAME).resolve()
     with _operation_lock(common):
-        with _git_config_lock(common) as config_path:
-            _restore_locked(top, install_dir, config_path)
+        with _git_config_lock(common) as config_lock:
+            _restore_locked(top, install_dir, config_lock)
 
 
-def _restore_locked(top, install_dir, config_path):
+def _restore_locked(top, install_dir, config_lock):
     metadata_path = install_dir / METADATA_NAME
     metadata = _read_metadata(metadata_path)
     if metadata is None:
@@ -485,7 +599,7 @@ def _restore_locked(top, install_dir, config_path):
     )
     if (
         not _selects_directory(current_local, top, install_dir)
-        or current_effective != install_dir
+        or _resolved_identity(current_effective) != install_dir
     ):
         raise RuntimeError(
             f"core.hooksPath no longer selects {install_dir}; refusing to "
@@ -493,15 +607,15 @@ def _restore_locked(top, install_dir, config_path):
         )
     previous_local = metadata.get("previous_local_hooks_path")
     if previous_local is None:
-        _unset_local_hooks_path(config_path)
+        _unset_local_hooks_path(config_lock)
     else:
-        _set_local_hooks_path(config_path, previous_local)
+        _set_local_hooks_path(config_lock, previous_local)
     after_local = _local_hooks_path()
     after_scope, after_configured = _configured_hooks_path()
     after_effective = _effective_hooks_dir(top, after_configured)
     if (
         _selects_directory(after_local, top, install_dir)
-        or after_effective == install_dir
+        or _resolved_identity(after_effective) == install_dir
     ):
         raise RuntimeError(
             f"core.hooksPath still selects {install_dir} after restore; "
