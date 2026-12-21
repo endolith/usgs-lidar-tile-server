@@ -79,8 +79,11 @@ def _install(repo, *args):
     )
 
 
-def _init_repo(repo):
-    _git(repo, "init", "-q")
+def _init_repo(repo, object_format=None):
+    init_args = ["init", "-q"]
+    if object_format is not None:
+        init_args.append(f"--object-format={object_format}")
+    _git(repo, *init_args)
     _git(repo, "config", "user.email", "test@example.invalid")
     _git(repo, "config", "user.name", "Test User")
     _git(repo, "config", "commit.gpgsign", "false")
@@ -463,6 +466,24 @@ def test_install_wraps_existing_prior_push_to_checkout_only(tmp_path, present):
         ]
 
 
+def test_install_refuses_conditional_include_setting_hooks_path(tmp_path):
+    """A branch-conditional hooks override must not disable scanning later."""
+    _init_repo(tmp_path)
+    alternate_hooks = tmp_path / "alternate-hooks"
+    include = tmp_path / "conditional.inc"
+    include.write_text(f"[core]\n\thooksPath = {alternate_hooks}\n")
+    _git(
+        tmp_path, "config", "--local", "includeIf.onbranch:alternate.path",
+        str(include),
+    )
+
+    installed = _install(tmp_path)
+    assert installed.returncode != 0
+    assert "conditional include" in installed.stderr
+    assert "core.hooksPath" in installed.stderr
+    assert not (_common_dir(tmp_path) / "secret-scan-hooks").exists()
+
+
 @pytest.mark.skipif(
     os.name == "nt", reason="Windows paths cannot end in spaces or newlines"
 )
@@ -544,6 +565,37 @@ def test_restore_waits_for_an_in_progress_install_operation(tmp_path):
     stdout, stderr = restore.communicate(timeout=10)
     assert restore.returncode == 0, stdout + stderr
     assert not managed.exists()
+
+
+
+@pytest.mark.skipif(
+    os.name == "nt", reason="creating symlinks on Windows needs extra privileges"
+)
+def test_install_preserves_symlinked_local_config(tmp_path):
+    """Config updates must follow and preserve a symlinked .git/config target."""
+    _init_repo(tmp_path)
+    hooks = tmp_path / "custom-hooks"
+    _write_hook(hooks / "pre-commit", "pre")
+    _git(tmp_path, "config", "--local", "core.hooksPath", str(hooks))
+    config = _common_dir(tmp_path) / "config"
+    target = _common_dir(tmp_path) / "external-config"
+    config.rename(target)
+    config.symlink_to(target)
+
+    installed = _install(tmp_path)
+    assert installed.returncode == 0, installed.stderr
+    assert config.is_symlink()
+    assert target.is_file()
+    configured = _git(tmp_path, "config", "--local", "--get", "core.hooksPath")
+    assert configured.stdout.strip() == str(
+        _common_dir(tmp_path) / "secret-scan-hooks"
+    )
+
+    restored = _install(tmp_path, "--restore")
+    assert restored.returncode == 0, restored.stderr
+    assert config.is_symlink()
+    configured = _git(tmp_path, "config", "--local", "--get", "core.hooksPath")
+    assert configured.stdout.strip() == str(hooks)
 
 
 def test_git_config_cannot_race_a_held_config_lock(tmp_path):
@@ -644,11 +696,19 @@ def test_installed_scanner_ignores_sibling_modules(tmp_path):
     assert committed.returncode == 0, committed.stderr
 
 
-def test_installed_push_to_checkout_updates_worktree_without_prior_hook(tmp_path):
+@pytest.mark.parametrize("object_format", ["sha1", "sha256"])
+def test_installed_push_to_checkout_updates_worktree_without_prior_hook(
+    tmp_path, object_format
+):
     """Deleting the wrapped hook must leave Git's updateInstead checkout working."""
     target = tmp_path / "target"
     target.mkdir()
-    _init_repo(target)
+    try:
+        _init_repo(target, object_format)
+    except subprocess.CalledProcessError as error:
+        if object_format != "sha1":
+            pytest.skip(f"Git does not support {object_format}: {error.stderr}")
+        raise
     hooks = tmp_path / "custom-hooks"
     _write_hook(hooks / "push-to-checkout", "push-to-checkout")
     _git(target, "config", "--local", "core.hooksPath", str(hooks))
@@ -676,6 +736,58 @@ def test_installed_push_to_checkout_updates_worktree_without_prior_hook(tmp_path
         source, "rev-parse", "HEAD"
     ).stdout
     assert (target / "pushed.txt").read_text() == "from push\n"
+
+
+def test_restore_during_pre_commit_still_blocks_secret(tmp_path):
+    """Restoring while a prior hook runs must not remove the wrapper's scanner."""
+    _init_repo(tmp_path)
+    hooks = tmp_path / "custom-hooks"
+    marker = tmp_path / "prior-started"
+    release = tmp_path / "release-prior"
+    prior = hooks / "pre-commit"
+    prior.parent.mkdir()
+    prior.write_text(
+        "#!/bin/sh\n"
+        f"printf entered > {shlex.quote(str(marker))}\n"
+        "while [ ! -f "
+        f"{shlex.quote(str(release))}"
+        " ]; do sleep 0.01; done\n"
+    )
+    prior.chmod(0o755)
+    _git(tmp_path, "config", "--local", "core.hooksPath", str(hooks))
+    assert _install(tmp_path).returncode == 0
+    managed = _common_dir(tmp_path) / "secret-scan-hooks"
+    secret = tmp_path / "secret.txt"
+    secret.write_text("MY_AKIAQWERTYUIOPASDFGH\n")
+    _git(tmp_path, "add", "secret.txt")
+
+    commit = subprocess.Popen(
+        ["git", "commit", "-q", "-m", "blocked"],
+        cwd=tmp_path, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        deadline = time.monotonic() + 10
+        while not marker.exists():
+            if commit.poll() is not None:
+                stdout, stderr = commit.communicate()
+                pytest.fail(f"prior hook exited early: {stdout}{stderr}")
+            if time.monotonic() > deadline:
+                pytest.fail("prior hook did not start")
+            time.sleep(0.01)
+        restored = _install(tmp_path, "--restore")
+        assert restored.returncode == 0, restored.stderr
+        assert not managed.exists()
+        release.write_text("go\n")
+        stdout, stderr = commit.communicate(timeout=10)
+    finally:
+        if commit.poll() is None:
+            release.write_text("go\n")
+            commit.kill()
+            commit.communicate()
+
+    assert commit.returncode != 0
+    assert "Potential secret" in stderr
 
 
 def test_install_reports_stale_config_lock_and_can_retry(tmp_path, monkeypatch):
