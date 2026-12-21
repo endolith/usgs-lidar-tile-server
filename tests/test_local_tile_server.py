@@ -43,6 +43,31 @@ def test_generator_exceptions_return_local_error_response(
     assert "PermissionError" in caplog.text
 
 
+def test_missing_static_file_returns_404_with_local_headers(generator):
+    import local_tile_server
+
+    client = local_tile_server.app.test_client()
+
+    response = client.get("/missing.jpg")
+
+    assert response.status_code == 404
+    assert response.headers["Cache-Control"] == "no-store"
+    assert response.headers["Access-Control-Allow-Origin"] == "*"
+
+
+def test_disallowed_static_method_returns_405_with_local_headers(generator):
+    import local_tile_server
+
+    client = local_tile_server.app.test_client()
+
+    response = client.post("/index.html")
+
+    assert response.status_code == 405
+    assert "GET" in response.headers["Allow"]
+    assert response.headers["Cache-Control"] == "no-store"
+    assert response.headers["Access-Control-Allow-Origin"] == "*"
+
+
 def test_root_serves_index_and_its_static_assets(generator):
     import local_tile_server
 
