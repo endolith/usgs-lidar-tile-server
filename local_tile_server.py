@@ -12,6 +12,7 @@ os.environ.setdefault('AWS_DEFAULT_REGION', 'us-east-1')
 os.environ.setdefault('SERVER_VERSION', 'local')
 
 from flask import Flask, Response, send_file, send_from_directory
+from werkzeug.exceptions import HTTPException
 
 from lidar_tile_generator import ERROR_HEADERS, TILE_HEADERS, generate_tile
 
@@ -82,6 +83,12 @@ def serve_tile(grid_method, zoom, x, y):
 
 @app.errorhandler(Exception)
 def handle_unexpected_error(error):
+    if isinstance(error, HTTPException):
+        # Routing and static-file lookups use HTTPException for expected client
+        # errors such as 404 and 405; preserve them instead of returning 500.
+        response = error.get_response()
+        response.headers.update(LOCAL_ERROR_HEADERS)
+        return response
     logger.error(
         "Unhandled error while serving tile",
         exc_info=(type(error), error, error.__traceback__),
