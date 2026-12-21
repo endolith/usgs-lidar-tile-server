@@ -74,7 +74,7 @@ Invalid tile URL handling (CloudFront Function) is configured in **Step 6**.
    docker build --platform linux/amd64 --provenance=false --build-arg "SERVER_VERSION=$SERVER_VERSION" -t lidar-tile-generator .
    ```
 
-   **Note**: Use `docker build` (not `docker buildx build`) for consistency with local testing. Pass the short git commit as `SERVER_VERSION` so tile EXIF metadata records the deployed commit. The command appends `-dirty` when there are uncommitted changes; deploy only from a clean checkout so the recorded commit matches the copied source.
+   **Note**: Use `docker build` (not `docker buildx build`) for consistency with local testing. Pass the short git commit as `SERVER_VERSION` so tile EXIF metadata records the deployed commit. The Bash and PowerShell commands and Windows helpers append `-dirty` when there are uncommitted changes; deploy only from a clean checkout so the recorded commit matches the copied source.
 
 3. **Tag for ECR**:
 
@@ -239,18 +239,18 @@ Before deploying, test locally using the Runtime Interface Emulator:
    $env:AWS_SECRET_ACCESS_KEY = "your_secret_access_key"
    # Long-term keys: clear any session token left over from an earlier session.
    Remove-Item Env:AWS_SESSION_TOKEN -ErrorAction SilentlyContinue
-   # Temporary credentials: use the manual docker run command in LOCAL_TESTING.md;
-   # test_lambda.bat does not forward AWS_SESSION_TOKEN.
+   # Temporary credentials: uncomment the next line. It must follow the Remove-Item line.
+   # $env:AWS_SESSION_TOKEN = "your_session_token"
    $env:AWS_DEFAULT_REGION = "us-east-2"
    $env:CLOUDFRONT_DOMAIN = "your-cloudfront-domain.cloudfront.net"
    $env:S3_BUCKET_NAME = "your-test-bucket"
    ```
 
-   Use a separate test bucket and AWS credentials scoped to that bucket only. The `test_lambda.bat` helper validates that `S3_BUCKET_NAME` names a non-production bucket and forwards it to the container; manual launch commands must pass the same checked `S3_BUCKET_NAME` to `docker run`. The handler refuses to start when `S3_BUCKET_NAME` is unset, but it does not itself reject the production bucket name.
+   Use a separate test bucket and AWS credentials scoped to that bucket only. The `test_lambda.bat` helper validates that `S3_BUCKET_NAME` names a non-production bucket and forwards it to the container; manual launch commands must pass the same checked `S3_BUCKET_NAME` to `docker run`. `test_lambda_local.py` inspects the container publishing TCP port 9000 on `localhost` and refuses to run when its `S3_BUCKET_NAME` does not match or the port is bound only to other host addresses. It invokes the Lambda inside that verified container with `docker exec`. The handler refuses to start when `S3_BUCKET_NAME` is unset, but it does not itself reject the production bucket name.
 
 2. **Run local test**:
 
-   Follow the Docker testing steps in [LOCAL_TESTING.md](LOCAL_TESTING.md). On Windows, `.\test_lambda.bat` works with long-term credentials from the variables above; for temporary credentials, use the manual `docker run` command in LOCAL_TESTING.md because the helper does not forward `AWS_SESSION_TOKEN`. Use a separate test bucket for `S3_BUCKET_NAME` and credentials that cannot write to the production bucket.
+   Follow the Docker testing steps in [LOCAL_TESTING.md](LOCAL_TESTING.md). On Windows, `.\test_lambda.bat` works with both long-term credentials from the variables above and temporary credentials in `AWS_SESSION_TOKEN`; it forwards the token when set and clears a stale token when unset. Use a separate test bucket for `S3_BUCKET_NAME` and credentials that cannot write to the production bucket.
 
 3. **Verify output**: Check for successful tile generation and S3 caching
 
