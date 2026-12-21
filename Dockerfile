@@ -32,6 +32,8 @@ COPY build_vertical_index.py /app/build_vertical_index.py
 # The generator needs vertical_index.json (vertical datum and unit of every
 # 3DEP dataset) outside Lambda to convert heights to one datum. It fails at
 # startup if the file is missing, so it must be copied alongside the code.
+# This bundled snapshot goes stale when 3DEP adds datasets or changes datum
+# metadata; regenerate it and rebuild the image to pick up those changes.
 COPY vertical_index.json /app/vertical_index.json
 
 # --- VERSIONING -------------------------------------------------------------
