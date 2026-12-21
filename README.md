@@ -17,11 +17,11 @@ Python-based AWS Lambda function and server configuration that downloads USGS 3D
 
 | Others | This project |  |
 |----------------|---------------------|----------------|
-| ![Statue of Liberty removed in USGS Hillshade](tiles/usgs-hillshade-statue-of-liberty.jpg) | ![Statue of Liberty min](https://dwd5050r2ul4y.cloudfront.net/min/18/77154/98583.jpg) | USGS DEM erases buildings and interpolates the missing hole, while this keeps them, for accurate tracing in OSM. |
-| ![Trapps shadowy in USGS Hillshade](tiles/usgs-hillshade-the-trapps.jpg) | ![Trapps min](https://dwd5050r2ul4y.cloudfront.net/min/19/154107/195131.jpg) | USGS Hillshade sometimes hides cliff details in completely black shadows |
-| ![Rumney low-res in USGS Hillshade](tiles/usgs-hillshade-rumney.jpg) | ![Rumney min](https://dwd5050r2ul4y.cloudfront.net/min/18/78762/95520.jpg) | This has higher resolution in some areas (but missing data in others) |
-| ![Trapps smeared in Esri World Imagery](tiles/esri-world-imagery-the-trapps-2025-11-20.jpg) | ![Trapps min](https://dwd5050r2ul4y.cloudfront.net/min/18/77055/97563.jpg) | Satellite imagery of cliffs is often skewed by the angle of the satellite camera and difficult to tell where the cliff is.  LIDAR scans from helicopters have ~1 m accuracy. |
-| ![East Marion NYS hillshade](tiles/hillshade-east-marion.jpg) | ![East Marion min](https://dwd5050r2ul4y.cloudfront.net/min/18/78384/98150.jpg) | Doesn't filter out things over water. |
+| ![Statue of Liberty removed in USGS Hillshade](public/usgs-hillshade-statue-of-liberty.jpg) | ![Statue of Liberty min](https://dwd5050r2ul4y.cloudfront.net/min/18/77154/98583.jpg) | USGS DEM erases buildings and interpolates the missing hole, while this keeps them, for accurate tracing in OSM. |
+| ![Trapps shadowy in USGS Hillshade](public/usgs-hillshade-the-trapps.jpg) | ![Trapps min](https://dwd5050r2ul4y.cloudfront.net/min/19/154107/195131.jpg) | USGS Hillshade sometimes hides cliff details in completely black shadows |
+| ![Rumney low-res in USGS Hillshade](public/usgs-hillshade-rumney.jpg) | ![Rumney min](https://dwd5050r2ul4y.cloudfront.net/min/18/78762/95520.jpg) | This has higher resolution in some areas (but missing data in others) |
+| ![Trapps smeared in Esri World Imagery](public/esri-world-imagery-the-trapps-2025-11-20.jpg) | ![Trapps min](https://dwd5050r2ul4y.cloudfront.net/min/18/77055/97563.jpg) | Satellite imagery of cliffs is often skewed by the angle of the satellite camera and difficult to tell where the cliff is.  LIDAR scans from helicopters have ~1 m accuracy. |
+| ![East Marion NYS hillshade](public/hillshade-east-marion.jpg) | ![East Marion min](https://dwd5050r2ul4y.cloudfront.net/min/18/78384/98150.jpg) | Doesn't filter out things over water. |
 
 ## Disclaimer
 

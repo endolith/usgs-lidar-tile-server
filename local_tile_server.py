@@ -16,7 +16,7 @@ from flask import Flask, Response, send_file, send_from_directory
 from lidar_tile_generator import ERROR_HEADERS, TILE_HEADERS, generate_tile
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
-STATIC_DIR = os.path.join(APP_DIR, 'tiles')
+STATIC_DIR = os.path.join(APP_DIR, 'public')
 NO_DATA_FILE = os.path.join(STATIC_DIR, 'no_data.jpg')
 
 app = Flask(__name__)
