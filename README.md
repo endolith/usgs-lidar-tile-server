@@ -92,8 +92,8 @@ $env:AWS_ACCESS_KEY_ID = "your_access_key_id"
 $env:AWS_SECRET_ACCESS_KEY = "your_secret_access_key"
 # Long-term keys: clear any session token left over from an earlier session.
 Remove-Item Env:AWS_SESSION_TOKEN -ErrorAction SilentlyContinue
-# Temporary credentials: use the manual docker run command in LOCAL_TESTING.md;
-# test_lambda.bat does not forward AWS_SESSION_TOKEN.
+# Temporary credentials: uncomment the next line. It must follow the Remove-Item line.
+# $env:AWS_SESSION_TOKEN = "your_session_token"
 $env:AWS_DEFAULT_REGION = "us-east-2"
 $env:CLOUDFRONT_DOMAIN = "your-cloudfront-domain.cloudfront.net"
 $env:S3_BUCKET_NAME = "your-test-bucket"
@@ -101,7 +101,7 @@ $env:S3_BUCKET_NAME = "your-test-bucket"
 .\test_lambda.bat
 ```
 
-The Windows `test_lambda.bat` helper verifies the separate test bucket, builds and runs the container, and prints the container logs after testing. It forwards `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `CLOUDFRONT_DOMAIN`, and `S3_BUCKET_NAME`, but not `AWS_SESSION_TOKEN`; use the manual `docker run` command in [LOCAL_TESTING.md](LOCAL_TESTING.md) when testing with temporary credentials. Use a separate test bucket for `S3_BUCKET_NAME` and credentials that cannot write to the production bucket. `test_lambda_local.py` refuses to run unless `S3_BUCKET_NAME` is set and is not `endolith-usgs-lidar-tiles`. The Bash commands append `-dirty` to `SERVER_VERSION` when the working tree has uncommitted changes, while `test_lambda.bat` uses the current short commit without that suffix; build release images from a clean checkout.
+The Windows `test_lambda.bat` helper verifies the separate test bucket, builds and runs the container, and prints the container logs after testing, including when the tests fail. Use a separate test bucket for `S3_BUCKET_NAME` and credentials that cannot write to the production bucket; `test_lambda_local.py` refuses to run unless `S3_BUCKET_NAME` is set and is not `endolith-usgs-lidar-tiles`. For credential forwarding, container verification, and `SERVER_VERSION` details, see [LOCAL_TESTING.md](LOCAL_TESTING.md).
 
 For detailed local testing instructions, see [LOCAL_TESTING.md](LOCAL_TESTING.md)
 
