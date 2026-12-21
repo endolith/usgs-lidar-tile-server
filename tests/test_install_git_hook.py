@@ -32,6 +32,7 @@ REPOSITORY_ENV_VARS = (
     "GIT_PREFIX",
     "GIT_SHALLOW_FILE",
     "GIT_COMMON_DIR",
+    "GIT_TEMPLATE_DIR",
 )
 
 
@@ -58,6 +59,73 @@ def test_clears_inherited_scanner_and_repository_environment(monkeypatch):
         assert name not in os.environ
 
 
+def test_install_preserves_repository_selection_but_keeps_command_config(tmp_path):
+    """Inherited repository selection configures that checkout, not the cwd."""
+    cwd_repo = tmp_path / "cwd"
+    cwd_repo.mkdir()
+    _init_repo(cwd_repo)
+    selected = tmp_path / "selected"
+    selected.mkdir()
+    _init_repo(selected)
+    hooks = selected / "custom-hooks"
+    _write_hook(hooks / "pre-commit", "selected")
+    _git(selected, "config", "--local", "core.hooksPath", str(hooks))
+    selected_common = _common_dir(selected)
+    env = os.environ.copy()
+    env.update({
+        "GIT_DIR": str(selected_common),
+        "GIT_WORK_TREE": str(selected),
+        "GIT_COMMON_DIR": str(selected_common),
+        "GIT_INDEX_FILE": str(selected_common / "index"),
+        "GIT_CONFIG_COUNT": "1",
+        "GIT_CONFIG_KEY_0": "test.marker",
+        "GIT_CONFIG_VALUE_0": "inherited",
+    })
+
+    installed = subprocess.run(
+        [sys.executable, str(INSTALLER)], cwd=cwd_repo, env=env,
+        capture_output=True, text=True, check=False,
+    )
+    assert installed.returncode == 0, installed.stderr
+    managed = selected_common / "secret-scan-hooks"
+    assert (managed / "pre-commit").is_file()
+    configured = _git(
+        selected, "config", "--local", "--get", "core.hooksPath"
+    )
+    assert configured.stdout.strip() == str(managed)
+    cwd_configured = _git(
+        cwd_repo, "config", "--local", "--get", "core.hooksPath", check=False
+    )
+    assert cwd_configured.returncode != 0
+
+    restored = subprocess.run(
+        [sys.executable, str(INSTALLER), "--restore"], cwd=cwd_repo, env=env,
+        capture_output=True, text=True, check=False,
+    )
+    assert restored.returncode == 0, restored.stderr
+    configured = _git(
+        selected, "config", "--local", "--get", "core.hooksPath"
+    )
+    assert configured.stdout.strip() == str(hooks)
+
+    command_env = {
+        **env,
+        "GIT_CONFIG_KEY_0": "core.hooksPath",
+        "GIT_CONFIG_VALUE_0": str(selected / "command-hooks"),
+    }
+    rejected = subprocess.run(
+        [sys.executable, str(INSTALLER)], cwd=cwd_repo, env=command_env,
+        capture_output=True, text=True, check=False,
+    )
+    assert rejected.returncode == 1
+    assert "command-scoped core.hooksPath" in rejected.stderr
+    assert not managed.exists()
+
+
+def _state_dir(managed):
+    return managed.with_name(install_git_hook.STATE_DIR_NAME)
+
+
 def _git(repo, *args, check=True, env=None):
     return subprocess.run(
         ["git", *args],
@@ -69,13 +137,14 @@ def _git(repo, *args, check=True, env=None):
     )
 
 
-def _install(repo, *args):
+def _install(repo, *args, env=None):
     return subprocess.run(
         [sys.executable, str(INSTALLER), *args],
         cwd=repo,
         capture_output=True,
         text=True,
         check=False,
+        env=env,
     )
 
 
@@ -300,7 +369,7 @@ def test_restore_refuses_replacement_hooks_configuration(tmp_path):
     common = Path(_git(tmp_path, "rev-parse", "--git-common-dir").stdout.strip())
     if not common.is_absolute():
         common = tmp_path / common
-    assert (common / "secret-scan-hooks" / "check_secrets.py").is_file()
+    assert (common / install_git_hook.STATE_DIR_NAME / "check_secrets.py").is_file()
 
 
 def test_replace_files_keeps_targets_if_replacement_fails(tmp_path, monkeypatch):
@@ -403,22 +472,27 @@ with getattr(install_git_hook, {lock_name!r})(Path({str(common)!r})):
 
 
 def test_install_does_not_wrap_reserved_scanner_or_metadata_names(tmp_path):
-    """An executable scanner name in the prior directory must not replace us."""
+    """Executable prior policy names must be mirrored rather than replaced."""
     _init_repo(tmp_path)
     hooks = tmp_path / "custom-hooks"
     _write_hook(hooks / "pre-commit", "pre")
     _write_hook(hooks / "check_secrets.py", "hijacked-scanner")
     _write_hook(hooks / "install.json", "hijacked-metadata")
+    _write_hook(hooks / "install_git_hook.py", "hijacked-installer")
     _git(tmp_path, "config", "--local", "core.hooksPath", str(hooks))
 
     installed = _install(tmp_path)
     assert installed.returncode == 0, installed.stderr
     managed = _common_dir(tmp_path) / "secret-scan-hooks"
-    assert "hijacked" not in (managed / "check_secrets.py").read_text()
-    metadata = json.loads((managed / "install.json").read_text())
+    assert "hijacked" not in (_state_dir(managed) / "check_secrets.py").read_text()
+    assert "hijacked" not in (_state_dir(managed) / "install_git_hook.py").read_text()
+    metadata = json.loads((_state_dir(managed) / "install.json").read_text())
     assert not {
-        "check_secrets.py", "install.json"
+        "check_secrets.py", "install.json", "install_git_hook.py"
     } & set(metadata["installed_hooks"])
+    assert metadata["mirrored_entries"] == [
+        "check_secrets.py", "install.json", "install_git_hook.py",
+    ]
 
     (tmp_path / "placeholder.txt").write_text("AKIAIOSFODNN7EXAMPLE\n")
     _git(tmp_path, "add", "placeholder.txt")
@@ -427,8 +501,10 @@ def test_install_does_not_wrap_reserved_scanner_or_metadata_names(tmp_path):
     assert (hooks / "hook.log").read_text().splitlines() == ["pre"]
 
     assert _install(tmp_path, "--restore").returncode == 0
+    assert (_state_dir(managed) / "check_secrets.py").exists() is False
     assert (managed / "check_secrets.py").exists() is False
-    assert (hooks / "check_secrets.py").is_file()
+    for name in ("check_secrets.py", "install.json", "install_git_hook.py"):
+        assert (hooks / name).is_file()
 
 
 def test_install_wraps_standard_hook_added_after_installation(tmp_path):
@@ -446,8 +522,8 @@ def test_install_wraps_standard_hook_added_after_installation(tmp_path):
 
 
 @pytest.mark.parametrize("present", [False, True], ids=["missing", "present"])
-def test_install_wraps_existing_prior_push_to_checkout_only(tmp_path, present):
-    """A missing prior push-to-checkout must leave Git's update behavior alone."""
+def test_install_wraps_push_to_checkout_whether_prior_exists(tmp_path, present):
+    """A hook manager must be able to add push-to-checkout after installation."""
     _init_repo(tmp_path)
     hooks = tmp_path / "custom-hooks"
     hooks.mkdir()
@@ -458,7 +534,7 @@ def test_install_wraps_existing_prior_push_to_checkout_only(tmp_path, present):
     installed = _install(tmp_path)
     assert installed.returncode == 0, installed.stderr
     wrapper = _common_dir(tmp_path) / "secret-scan-hooks" / "push-to-checkout"
-    assert wrapper.exists() is present
+    assert wrapper.is_file()
     if present:
         subprocess.run([str(wrapper)], check=True)
         assert (hooks / "hook.log").read_text().splitlines() == [
@@ -511,14 +587,17 @@ def test_refresh_keeps_stale_wrapper_owned_when_cleanup_fails(
     _init_repo(tmp_path)
     hooks = tmp_path / "custom-hooks"
     _write_hook(hooks / "pre-commit", "pre")
-    _write_hook(hooks / "custom-hook", "custom")
     _git(tmp_path, "config", "--local", "core.hooksPath", str(hooks))
     assert _install(tmp_path).returncode == 0
     managed = _common_dir(tmp_path) / "secret-scan-hooks"
     stale = managed / "custom-hook"
-    assert stale.is_file()
+    stale.write_text("#!/bin/sh\nexit 0\n")
+    stale.chmod(0o755)
+    metadata_path = _state_dir(managed) / "install.json"
+    metadata = json.loads(metadata_path.read_text())
+    metadata["installed_hooks"].append("custom-hook")
+    metadata_path.write_text(json.dumps(metadata))
 
-    (hooks / "custom-hook").unlink()
     monkeypatch.chdir(tmp_path)
     original_unlink = Path.unlink
 
@@ -532,7 +611,7 @@ def test_refresh_keeps_stale_wrapper_owned_when_cleanup_fails(
         install_git_hook.install()
     monkeypatch.setattr(Path, "unlink", original_unlink)
 
-    metadata = json.loads((managed / "install.json").read_text())
+    metadata = json.loads((_state_dir(managed) / "install.json").read_text())
     assert "custom-hook" in metadata["installed_hooks"]
     assert stale.is_file()
     restored = _install(tmp_path, "--restore")
@@ -557,7 +636,7 @@ def test_restore_waits_for_an_in_progress_install_operation(tmp_path):
         )
         time.sleep(0.2)
         assert restore.poll() is None
-        assert (managed / "check_secrets.py").is_file()
+        assert (_state_dir(managed) / "check_secrets.py").is_file()
         configured = _git(
             tmp_path, "config", "--local", "--get", "core.hooksPath"
         )
@@ -566,6 +645,73 @@ def test_restore_waits_for_an_in_progress_install_operation(tmp_path):
     assert restore.returncode == 0, stdout + stderr
     assert not managed.exists()
 
+
+
+def test_restore_holds_config_lock_during_cleanup(tmp_path, monkeypatch):
+    """Another Git config writer must not reselect the directory during cleanup."""
+    _init_repo(tmp_path)
+    hooks = tmp_path / "custom-hooks"
+    _write_hook(hooks / "pre-commit", "pre")
+    _git(tmp_path, "config", "--local", "core.hooksPath", str(hooks))
+    assert _install(tmp_path).returncode == 0
+    managed = _common_dir(tmp_path) / "secret-scan-hooks"
+    monkeypatch.chdir(tmp_path)
+    real_remove = install_git_hook._remove_owned_files
+    raced = []
+
+    def remove_after_race(*args):
+        raced.append(_git(
+            tmp_path, "config", "--local", "core.hooksPath", str(managed),
+            check=False,
+        ))
+        return real_remove(*args)
+
+    monkeypatch.setattr(install_git_hook, "_remove_owned_files", remove_after_race)
+    install_git_hook.restore()
+    assert len(raced) == 1
+    assert raced[0].returncode != 0
+    assert "could not lock config file" in raced[0].stderr
+    assert not managed.exists()
+    configured = _git(tmp_path, "config", "--local", "--get", "core.hooksPath")
+    assert configured.stdout.strip() == str(hooks)
+
+
+def test_restore_refuses_cleanup_if_hooks_path_reselected_before_lock(
+    tmp_path, monkeypatch
+):
+    """A writer in the lock gap must be detected before deleting hook files."""
+    _init_repo(tmp_path)
+    hooks = tmp_path / "custom-hooks"
+    _write_hook(hooks / "pre-commit", "pre")
+    _git(tmp_path, "config", "--local", "core.hooksPath", str(hooks))
+    assert _install(tmp_path).returncode == 0
+    managed = _common_dir(tmp_path) / "secret-scan-hooks"
+    monkeypatch.chdir(tmp_path)
+    real_lock = install_git_hook._git_config_lock
+    calls = 0
+
+    @contextmanager
+    def reselect_before_cleanup_lock(common):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            changed = _git(
+                tmp_path, "config", "--local", "core.hooksPath", str(managed),
+                check=False,
+            )
+            assert changed.returncode == 0, changed.stderr
+        with real_lock(common) as lock:
+            yield lock
+
+    monkeypatch.setattr(
+        install_git_hook, "_git_config_lock", reselect_before_cleanup_lock
+    )
+    with pytest.raises(RuntimeError, match="still selects"):
+        install_git_hook.restore()
+    assert (managed / "pre-commit").is_file()
+    assert (_state_dir(managed) / "check_secrets.py").is_file()
+    configured = _git(tmp_path, "config", "--local", "--get", "core.hooksPath")
+    assert configured.stdout.strip() == str(managed)
 
 
 @pytest.mark.skipif(
@@ -596,6 +742,237 @@ def test_install_preserves_symlinked_local_config(tmp_path):
     assert config.is_symlink()
     configured = _git(tmp_path, "config", "--local", "--get", "core.hooksPath")
     assert configured.stdout.strip() == str(hooks)
+
+
+@pytest.mark.skipif(
+    os.name == "nt", reason="creating symlinks on Windows needs extra privileges"
+)
+def test_install_preserves_symlink_before_parent_reference_in_hooks_path(
+    tmp_path,
+):
+    """Use kernel path resolution for hooksPath containing a symlink and '..'."""
+    _init_repo(tmp_path)
+    real = tmp_path / "real"
+    (real / "nested").mkdir(parents=True)
+    (tmp_path / "link").symlink_to(real / "nested")
+    physical_hooks = real / "hooks"
+    lexical_hooks = tmp_path / "hooks"
+    _write_hook(physical_hooks / "pre-commit", "physical")
+    _write_hook(lexical_hooks / "pre-commit", "lexical")
+    raw_hooks = tmp_path / "link" / ".." / "hooks"
+    _git(tmp_path, "config", "--local", "core.hooksPath", str(raw_hooks))
+
+    installed = _install(tmp_path)
+    assert installed.returncode == 0, installed.stderr
+    managed = _common_dir(tmp_path) / "secret-scan-hooks"
+    metadata = json.loads((_state_dir(managed) / "install.json").read_text())
+    assert metadata["previous_effective_hooks_path"] == str(raw_hooks)
+    ran = subprocess.run(
+        [str(managed / "pre-commit")], cwd=tmp_path, input="",
+        capture_output=True, text=True, check=False,
+    )
+    assert ran.returncode == 0, ran.stderr
+    assert (physical_hooks / "hook.log").read_text().splitlines() == [
+        "physical",
+    ]
+    assert not (lexical_hooks / "hook.log").exists()
+
+    restored = _install(tmp_path, "--restore")
+    assert restored.returncode == 0, restored.stderr
+    configured = _git(tmp_path, "config", "--local", "--get", "core.hooksPath")
+    assert configured.stdout.strip() == str(raw_hooks)
+
+
+@pytest.mark.skipif(
+    os.name == "nt", reason="creating symlinks on Windows needs extra privileges"
+)
+def test_install_follows_symlink_before_parent_reference_in_include(tmp_path):
+    """Conditional include lookup must follow the kernel rather than '..'."""
+    _init_repo(tmp_path)
+    common = _common_dir(tmp_path)
+    real = common / "real"
+    (real / "nested").mkdir(parents=True)
+    (common / "link").symlink_to(real / "nested")
+    (common / "branch.inc").write_text("[core]\n\tbare = false\n")
+    (real / "branch.inc").write_text(
+        f"[core]\n\thooksPath = {tmp_path / 'alternate-hooks'}\n"
+    )
+    _git(
+        tmp_path, "config", "--local", "includeIf.onbranch:alternate.path",
+        "link/../branch.inc",
+    )
+
+    installed = _install(tmp_path)
+    assert installed.returncode == 1
+    assert "conditional include" in installed.stderr
+    assert "core.hooksPath" in installed.stderr
+    assert not (common / "secret-scan-hooks").exists()
+
+
+@pytest.mark.skipif(
+    os.name == "nt", reason="creating symlinks on Windows needs extra privileges"
+)
+@pytest.mark.parametrize(
+    "hook_name", ["pre-commit", "commit-msg", "push-to-checkout"]
+)
+def test_delegated_hooks_keep_prior_hooks_path_lookup(tmp_path, hook_name):
+    """Delegated hooks must find prior helpers in the managed hooks directory."""
+    _init_repo(tmp_path)
+    hooks = tmp_path / "custom-hooks"
+    hooks.mkdir()
+    marker = hooks / "hook.log"
+    (hooks / "common.sh").write_text(
+        "test \"$(git config --get test.marker)\" = inherited || exit 9\n"
+        f"printf '%s\\n' ok >> {shlex.quote(str(marker))}\n"
+    )
+    hook = hooks / hook_name
+    hook.write_text(
+        "#!/bin/sh\n"
+        ". \"$(git rev-parse --git-path hooks)/common.sh\"\n"
+    )
+    hook.chmod(0o755)
+    _git(tmp_path, "config", "--local", "core.hooksPath", str(hooks))
+    installed = _install(tmp_path)
+    assert installed.returncode == 0, installed.stderr
+    wrapper = _common_dir(tmp_path) / "secret-scan-hooks" / hook_name
+    env = os.environ.copy()
+    env.update({
+        "GIT_CONFIG_COUNT": "1",
+        "GIT_CONFIG_KEY_0": "test.marker",
+        "GIT_CONFIG_VALUE_0": "inherited",
+    })
+
+    ran = subprocess.run(
+        [str(wrapper), "unused"], cwd=tmp_path, env=env,
+        capture_output=True, check=False,
+    )
+    assert ran.returncode == 0, ran.stderr
+    assert marker.read_text().splitlines() == ["ok"]
+
+
+@pytest.mark.skipif(
+    os.name == "nt", reason="POSIX helper mirrors are symlinks"
+)
+def test_wrapper_mirrors_helper_added_after_installation(tmp_path):
+    """A delegated hook must see a helper its manager added after installation."""
+    _init_repo(tmp_path)
+    hooks = tmp_path / "custom-hooks"
+    hooks.mkdir()
+    marker = tmp_path / "helper.log"
+    pre = hooks / "pre-commit"
+    pre.write_text(
+        "#!/bin/sh\n"
+        ". \"$(git rev-parse --git-path hooks)/common.sh\"\n"
+        f"printf '%s\\n' \"$helper_value\" >> {shlex.quote(str(marker))}\n"
+    )
+    pre.chmod(0o755)
+    _git(tmp_path, "config", "--local", "core.hooksPath", str(hooks))
+    installed = _install(tmp_path)
+    assert installed.returncode == 0, installed.stderr
+    managed = _common_dir(tmp_path) / "secret-scan-hooks"
+    assert not (managed / "common.sh").exists()
+
+    (hooks / "common.sh").write_text("helper_value=late\n")
+    ran = subprocess.run(
+        [str(managed / "pre-commit")], cwd=tmp_path, input="",
+        capture_output=True, text=True, check=False,
+    )
+    assert ran.returncode == 0, ran.stderr
+    assert (managed / "common.sh").is_symlink()
+    assert marker.read_text().splitlines() == ["late"]
+
+    assert _install(tmp_path, "--restore").returncode == 0
+    assert not managed.exists()
+    assert (hooks / "common.sh").is_file()
+
+
+@pytest.mark.skipif(
+    os.name == "nt", reason="POSIX helper mirrors are symlinks"
+)
+def test_wrapper_sync_refreshes_stale_same_name_helper(tmp_path):
+    """Equal helper names must not skip content and type refreshes."""
+    _init_repo(tmp_path)
+    hooks = tmp_path / "custom-hooks"
+    hooks.mkdir()
+    helper = hooks / "helper"
+    helper.write_text("helper_value=first\n")
+    marker = tmp_path / "helper.log"
+    pre = hooks / "pre-commit"
+    pre.write_text(
+        "#!/bin/sh\n"
+        "hooks=\"$(git rev-parse --git-path hooks)\"\n"
+        "if [ -f \"$hooks/helper\" ]; then\n"
+        "    . \"$hooks/helper\"\n"
+        "else\n"
+        "    . \"$hooks/helper/policy.sh\"\n"
+        "fi\n"
+        f"printf '%s\\n' \"$helper_value\" >> {shlex.quote(str(marker))}\n"
+    )
+    pre.chmod(0o755)
+    _git(tmp_path, "config", "--local", "core.hooksPath", str(hooks))
+    installed = _install(tmp_path)
+    assert installed.returncode == 0, installed.stderr
+    managed = _common_dir(tmp_path) / "secret-scan-hooks"
+    managed_helper = managed / "helper"
+    assert managed_helper.is_symlink()
+
+    helper.write_text("helper_value=updated\n")
+    managed_helper.unlink()
+    managed_helper.write_text("helper_value=stale\n")
+    ran = subprocess.run(
+        [str(managed / "pre-commit")], cwd=tmp_path, input="",
+        capture_output=True, text=True, check=False,
+    )
+    assert ran.returncode == 0, ran.stderr
+    assert managed_helper.is_symlink()
+    assert marker.read_text().splitlines() == ["updated"]
+
+    helper.unlink()
+    helper.mkdir()
+    (helper / "policy.sh").write_text("helper_value=directory\n")
+    managed_helper.unlink()
+    managed_helper.write_text("helper_value=stale-again\n")
+    ran = subprocess.run(
+        [str(managed / "pre-commit")], cwd=tmp_path, input="",
+        capture_output=True, text=True, check=False,
+    )
+    assert ran.returncode == 0, ran.stderr
+    assert managed_helper.is_symlink()
+    assert (managed_helper / "policy.sh").is_file()
+    assert marker.read_text().splitlines() == ["updated", "directory"]
+
+    assert _install(tmp_path, "--restore").returncode == 0
+    assert not managed.exists()
+    assert (hooks / "helper" / "policy.sh").is_file()
+
+
+@pytest.mark.skipif(
+    os.name == "nt", reason="creating symlinks on Windows needs extra privileges"
+)
+def test_install_follows_logical_config_path_for_conditional_includes(tmp_path):
+    """Relative includes resolve beside the .git/config symlink, as Git does."""
+    _init_repo(tmp_path)
+    common = _common_dir(tmp_path)
+    external = tmp_path / "external"
+    external.mkdir()
+    target = external / "config"
+    config = common / "config"
+    config.rename(target)
+    config.symlink_to(target)
+    include = common / "conditional.inc"
+    include.write_text(
+        f"[core]\n\thooksPath = {tmp_path / 'alternate-hooks'}\n"
+    )
+    _git(
+        tmp_path, "config", "--local", "includeIf.onbranch:alternate.path",
+        include.name,
+    )
+
+    installed = _install(tmp_path)
+    assert installed.returncode == 1
+    assert "conditional include" in installed.stderr
+    assert "core.hooksPath" in installed.stderr
+    assert not (common / "secret-scan-hooks").exists()
 
 
 def test_git_config_cannot_race_a_held_config_lock(tmp_path):
@@ -634,10 +1011,42 @@ def test_install_preserves_carriage_return_in_repository_paths(tmp_path):
     installed = _install(tmp_path)
     assert installed.returncode == 0, installed.stderr
     metadata = json.loads(
-        (_common_dir(tmp_path) / "secret-scan-hooks" / "install.json").read_text()
+        (_common_dir(tmp_path) / install_git_hook.STATE_DIR_NAME / "install.json").read_text()
     )
     assert metadata["previous_effective_hooks_path"] == str(hooks)
     restored = _install(tmp_path, "--restore")
+    assert restored.returncode == 0, restored.stderr
+    configured = subprocess.run(
+        ["git", "config", "--local", "--get", "core.hooksPath"],
+        cwd=tmp_path, capture_output=True, check=True,
+    )
+    assert configured.stdout == os.fsencode(str(hooks)) + b"\n"
+
+
+@pytest.mark.skipif(
+    os.name == "nt", reason="Windows paths cannot contain arbitrary bytes"
+)
+def test_install_preserves_non_utf8_prior_hooks_path(tmp_path):
+    """Wrapper encoding must preserve filesystem bytes in the prior path."""
+    _init_repo(tmp_path)
+    hooks = tmp_path / os.fsdecode(b"hooks-\xff")
+    hooks.mkdir()
+    hook = hooks / "pre-commit"
+    hook.write_bytes(b"#!/bin/sh\nexit 0\n")
+    hook.chmod(0o755)
+    _git(tmp_path, "config", "--local", "core.hooksPath", str(hooks))
+
+    installed = subprocess.run(
+        [sys.executable, str(INSTALLER)], cwd=tmp_path,
+        capture_output=True, check=False,
+    )
+    assert installed.returncode == 0, installed.stderr
+    common = _common_dir(tmp_path)
+    assert (common / "secret-scan-hooks" / "pre-commit").is_file()
+    restored = subprocess.run(
+        [sys.executable, str(INSTALLER), "--restore"], cwd=tmp_path,
+        capture_output=True, check=False,
+    )
     assert restored.returncode == 0, restored.stderr
     configured = subprocess.run(
         ["git", "config", "--local", "--get", "core.hooksPath"],
@@ -663,7 +1072,7 @@ def test_install_preserves_symlinked_prior_hooks_directory(tmp_path):
     installed = _install(tmp_path)
     assert installed.returncode == 0, installed.stderr
     managed = _common_dir(tmp_path) / "secret-scan-hooks"
-    metadata = json.loads((managed / "install.json").read_text())
+    metadata = json.loads((_state_dir(managed) / "install.json").read_text())
     assert metadata["previous_effective_hooks_path"] == str(hooks)
 
     hooks.unlink()
@@ -738,6 +1147,40 @@ def test_installed_push_to_checkout_updates_worktree_without_prior_hook(
     assert (target / "pushed.txt").read_text() == "from push\n"
 
 
+def test_installed_push_to_checkout_runs_prior_hook_added_later(tmp_path):
+    """A hook manager can add a push-to-checkout policy after installation."""
+    target = tmp_path / "target"
+    target.mkdir()
+    _init_repo(target)
+    hooks = tmp_path / "custom-hooks"
+    hooks.mkdir()
+    _git(target, "config", "--local", "core.hooksPath", str(hooks))
+    _git(
+        target, "config", "--local", "receive.denyCurrentBranch",
+        "updateInstead",
+    )
+    installed = _install(target)
+    assert installed.returncode == 0, installed.stderr
+    _write_hook(hooks / "push-to-checkout", "late-policy")
+
+    source = tmp_path / "source"
+    cloned = subprocess.run(
+        ["git", "clone", "-q", str(target), str(source)],
+        capture_output=True, text=True, check=False,
+    )
+    assert cloned.returncode == 0, cloned.stderr
+    _git(source, "config", "user.email", "test@example.invalid")
+    _git(source, "config", "user.name", "Test User")
+    _git(source, "config", "commit.gpgsign", "false")
+    (source / "pushed.txt").write_text("from push\n")
+    _git(source, "add", "pushed.txt")
+    _git(source, "commit", "-q", "-m", "late push policy")
+    branch = _git(source, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
+    pushed = _git(source, "push", "-q", "origin", f"HEAD:{branch}", check=False)
+    assert pushed.returncode == 0, pushed.stderr
+    assert (hooks / "hook.log").read_text().splitlines() == ["late-policy"]
+
+
 def test_restore_during_pre_commit_still_blocks_secret(tmp_path):
     """Restoring while a prior hook runs must not remove the wrapper's scanner."""
     _init_repo(tmp_path)
@@ -803,12 +1246,347 @@ def test_install_reports_stale_config_lock_and_can_retry(tmp_path, monkeypatch):
         install_git_hook.install()
     assert lock.read_text() == "held by another process"
     managed = common / "secret-scan-hooks"
-    assert not (managed / "check_secrets.py").exists()
-    assert not (managed / "install.json").exists()
+    assert not (_state_dir(managed) / "check_secrets.py").exists()
+    assert not (_state_dir(managed) / "install.json").exists()
 
     monkeypatch.setattr(install_git_hook, "CONFIG_LOCK_TIMEOUT", 10)
     lock.unlink()
     install_git_hook.install()
-    assert (managed / "check_secrets.py").is_file()
+    assert (_state_dir(managed) / "check_secrets.py").is_file()
     configured = _git(tmp_path, "config", "--local", "--get", "core.hooksPath")
     assert configured.stdout.strip() == str(managed)
+
+
+def test_delegated_post_commit_cannot_hide_nested_secret_commit(tmp_path):
+    """A delegated hook must not bypass scanning through a nested commit."""
+    _init_repo(tmp_path)
+    hooks = tmp_path / "custom-hooks"
+    hooks.mkdir()
+    marker = tmp_path / "prior-post-commit-ran"
+    post = hooks / "post-commit"
+    post.write_text(
+        "#!/bin/sh\n"
+        "if [ \"$(git rev-list --count HEAD)\" -eq 2 ]; then\n"
+        f"    printf '%s\\n' ran > {shlex.quote(str(marker))}\n"
+        "    printf '%s\\n' MY_AKIAQWERTYUIOPASDFGH > nested-secret.txt\n"
+        "    git add nested-secret.txt\n"
+        "    git commit -q -m nested-secret || true\n"
+        "fi\n"
+    )
+    post.chmod(0o755)
+    _git(tmp_path, "config", "--local", "core.hooksPath", str(hooks))
+    installed = _install(tmp_path)
+    assert installed.returncode == 0, installed.stderr
+
+    (tmp_path / "outer.txt").write_text("outer\n")
+    _git(tmp_path, "add", "outer.txt")
+    committed = _git(tmp_path, "commit", "-q", "-m", "outer", check=False)
+    assert committed.returncode == 0, committed.stderr
+    assert marker.is_file()
+    count = _git(tmp_path, "rev-list", "--count", "HEAD")
+    assert count.stdout.strip() == "2"
+    hidden = _git(
+        tmp_path, "cat-file", "-e", "HEAD:nested-secret.txt", check=False
+    )
+    assert hidden.returncode != 0
+
+
+@pytest.mark.skipif(
+    os.name == "nt", reason="creating symlinks on Windows needs extra privileges"
+)
+def test_install_detects_conditional_include_through_symlink_aliases(tmp_path):
+    """Every logical alias of a shared include must resolve its own paths."""
+    _init_repo(tmp_path)
+    common = _common_dir(tmp_path)
+    shared = common / "shared.inc"
+    shared.write_text(
+        "[includeIf \"onbranch:alternate\"]\n\tpath = branch.inc\n"
+    )
+    (common / "a").mkdir()
+    (common / "b").mkdir()
+    for alias in (common / "a" / "alias.inc", common / "b" / "alias.inc"):
+        alias.symlink_to(shared)
+    (common / "a" / "branch.inc").write_text(
+        f"[core]\n\thooksPath = {tmp_path / 'alternate-hooks'}\n"
+    )
+    _git(
+        tmp_path, "config", "--local", "--add", "include.path",
+        "a/alias.inc",
+    )
+    _git(
+        tmp_path, "config", "--local", "--add", "include.path",
+        "b/alias.inc",
+    )
+
+    installed = _install(tmp_path)
+    assert installed.returncode == 1
+    assert "conditional include" in installed.stderr
+    assert "core.hooksPath" in installed.stderr
+    assert not (common / "secret-scan-hooks").exists()
+
+
+def test_install_refuses_conditional_include_in_worktree_config(tmp_path):
+    """A branch-conditional include in config.worktree must be detected."""
+    _init_repo(tmp_path)
+    _git(tmp_path, "config", "--local", "extensions.worktreeConfig", "true")
+    include = tmp_path / "worktree-conditional.inc"
+    include.write_text(
+        f"[core]\n\thooksPath = {tmp_path / 'alternate-hooks'}\n"
+    )
+    _git(
+        tmp_path, "config", "--worktree",
+        "includeIf.onbranch:alternate.path", str(include),
+    )
+
+    installed = _install(tmp_path)
+    assert installed.returncode == 1
+    assert "conditional include" in installed.stderr
+    assert "core.hooksPath" in installed.stderr
+    assert not (_common_dir(tmp_path) / "secret-scan-hooks").exists()
+
+
+def test_install_refuses_unverifiable_include_path_interpolation(tmp_path):
+    """Unsupported Git include interpolation must not bypass policy checks."""
+    _init_repo(tmp_path)
+    _git(
+        tmp_path, "config", "--local", "include.path",
+        "%(prefix)/conditional.inc",
+    )
+
+    installed = _install(tmp_path)
+    assert installed.returncode == 1
+    assert "interpolation" in installed.stderr
+    assert "core.hooksPath" in installed.stderr
+    assert not (_common_dir(tmp_path) / "secret-scan-hooks").exists()
+
+
+def test_install_refuses_unknown_active_directory_collisions(tmp_path):
+    """Pre-existing unowned files must not be overwritten by installation."""
+    _init_repo(tmp_path)
+    hooks = tmp_path / "other-hooks"
+    _git(tmp_path, "config", "--local", "core.hooksPath", str(hooks))
+    managed = _common_dir(tmp_path) / "secret-scan-hooks"
+    managed.mkdir()
+    expected = {
+        "pre-commit": "unrelated hook\n",
+        "check_secrets.py": "unrelated scanner\n",
+        "install.json": "unrelated metadata\n",
+    }
+    for name, content in expected.items():
+        (managed / name).write_text(content)
+
+    refused = _install(tmp_path)
+    assert refused.returncode == 1
+    assert "would overwrite" in refused.stderr
+    for name, content in expected.items():
+        assert (managed / name).read_text() == content
+    configured = _git(tmp_path, "config", "--local", "--get", "core.hooksPath")
+    assert configured.stdout.strip() == str(hooks)
+
+
+@pytest.mark.parametrize("trigger", ["reinstall", "wrapper"])
+def test_refresh_rejects_unowned_helper_collision(tmp_path, trigger):
+    """Refresh must not overwrite an unowned file when a helper appears."""
+    _init_repo(tmp_path)
+    hooks = tmp_path / "custom-hooks"
+    _write_hook(hooks / "pre-commit", "pre")
+    _git(tmp_path, "config", "--local", "core.hooksPath", str(hooks))
+    installed = _install(tmp_path)
+    assert installed.returncode == 0, installed.stderr
+    managed = _common_dir(tmp_path) / "secret-scan-hooks"
+    unowned = managed / "helper.sh"
+    unowned.write_text("unrelated helper\n")
+    added = hooks / "helper.sh"
+    added.write_text("#!/bin/sh\nexit 0\n")
+    added.chmod(0o755)
+
+    if trigger == "reinstall":
+        refused = _install(tmp_path)
+        returncode = refused.returncode
+        stderr = refused.stderr
+    else:
+        refused = subprocess.run(
+            [str(managed / "pre-commit")], cwd=tmp_path, input="",
+            capture_output=True, text=True, check=False,
+        )
+        returncode = refused.returncode
+        stderr = refused.stderr
+    assert returncode != 0
+    assert "would overwrite" in stderr
+    assert unowned.read_text() == "unrelated helper\n"
+    assert not (hooks / "hook.log").exists()
+    metadata = json.loads((_state_dir(managed) / "install.json").read_text())
+    assert "helper.sh" not in metadata["mirrored_entries"]
+    assert "helper.sh" not in metadata["installed_hooks"]
+
+
+def test_install_preserves_unrelated_files_in_unowned_managed_directory(tmp_path):
+    """Restore must remove owned files without deleting unrelated directory content."""
+    _init_repo(tmp_path)
+    managed = _common_dir(tmp_path) / "secret-scan-hooks"
+    managed.mkdir()
+    keep = managed / "keep.txt"
+    keep.write_text("keep\n")
+
+    installed = _install(tmp_path)
+    assert installed.returncode == 0, installed.stderr
+    assert keep.read_text() == "keep\n"
+    restored = _install(tmp_path, "--restore")
+    assert restored.returncode == 0, restored.stderr
+    assert keep.read_text() == "keep\n"
+    assert sorted(path.name for path in managed.iterdir()) == ["keep.txt"]
+
+
+@pytest.mark.skipif(
+    os.name == "nt", reason="POSIX helper mirrors are symlinks"
+)
+def test_install_mirrors_prior_helpers_for_delegated_hooks(tmp_path):
+    """Prior hooks must find helpers through the managed hooks directory."""
+    _init_repo(tmp_path)
+    hooks = tmp_path / "custom-hooks"
+    (hooks / "helpers").mkdir(parents=True)
+    marker = tmp_path / "helper.log"
+    (hooks / "common.sh").write_text("helper_value=ok\n")
+    (hooks / "common.sh").chmod(0o755)
+    (hooks / "helpers" / "policy.sh").write_text(
+        f"printf '%s\\n' \"$helper_value\" >> {shlex.quote(str(marker))}\n"
+    )
+    pre = hooks / "pre-commit"
+    pre.write_text(
+        "#!/bin/sh\n"
+        ". \"$(git rev-parse --git-path hooks)/common.sh\"\n"
+        ". \"$(git rev-parse --git-path hooks)/helpers/policy.sh\"\n"
+    )
+    pre.chmod(0o755)
+    _git(tmp_path, "config", "--local", "core.hooksPath", str(hooks))
+
+    installed = _install(tmp_path)
+    assert installed.returncode == 0, installed.stderr
+    managed = _common_dir(tmp_path) / "secret-scan-hooks"
+    assert (managed / "common.sh").is_symlink()
+    assert (managed / "helpers").is_symlink()
+    metadata = json.loads((_state_dir(managed) / "install.json").read_text())
+    assert metadata["mirrored_entries"] == ["common.sh", "helpers"]
+    configured = _git(tmp_path, "config", "--local", "--get", "core.hooksPath")
+    assert configured.stdout.strip() == str(managed)
+    lookup = _git(tmp_path, "rev-parse", "--git-path", "hooks")
+    assert lookup.stdout.strip() == str(managed)
+
+    (tmp_path / "placeholder.txt").write_text("AKIAIOSFODNN7EXAMPLE\n")
+    _git(tmp_path, "add", "placeholder.txt")
+    committed = _git(tmp_path, "commit", "-q", "-m", "placeholder")
+    assert committed.returncode == 0, committed.stderr
+    assert marker.read_text().splitlines() == ["ok"]
+
+    restored = _install(tmp_path, "--restore")
+    assert restored.returncode == 0, restored.stderr
+    assert not managed.exists()
+    assert (hooks / "common.sh").read_text() == "helper_value=ok\n"
+    assert (hooks / "helpers" / "policy.sh").is_file()
+    configured = _git(tmp_path, "config", "--local", "--get", "core.hooksPath")
+    assert configured.stdout.strip() == str(hooks)
+
+
+@pytest.mark.skipif(
+    os.name == "nt", reason="POSIX helper mirrors are symlinks"
+)
+def test_refresh_updates_wrapper_and_mirror_ownership(tmp_path):
+    """Executable helpers stay mirrored; standard hooks own wrapper entries."""
+    _init_repo(tmp_path)
+    hooks = tmp_path / "custom-hooks"
+    hooks.mkdir()
+    prior_helper = hooks / "helper"
+    prior_helper.write_text("#!/bin/sh\nexit 0\n")
+    prior_helper.chmod(0o755)
+    _write_hook(hooks / "pre-commit", "pre")
+    _git(tmp_path, "config", "--local", "core.hooksPath", str(hooks))
+    managed = _common_dir(tmp_path) / "secret-scan-hooks"
+
+    assert _install(tmp_path).returncode == 0
+    assert (managed / "helper").is_symlink()
+    assert (managed / "pre-commit").is_file()
+    metadata = json.loads((_state_dir(managed) / "install.json").read_text())
+    assert metadata["mirrored_entries"] == ["helper"]
+    assert "pre-commit" in metadata["installed_hooks"]
+    assert "helper" not in metadata["installed_hooks"]
+
+    prior_helper.chmod(0o644)
+    assert _install(tmp_path).returncode == 0
+    assert (managed / "helper").is_symlink()
+    metadata = json.loads((_state_dir(managed) / "install.json").read_text())
+    assert metadata["mirrored_entries"] == ["helper"]
+    assert "helper" not in metadata["installed_hooks"]
+
+    prior_helper.unlink()
+    prior_helper.mkdir()
+    (prior_helper / "policy.sh").write_text("policy\n")
+    assert _install(tmp_path).returncode == 0
+    assert (managed / "helper").is_symlink()
+    assert (managed / "helper" / "policy.sh").read_text() == "policy\n"
+    metadata = json.loads((_state_dir(managed) / "install.json").read_text())
+    assert metadata["mirrored_entries"] == ["helper"]
+    assert "helper" not in metadata["installed_hooks"]
+
+    shutil.rmtree(prior_helper)
+    assert _install(tmp_path).returncode == 0
+    assert not (managed / "helper").exists()
+    assert not (managed / "helper").is_symlink()
+    metadata = json.loads((_state_dir(managed) / "install.json").read_text())
+    assert metadata["mirrored_entries"] == []
+    assert "pre-commit" in metadata["installed_hooks"]
+    restored = _install(tmp_path, "--restore")
+    assert restored.returncode == 0, restored.stderr
+    assert not managed.exists()
+
+
+def test_restore_checks_linked_worktree_overrides_not_inherited_selection(
+    tmp_path,
+):
+    """Only a linked worktree's own override must block main's restore."""
+    _init_repo(tmp_path)
+    _git(tmp_path, "config", "--local", "extensions.worktreeConfig", "true")
+    hooks = tmp_path / "custom-hooks"
+    _write_hook(hooks / "pre-commit", "pre")
+    _git(tmp_path, "config", "--local", "core.hooksPath", str(hooks))
+    installed = _install(tmp_path)
+    assert installed.returncode == 0, installed.stderr
+    managed = _common_dir(tmp_path) / "secret-scan-hooks"
+
+    linked = tmp_path / "linked"
+    added = _git(
+        tmp_path, "worktree", "add", "-q", "-b", "linked-branch", str(linked)
+    )
+    assert added.returncode == 0, added.stderr
+    override = _git(
+        linked, "config", "--worktree", "core.hooksPath", str(managed)
+    )
+    assert override.returncode == 0, override.stderr
+
+    common = _common_dir(tmp_path)
+    env = os.environ.copy()
+    env.update({
+        "GIT_DIR": str(common),
+        "GIT_WORK_TREE": str(tmp_path),
+        "GIT_COMMON_DIR": str(common),
+    })
+    refused = _install(tmp_path, "--restore", env=env)
+    assert refused.returncode == 1
+    assert "worktree" in refused.stderr
+    assert "still selects" in refused.stderr
+    assert (_state_dir(managed) / "check_secrets.py").is_file()
+    local = _git(tmp_path, "config", "--local", "--get", "core.hooksPath")
+    assert local.stdout.strip() == str(managed)
+    linked_value = _git(
+        linked, "config", "--worktree", "--get", "core.hooksPath"
+    )
+    assert linked_value.stdout.strip() == str(managed)
+
+    unset = _git(
+        linked, "config", "--worktree", "--unset", "core.hooksPath"
+    )
+    assert unset.returncode == 0, unset.stderr
+    restored = _install(tmp_path, "--restore", env=env)
+    assert restored.returncode == 0, restored.stderr
+    assert not managed.exists()
+    local = _git(tmp_path, "config", "--local", "--get", "core.hooksPath")
+    assert local.stdout.strip() == str(hooks)
