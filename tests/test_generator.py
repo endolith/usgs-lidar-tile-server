@@ -1,5 +1,8 @@
 import base64
+import io
 import json
+import logging
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -190,6 +193,141 @@ def test_build_pdal_pipeline_rejects_ballpark_vertical_conversion(
         "EPSG:3857+5703",
         {"always_xy": True, "allow_ballpark": False},
     )]
+
+
+@pytest.mark.parametrize("target_epsg", ["5703", None, 5703.0, True])
+def test_load_vertical_index_rejects_non_integer_target_epsg(
+        generator, tmp_path, target_epsg):
+    index_path = tmp_path / "vertical_index.json"
+    index_path.write_text(json.dumps({
+        "datasets": {"dataset-a": {"target_epsg": target_epsg}}
+    }))
+
+    with pytest.raises(ValueError, match="non-integer 'target_epsg'"):
+        generator._load_vertical_index(index_path)
+
+
+def test_load_vertical_index_accepts_integer_target_epsg(generator, tmp_path):
+    datasets = {"dataset-a": {"target_epsg": 6644}}
+    index_path = tmp_path / "vertical_index.json"
+    index_path.write_text(json.dumps({"datasets": datasets}))
+
+    assert generator._load_vertical_index(index_path) == datasets
+
+
+class FakeS3:
+    def __init__(self, body=None, age=None, head_error=None, put_error=None):
+        self.body = body
+        self.last_modified = (
+            datetime.now(timezone.utc) - age if age is not None else None)
+        self.head_error = head_error
+        self.put_error = put_error
+        self.get_calls = 0
+        self.put_calls = []
+
+    def head_object(self, **kwargs):
+        if self.head_error is not None:
+            raise self.head_error
+        return {"LastModified": self.last_modified}
+
+    def get_object(self, **kwargs):
+        self.get_calls += 1
+        return {"Body": io.BytesIO(self.body)}
+
+    def put_object(self, **kwargs):
+        self.put_calls.append(kwargs)
+        if self.put_error is not None:
+            raise self.put_error
+
+
+SURVEY_ROW = {
+    "name": "dataset-a",
+    "status": "ok",
+    "vert_datum_epsg": "5103",
+    "vertical_name": "NAVD88 height",
+    "vert_datum": "North American Vertical Datum 1988",
+    "wkt": 'VERT_CS["NAVD88 height",UNIT["metre",1.0]]',
+    "vertical_classes": ["NAVD88"],
+}
+
+
+def stub_survey(monkeypatch, calls=None):
+    import survey_vertical_crs
+
+    def fake_survey(names, workers=16):
+        if calls is not None:
+            calls.append((list(names), workers))
+        return [dict(SURVEY_ROW, name=name) for name in names]
+
+    monkeypatch.setattr(survey_vertical_crs, "survey_names", fake_survey)
+
+
+def test_lambda_vertical_index_uses_fresh_s3_cache(generator, monkeypatch):
+    index = {"datasets": {"dataset-a": {"target_epsg": 6644}}}
+    fake = FakeS3(body=json.dumps(index).encode(), age=timedelta(hours=1))
+    monkeypatch.setattr(generator, "s3", fake)
+    monkeypatch.setattr(
+        "survey_vertical_crs.survey_names",
+        lambda *args, **kwargs: pytest.fail("survey should not run"))
+
+    assert generator._load_lambda_vertical_index(["dataset-a"]) == index["datasets"]
+    assert fake.get_calls == 1
+    assert fake.put_calls == []
+
+
+@pytest.mark.parametrize("case", ["stale", "missing", "corrupt", "invalid"])
+def test_lambda_vertical_index_rebuilds_when_s3_unusable(
+        generator, monkeypatch, case):
+    calls = []
+    stub_survey(monkeypatch, calls)
+    if case == "stale":
+        fresh_body = json.dumps(
+            {"datasets": {"dataset-a": {"target_epsg": 5703}}}).encode()
+        fake = FakeS3(body=fresh_body, age=timedelta(hours=25))
+    elif case == "missing":
+        fake = FakeS3(head_error=RuntimeError("404"))
+    elif case == "corrupt":
+        fake = FakeS3(body=b"{not json", age=timedelta(hours=1))
+    else:
+        fake = FakeS3(body=b'{"datasets": null}', age=timedelta(hours=1))
+    monkeypatch.setattr(generator, "s3", fake)
+
+    datasets = generator._load_lambda_vertical_index(["dataset-a"])
+    assert datasets["dataset-a"]["target_epsg"] == 5703
+    assert datasets["dataset-a"]["kind"] == "navd88"
+    assert calls == [(["dataset-a"], 16)]
+    assert len(fake.put_calls) == 1
+    put = fake.put_calls[0]
+    assert put["Key"] == "cache/vertical_index.json"
+    assert json.loads(put["Body"])["datasets"] == datasets
+
+
+def test_lambda_vertical_index_continues_when_upload_fails(
+        generator, monkeypatch, caplog):
+    stub_survey(monkeypatch)
+    fake = FakeS3(
+        head_error=RuntimeError("404"), put_error=RuntimeError("denied"))
+    monkeypatch.setattr(generator, "s3", fake)
+
+    with caplog.at_level(logging.WARNING):
+        datasets = generator._load_lambda_vertical_index(["dataset-a"])
+    assert datasets["dataset-a"]["kind"] == "navd88"
+    assert "Failed to upload vertical index to S3" in caplog.text
+
+
+def test_lambda_vertical_index_survey_failure_is_fatal(generator, monkeypatch):
+    import survey_vertical_crs
+
+    fake = FakeS3(head_error=RuntimeError("404"))
+    monkeypatch.setattr(generator, "s3", fake)
+
+    def fail(names, workers=16):
+        raise RuntimeError("survey offline")
+
+    monkeypatch.setattr(survey_vertical_crs, "survey_names", fail)
+    with pytest.raises(RuntimeError, match="survey offline"):
+        generator._load_lambda_vertical_index(["dataset-a"])
+    assert fake.put_calls == []
 
 
 def test_build_pdal_pipeline_rejects_unknown_writer_type(generator):

@@ -9,6 +9,12 @@ Usage:
     python survey_vertical_crs.py [--limit N] [--workers N] [--out FILE]
 
 Writes JSON lines (one per dataset) and prints a summary of vertical datums.
+
+The USGS Web Enabled Spatial Metadata (WESM) index and NOAA's U.S. Interagency
+Elevation Inventory (USIEI) are not used here: they describe projects, not the
+vertical CRS of each published EPT/LAZ file, and their datums sometimes
+contradict the EPT metadata (see README, "Vertical Datums", and
+https://www.usgs.gov/3d-elevation-program/3dep-spatial-metadata).
 """
 import argparse
 import concurrent.futures as cf
@@ -109,10 +115,8 @@ def classify(wkt):
     return f"OTHER:{identity}" if identity else "OTHER"
 
 
-def survey(feature):
-    props = feature["properties"]
-    name = props["name"]
-    out = {"name": name, "id": props.get("id"), "count": props.get("count")}
+def survey_dataset(name, dataset_id=None, count=None):
+    out = {"name": name, "id": dataset_id, "count": count}
     try:
         key, err = first_source_key(name)
         if err:
@@ -145,6 +149,19 @@ def survey(feature):
         out["status"] = "error"
         out["error"] = repr(exc)[:200]
     return out
+
+
+def survey(feature):
+    props = feature["properties"]
+    return survey_dataset(
+        props["name"], props.get("id"), props.get("count"))
+
+
+def survey_names(names, workers=16):
+    """Survey the named datasets in parallel, preserving input order."""
+    names = list(names)
+    with cf.ThreadPoolExecutor(workers) as pool:
+        return list(pool.map(survey_dataset, names))
 
 
 def main():
