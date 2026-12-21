@@ -58,6 +58,8 @@ This generates tiles directly without Docker, testing the complete pipeline with
 - Saves tiles to `./v2/{method}/18/77154/98583.jpg` directories
 - Tests Statue of Liberty area (zoom 18, tile 77154/98583)
 
+`generate_tile()` returns an existing cached JPEG before embedding metadata, so direct tests reuse tiles left in `./v2/`. To verify an EXIF or metadata change, delete the affected `./v2/{method}` cache first (or run in a fresh checkout) so the test does not check a pre-change tile.
+
 ### Option 2: Docker Testing (Recommended for Production Verification)
 
 ## Quick Start
