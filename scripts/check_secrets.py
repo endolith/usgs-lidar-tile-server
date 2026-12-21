@@ -64,11 +64,11 @@ def _is_placeholder(value):
 
 
 def _decode_git_path(raw):
-    """Decode a Git +++ header path, including C-style quoted escapes."""
+    """Return a Git +++ header path as bytes, decoding C-style quoting."""
     if not raw.startswith(b'"'):
         if raw.endswith(b"\t"):
             raw = raw[:-1]
-        return raw.decode("utf-8", errors="replace")
+        return raw
     out = bytearray()
     i = 1
     while i < len(raw):
@@ -92,7 +92,12 @@ def _decode_git_path(raw):
         else:
             out.append(_GIT_ESCAPES.get(escaped, escaped))
             i += 1
-    return out.decode("utf-8", errors="replace")
+    return bytes(out)
+
+
+def _display_path(path):
+    """Format raw path bytes for a diagnostic without losing invalid bytes."""
+    return path.decode("utf-8", errors="backslashreplace")
 
 
 def _content_variants(block):
@@ -254,11 +259,11 @@ def _scan_block(path, block, pseudo_start, staged_content, analysis_cache):
 
 
 def find_secrets(diff, staged_content=None):
-    """Yield (path, line number, pattern name) for credentials in a unified diff.
+    """Yield (path bytes, line number, pattern name) for credentials in a diff.
 
-    ``staged_content`` is an optional callback returning the raw staged bytes
-    for a path. It lets UTF-16 diagnostics use decoded source lines instead of
-    Git's LF-split patch line numbers.
+    ``staged_content`` is an optional callback taking a path as bytes and
+    returning the raw staged bytes for that path. It lets UTF-16 diagnostics use
+    decoded source lines instead of Git's LF-split patch line numbers.
     """
     if isinstance(diff, str):
         diff = diff.encode("utf-8")
@@ -288,7 +293,7 @@ def find_secrets(diff, staged_content=None):
             m = NEW_FILE.match(line)
             if m:
                 decoded = _decode_git_path(m.group(1))
-                path = None if decoded == "/dev/null" else decoded.removeprefix("b/")
+                path = None if decoded == b"/dev/null" else decoded.removeprefix(b"b/")
                 continue
             if not line.startswith(b"@@"):
                 # index/---/mode lines before the first hunk
@@ -348,7 +353,9 @@ def main():
     def staged_content(path):
         if path not in staged_cache:
             result = subprocess.run(
-                ["git", "show", f":{path}"], capture_output=True, check=False
+                ["git", "show", os.fsdecode(b":" + path)],
+                capture_output=True,
+                check=False,
             )
             staged_cache[path] = (
                 result.stdout if result.returncode == 0 else None
@@ -359,7 +366,7 @@ def main():
     if hits:
         sys.stderr.write("Potential secret(s) in staged changes:\n")
         for path, lineno, name in hits:
-            sys.stderr.write(f"  {path}:{lineno}: {name}\n")
+            sys.stderr.write(f"  {_display_path(path)}:{lineno}: {name}\n")
         sys.stderr.write(
             f"Remove the credential, or set {ALLOW_ENV}=1 for this commit "
             "if it is a placeholder.\n"

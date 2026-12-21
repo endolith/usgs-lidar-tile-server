@@ -6,6 +6,15 @@ import pytest
 from scripts import check_secrets
 
 
+@pytest.fixture(autouse=True)
+def _isolate_git_config(monkeypatch):
+    """Keep developer global/system hooks out of temporary test repositories."""
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_SYSTEM", os.devnull)
+    monkeypatch.delenv("GIT_CONFIG_PARAMETERS", raising=False)
+    monkeypatch.delenv("GIT_CONFIG_COUNT", raising=False)
+
+
 def _diff(added_line):
     return (
         "diff --git a/example.txt b/example.txt\n"
@@ -68,8 +77,8 @@ def test_main_scans_a_tracked_symlink_replaced_by_a_regular_file(
 @pytest.mark.parametrize(
     "header, expected_path",
     [
-        (b'+++ "b/unicod\\303\\251"\n', "unicodé"),
-        (b"+++ b/two words\t\n", "two words"),
+        (b'+++ "b/unicod\\303\\251"\n', "unicodé".encode()),
+        (b"+++ b/two words\t\n", b"two words"),
     ],
 )
 def test_find_secrets_decodes_git_paths(header, expected_path):
@@ -193,4 +202,43 @@ def test_find_secrets_caches_staged_utf16_analysis(monkeypatch):
 
     assert not list(check_secrets.find_secrets(diff, staged_content))
     assert calls == [raw]
-    assert staged_reads == [path]
+    assert staged_reads == [path.encode()]
+
+
+def test_find_secrets_keeps_non_utf8_path_bytes():
+    """A quoted non-UTF-8 path must remain usable for git show diagnostics."""
+    diff = (
+        b"diff --git a/example b/example\n"
+        b"--- /dev/null\n"
+        b'+++ "b/bad\\377"\n'
+        b"@@ -0,0 +1 @@\n"
+        b"+MY_AKIAQWERTYUIOPASDFGH\n"
+    )
+
+    assert list(check_secrets.find_secrets(diff)) == [
+        (b"bad\xff", 1, "AWS access key ID")
+    ]
+
+
+@pytest.mark.skipif(
+    os.name == "nt", reason="non-UTF-8 POSIX paths cannot be created on Windows"
+)
+def test_main_preserves_non_utf8_path_for_utf16_analysis(
+    tmp_path, monkeypatch, capsys
+):
+    """UTF-16 analysis and diagnostics must keep raw non-UTF-8 path bytes."""
+    def git(*args):
+        subprocess.run(
+            ["git", *args], cwd=tmp_path, check=True, capture_output=True
+        )
+
+    monkeypatch.chdir(tmp_path)
+    git("init", "-q")
+    path = os.fsencode(tmp_path) + b"/bad\xff.txt"
+    with open(path, "wb") as handle:
+        handle.write("AKIAQWERTYUIOPASDFGH\n".encode("utf-16-le"))
+    git("add", ".")
+
+    assert check_secrets.main() == 1
+    captured = capsys.readouterr()
+    assert "bad\\xff.txt:1: AWS access key ID" in captured.err
