@@ -1,3 +1,4 @@
+import re
 import sys
 
 
@@ -40,6 +41,29 @@ def test_generator_exceptions_return_local_error_response(
     assert response.headers["Cache-Control"] == "no-store"
     assert response.headers["Access-Control-Allow-Origin"] == "*"
     assert "PermissionError" in caplog.text
+
+
+def test_root_serves_index_and_its_static_assets(generator):
+    import local_tile_server
+
+    client = local_tile_server.app.test_client()
+
+    response = client.get("/")
+
+    assert response.status_code == 200
+    assert response.mimetype == "text/html"
+    assert response.headers["Cache-Control"] == "no-store"
+    local_images = [
+        src
+        for src in re.findall(r'<img src="([^"]+)"', response.get_data(as_text=True))
+        if "://" not in src and not src.startswith("/")
+    ]
+    assert "usgs-hillshade-statue-of-liberty.jpg" in local_images
+    for filename in [*local_images, "no_data.jpg"]:
+        image = client.get(f"/{filename}")
+        assert image.status_code == 200
+        assert image.mimetype == "image/jpeg"
+        assert image.headers["Cache-Control"] == "no-store"
 
 
 def test_local_server_disables_threading(generator, monkeypatch):
