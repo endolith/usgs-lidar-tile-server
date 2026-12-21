@@ -17,11 +17,11 @@ Python-based AWS Lambda function and server configuration that downloads USGS 3D
 
 | Others | This project |  |
 |----------------|---------------------|----------------|
-| ![Statue of Liberty removed in USGS Hillshade](tiles/usgs-hillshade-statue-of-liberty.jpg) | ![Statue of Liberty min](https://dwd5050r2ul4y.cloudfront.net/min/18/77154/98583.jpg) | USGS DEM erases buildings and interpolates the missing hole, while this keeps them, for accurate tracing in OSM. |
-| ![Trapps shadowy in USGS Hillshade](tiles/usgs-hillshade-the-trapps.jpg) | ![Trapps min](https://dwd5050r2ul4y.cloudfront.net/min/19/154107/195131.jpg) | USGS Hillshade sometimes hides cliff details in completely black shadows |
-| ![Rumney low-res in USGS Hillshade](tiles/usgs-hillshade-rumney.jpg) | ![Rumney min](https://dwd5050r2ul4y.cloudfront.net/min/18/78762/95520.jpg) | This has higher resolution in some areas (but missing data in others) |
-| ![Trapps smeared in Esri World Imagery](tiles/esri-world-imagery-the-trapps-2025-11-20.jpg) | ![Trapps min](https://dwd5050r2ul4y.cloudfront.net/min/18/77055/97563.jpg) | Satellite imagery of cliffs is often skewed by the angle of the satellite camera and difficult to tell where the cliff is.  LIDAR scans from helicopters have ~1 m accuracy. |
-| ![East Marion NYS hillshade](tiles/hillshade-east-marion.jpg) | ![East Marion min](https://dwd5050r2ul4y.cloudfront.net/min/18/78384/98150.jpg) | Doesn't filter out things over water. |
+| ![Statue of Liberty removed in USGS Hillshade](public/usgs-hillshade-statue-of-liberty.jpg) | ![Statue of Liberty min](https://dwd5050r2ul4y.cloudfront.net/min/18/77154/98583.jpg) | USGS DEM erases buildings and interpolates the missing hole, while this keeps them, for accurate tracing in OSM. |
+| ![Trapps shadowy in USGS Hillshade](public/usgs-hillshade-the-trapps.jpg) | ![Trapps min](https://dwd5050r2ul4y.cloudfront.net/min/19/154107/195131.jpg) | USGS Hillshade sometimes hides cliff details in completely black shadows |
+| ![Rumney low-res in USGS Hillshade](public/usgs-hillshade-rumney.jpg) | ![Rumney min](https://dwd5050r2ul4y.cloudfront.net/min/18/78762/95520.jpg) | This has higher resolution in some areas (but missing data in others) |
+| ![Trapps smeared in Esri World Imagery](public/esri-world-imagery-the-trapps-2025-11-20.jpg) | ![Trapps min](https://dwd5050r2ul4y.cloudfront.net/min/18/77055/97563.jpg) | Satellite imagery of cliffs is often skewed by the angle of the satellite camera and difficult to tell where the cliff is.  LIDAR scans from helicopters have ~1 m accuracy. |
+| ![East Marion NYS hillshade](public/hillshade-east-marion.jpg) | ![East Marion min](https://dwd5050r2ul4y.cloudfront.net/min/18/78384/98150.jpg) | Doesn't filter out things over water. |
 
 ## Disclaimer
 
@@ -30,6 +30,10 @@ Geospatial stuff and web stuff are not my area of expertise, and this was writte
 ## Quick Start
 
 ### Local Testing
+
+To inspect tiles live in iD Editor, install Flask into the `lidar` environment and run `python local_tile_server.py`, then use `http://<lan-ip>:5000/min/{zoom}/{x}/{y}.jpg` as the custom tile URL. See [LOCAL_TESTING.md](LOCAL_TESTING.md#option-2-local-flask-server-for-id-editor).
+
+For Lambda invocation testing:
 
 #### Step 1: Install RIE locally
 
@@ -160,6 +164,7 @@ Tiles are generated in **EPSG:3857 (Web Mercator / Pseudo-Mercator)** projection
 
 ```text
 ├── lidar_tile_generator.py  # Main Lambda function
+├── local_tile_server.py     # Local Flask server for live iD testing
 ├── Dockerfile                # Container definition
 ├── docker-compose.yml        # Interactive shell setup
 ├── environment.yml           # Conda environment dependencies
