@@ -37,19 +37,26 @@ SCANNER_NAME = "check_secrets.py"
 RESERVED_NAMES = frozenset({METADATA_NAME, SCANNER_NAME})
 CONFIG_LOCK_TIMEOUT = 10.0
 
-# Git chooses hooks by name. Wrapping every documented hook name lets a hook
-# manager enable a new check in the previous directory without reinstalling;
-# a missing prior hook is a successful no-op, just as if no wrapper existed.
+# Git chooses hooks by name. Wrapping standard hooks whose absence preserves
+# Git's default behavior lets a hook manager enable a new check in the previous
+# directory without reinstalling; a missing prior hook is then a no-op, just as
+# if no wrapper existed. A present push-to-checkout hook replaces Git's default
+# worktree update, so wrap it only when an executable prior hook exists.
 GIT_HOOK_NAMES = frozenset({
     "applypatch-msg", "pre-applypatch", "post-applypatch", "pre-commit",
     "pre-merge-commit", "prepare-commit-msg", "commit-msg", "post-commit",
     "pre-rebase", "post-checkout", "post-merge", "pre-push", "pre-receive",
     "update", "proc-receive", "post-receive", "post-update",
-    "reference-transaction", "push-to-checkout", "pre-auto-gc",
+    "reference-transaction", "pre-auto-gc",
     "post-rewrite", "sendemail-validate", "fsmonitor-watchman",
     "p4-changelist", "p4-prepare-changelist", "p4-post-changelist",
     "p4-pre-submit", "post-index-change",
 })
+
+
+def _without_output_terminator(output):
+    """Drop Git's single trailing LF without trimming path whitespace."""
+    return output[:-1] if output.endswith("\n") else output
 
 
 def _git(*args, check=True):
@@ -176,8 +183,14 @@ def _unset_local_hooks_path(config_path):
 
 
 def _repo_paths():
-    top = Path(_git("rev-parse", "--show-toplevel").stdout.strip()).resolve()
-    common_raw = _git("-C", str(top), "rev-parse", "--git-common-dir").stdout.strip()
+    top = Path(
+        _without_output_terminator(
+            _git("rev-parse", "--show-toplevel").stdout
+        )
+    ).resolve()
+    common_raw = _without_output_terminator(
+        _git("-C", str(top), "rev-parse", "--git-common-dir").stdout
+    )
     common = Path(common_raw)
     if not common.is_absolute():
         common = top / common
@@ -199,9 +212,7 @@ def _configured_hooks_path():
     if result.returncode != 0:
         message = result.stderr.strip() or result.stdout.strip()
         raise RuntimeError(f"could not read core.hooksPath: {message}")
-    line = result.stdout
-    if line.endswith("\n"):
-        line = line[:-1]
+    line = _without_output_terminator(result.stdout)
     scope, separator, value = line.partition("\t")
     if not separator:
         raise RuntimeError("unexpected git config --show-scope output")
@@ -211,7 +222,9 @@ def _configured_hooks_path():
 def _effective_hooks_dir(top, configured):
     if configured is not None:
         return _absolute_hook_path(configured, top)
-    default = _git("-C", str(top), "rev-parse", "--git-path", "hooks").stdout.strip()
+    default = _without_output_terminator(
+        _git("-C", str(top), "rev-parse", "--git-path", "hooks").stdout
+    )
     return _absolute_hook_path(default, top)
 
 
@@ -244,7 +257,7 @@ def _selects_directory(raw, top, install_dir):
 def _local_hooks_path():
     result = _git("config", "--local", "--get", "core.hooksPath", check=False)
     if result.returncode == 0:
-        return result.stdout.rstrip("\n")
+        return _without_output_terminator(result.stdout)
     if result.returncode == 1:
         return None
     raise RuntimeError(result.stderr.strip() or "could not read core.hooksPath")

@@ -6,13 +6,46 @@ import pytest
 from scripts import check_secrets
 
 
-@pytest.fixture(autouse=True)
-def _isolate_git_config(monkeypatch):
-    """Keep developer global/system hooks out of temporary test repositories."""
+REPOSITORY_ENV_VARS = (
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_CONFIG",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_COUNT",
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_IMPLICIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_GRAFT_FILE",
+    "GIT_NO_REPLACE_OBJECTS",
+    "GIT_REPLACE_REF_BASE",
+    "GIT_PREFIX",
+    "GIT_SHALLOW_FILE",
+    "GIT_COMMON_DIR",
+)
+
+
+def _clear_git_environment(monkeypatch):
+    """Keep host Git config and repository selection out of test repos."""
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
     monkeypatch.setenv("GIT_CONFIG_SYSTEM", os.devnull)
-    monkeypatch.delenv("GIT_CONFIG_PARAMETERS", raising=False)
-    monkeypatch.delenv("GIT_CONFIG_COUNT", raising=False)
+    monkeypatch.delenv("CHECK_SECRETS_ALLOW", raising=False)
+    for name in REPOSITORY_ENV_VARS:
+        monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _isolate_git_config(monkeypatch):
+    _clear_git_environment(monkeypatch)
+
+
+def test_clears_inherited_scanner_and_repository_environment(monkeypatch):
+    """An enclosing commit hook must not redirect test repositories or bypass scans."""
+    for name in ("CHECK_SECRETS_ALLOW", *REPOSITORY_ENV_VARS):
+        monkeypatch.setenv(name, "inherited")
+    _clear_git_environment(monkeypatch)
+    for name in ("CHECK_SECRETS_ALLOW", *REPOSITORY_ENV_VARS):
+        assert name not in os.environ
 
 
 def _diff(added_line):
