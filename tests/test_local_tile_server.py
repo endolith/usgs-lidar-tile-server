@@ -1,5 +1,8 @@
+import logging
 import re
 import sys
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 
 def test_unsupported_grid_method_is_rejected_before_generation(
@@ -139,6 +142,81 @@ def test_dead_tile_worker_raises_instead_of_hanging(generator):
 
     assert worker._process is None
     assert worker._conn is None
+
+
+def test_worker_main_serves_result_and_logs_exception(
+    generator, monkeypatch, caplog
+):
+    """The worker loop replies normally and logs generator tracebacks."""
+    import local_tile_server
+
+    class FakeConnection:
+        def __init__(self, requests):
+            self.requests = list(requests)
+            self.sent = []
+
+        def recv(self):
+            return self.requests.pop(0)
+
+        def send(self, message):
+            self.sent.append(message)
+
+    calls = []
+
+    def generate_tile(grid_method, zoom, x, y):
+        calls.append((grid_method, zoom, x, y))
+        if len(calls) == 1:
+            return b"jpeg-bytes", "image/jpeg", 200
+        raise PermissionError("cached JPEG is unreadable")
+
+    monkeypatch.setattr(local_tile_server, "generate_tile", generate_tile)
+    conn = FakeConnection([("min", 18, 1, 1), ("min", 18, 1, 2), None])
+
+    with caplog.at_level(logging.ERROR):
+        local_tile_server._worker_main(conn)
+
+    assert conn.sent == [
+        ((b"jpeg-bytes", "image/jpeg", 200), None),
+        (None, "PermissionError: cached JPEG is unreadable"),
+    ]
+    assert "min/18/1/2" in caplog.text
+    assert "Traceback" in caplog.text
+    assert "PermissionError: cached JPEG is unreadable" in caplog.text
+
+
+def test_tile_worker_returns_tile_then_replaces_dead_process(generator):
+    """TileWorker serves through its process and recovers after a kill."""
+    import local_tile_server
+
+    cache_file = Path("min/18/987/654.jpg")
+    cache_file.parent.mkdir(parents=True, exist_ok=True)
+    cache_file.write_bytes(b"cached-jpeg")
+    worker = local_tile_server.TileWorker()
+
+    def generate_with_timeout():
+        pool = ThreadPoolExecutor(max_workers=1)
+        future = pool.submit(worker.generate, "min", 18, 987, 654)
+        try:
+            return future.result(timeout=60)
+        except BaseException:
+            worker.close()
+            raise
+        finally:
+            pool.shutdown(wait=True, cancel_futures=True)
+
+    try:
+        assert generate_with_timeout() == (b"cached-jpeg", "image/jpeg", 200)
+        first_process = worker._process
+        first_pid = first_process.pid
+        first_process.kill()
+        first_process.join(timeout=10)
+        assert not first_process.is_alive()
+
+        assert generate_with_timeout() == (b"cached-jpeg", "image/jpeg", 200)
+        assert worker._process.pid != first_pid
+    finally:
+        worker.close()
+        cache_file.unlink(missing_ok=True)
 
 
 def test_failed_tile_is_cached_briefly_before_retry(generator, monkeypatch):
