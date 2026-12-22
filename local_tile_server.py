@@ -1,8 +1,10 @@
 """Run the tile pipeline behind a local Flask server for iD Editor."""
 
 import argparse
+import atexit
 import io
 import logging
+import multiprocessing
 import os
 
 # lidar_tile_generator builds an S3 client at import time and requires
@@ -33,6 +35,88 @@ SUPPORTED_GRID_METHODS = frozenset(
     {'min', 'max', 'mean', 'idw', 'count', 'stdev'})
 
 
+def _worker_main(conn):
+    """Serve tile requests in a separate process.
+
+    A tile pipeline crash (native library fault, or the whole process being
+    killed under memory pressure) then kills only this worker, which the
+    parent reports as a tile error instead of the HTTP server disappearing.
+    """
+    while True:
+        try:
+            request = conn.recv()
+        except EOFError:
+            return
+        if request is None:
+            return
+        grid_method, zoom, x, y = request
+        try:
+            conn.send((generate_tile(grid_method, zoom, x, y), None))
+        except Exception as error:
+            conn.send((None, f"{type(error).__name__}: {error}"))
+
+
+class TileWorker:
+    """Lazily started worker process that is replaced after a hard crash."""
+
+    def __init__(self):
+        self._process = None
+        self._conn = None
+
+    def _start(self):
+        context = multiprocessing.get_context('spawn')
+        parent_conn, child_conn = context.Pipe()
+        process = context.Process(target=_worker_main, args=(child_conn,),
+                                  daemon=True)
+        process.start()
+        child_conn.close()
+        self._process = process
+        self._conn = parent_conn
+
+    def _discard(self):
+        process, self._process = self._process, None
+        self._conn = None
+        if process is not None:
+            process.join(timeout=5)
+            if process.is_alive():
+                process.kill()
+
+    def generate(self, grid_method, zoom, x, y):
+        if self._process is None or not self._process.is_alive():
+            self._discard()
+            self._start()
+        try:
+            self._conn.send((grid_method, zoom, x, y))
+            result, error = self._conn.recv()
+        except (EOFError, BrokenPipeError, ConnectionResetError, OSError) as crash:
+            # The worker died mid-request; fail this tile and let the next
+            # request start a fresh worker.
+            self._discard()
+            raise RuntimeError(
+                f"tile worker process died while generating "
+                f"{grid_method}/{zoom}/{x}/{y}") from crash
+        if error is not None:
+            raise RuntimeError(error)
+        return result
+
+    def close(self):
+        if self._conn is not None:
+            try:
+                self._conn.send(None)
+            except OSError:
+                pass
+        process, self._process = self._process, None
+        self._conn = None
+        if process is not None:
+            process.join(timeout=5)
+            if process.is_alive():
+                process.kill()
+
+
+_worker = TileWorker()
+atexit.register(_worker.close)
+
+
 def send_static_file(filename):
     response = send_from_directory(STATIC_DIR, filename)
     response.headers['Cache-Control'] = 'no-store'
@@ -60,7 +144,7 @@ def serve_tile(grid_method, zoom, x, y):
             headers=LOCAL_ERROR_HEADERS,
         )
 
-    tile_data, content_type, status_code = generate_tile(
+    tile_data, content_type, status_code = _worker.generate(
         grid_method, zoom, x, y)
 
     if tile_data is None:
@@ -118,6 +202,8 @@ def main():
     ssl_context = (args.cert, args.key) if args.cert else None
     # The generator publishes cached JPEGs non-atomically, so threaded Flask
     # requests could serve a partially written image to another request.
+    # Tile generation runs in one worker process for the same reason: it keeps
+    # the pipeline's memory footprint and any native crash out of the server.
     app.run(host=args.host, port=args.port, ssl_context=ssl_context,
             threaded=False)
 
