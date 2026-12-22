@@ -199,9 +199,13 @@ MIN_DSM_CELLS_PER_TILE = 32
 # Equal-area CRS for ground densities and polygon areas. Web Mercator
 # (EPSG:3857) inflates area by 1/cos²(latitude).
 EQUAL_AREA_CRS = "EPSG:6933"
+# Metres per pixel at the equator on a 256-px slippy-map tile at zoom 0.
+EQUATOR_M_PER_PX = 156543.03392
 # Version prefix for local/Lambda tile, DSM and point-cloud caches so tiles
 # built with older resolution rules are not reused. S3 tile keys remain at the
 # unprefixed URL path because the CloudFront S3 origin maps requests directly.
+# Bumping this therefore clears only local caches; purge S3 tiles and
+# invalidate CloudFront as described in DEPLOYMENT.md.
 RESOLUTION_SCHEME = "v2"
 
 # Common headers for tile responses
@@ -819,6 +823,16 @@ def density_cell_m(density_pts_m2):
     return math.sqrt(DENSITY_POINTS_PER_CELL / float(density_pts_m2))
 
 
+def max_zoom_for_density(density_pts_m2, center_lat):
+    """Deepest zoom whose 256-px ground sample still covers a density cell."""
+    if density_pts_m2 <= 0:
+        return MIN_TILE_ZOOM
+    cos_lat = max(math.cos(math.radians(center_lat)), 1e-6)
+    gsd_limit = EQUATOR_M_PER_PX * cos_lat / density_cell_m(density_pts_m2)
+    max_zoom = math.floor(math.log2(gsd_limit))
+    return int(min(max(max_zoom, MIN_TILE_ZOOM), MAX_TILE_ZOOM))
+
+
 def tile_density_pts_m2(zoom, x, y, intersecting_polys):
     """Estimate ground point density covering the unexpanded tile, pts/m².
 
@@ -1043,10 +1057,13 @@ def get_3dep_data(zoom, x, y, grid_method, tile_logger):
 
     # Choose the DSM cell and EPT octree spacing from the tile span and the
     # density of the datasets covering this tile.
+    center_lat = tile_center_latitude(x, y, zoom)
     tile_density = tile_density_pts_m2(zoom, x, y, intersecting_polys)
+    max_zoom = max_zoom_for_density(tile_density, center_lat)
     dsm_resolution_m, pointcloud_resolution = dsm_and_ept_resolution_m(
         x, y, zoom, tile_density)
     tile_logger.info(f"Tile density={tile_density:.2f} pts/m2, "
+                     f"max zoom={max_zoom}, "
                      f"DSM cell={dsm_resolution_m:.3f} m, "
                      f"EPT resolution={pointcloud_resolution:.3f} m")
 
@@ -1261,6 +1278,7 @@ def get_3dep_data(zoom, x, y, grid_method, tile_logger):
     metadata = {
         "sources": source_info,
         "density_pts_m2": round(tile_density, 1),
+        "max_zoom": max_zoom,
         "z_range": [z_min, z_max],
         "z_median": z_median,
         "grid_method": grid_method
@@ -1410,7 +1428,8 @@ def get_tile_filename(grid_method, zoom, x, y):
     return f'{base_path}/{RESOLUTION_SCHEME}/{grid_method}/{zoom}/{x}/{y}.jpg'
 
 
-def save_tile_jpg(high_pass_dsm, zoom, x, y, grid_method, tile_logger, tile_size=256):
+def save_tile_jpg(high_pass_dsm, zoom, x, y, grid_method, tile_logger,
+                  tile_size=256, destination=None):
     tile_logger.info("save_tile_jpg started")
 
     # The DSM data shape should now be consistent with the tile boundary
@@ -1429,7 +1448,7 @@ def save_tile_jpg(high_pass_dsm, zoom, x, y, grid_method, tile_logger, tile_size
         fig.subplots_adjust(left=0, right=1, top=1,
                             bottom=0, wspace=0, hspace=0)
 
-    tile_filename = get_tile_filename(grid_method, zoom, x, y)
+    tile_filename = destination or get_tile_filename(grid_method, zoom, x, y)
 
     # Ensure the directory structure exists
     os.makedirs(os.path.dirname(tile_filename), exist_ok=True)
@@ -1455,10 +1474,10 @@ def save_tile_jpg(high_pass_dsm, zoom, x, y, grid_method, tile_logger, tile_size
     return tile_filename
 
 
-def generate_tile(grid_method, zoom, x, y):
+def _generate_tile(grid_method, zoom, x, y):
     """
-    Generate a tile for the given parameters.
-    Returns the tile data as bytes or None if no data available.
+    Generate a tile and report whether its full metadata is embedded.
+    Returns (tile_data, content_type, status_code, metadata_embedded).
     """
     # Create a logger with tile context so every message includes zoom/x/y
     tile_id = f"{zoom}/{x}/{y}"
@@ -1475,7 +1494,8 @@ def generate_tile(grid_method, zoom, x, y):
     if zoom < MIN_TILE_ZOOM or zoom > MAX_TILE_ZOOM:
         return (None,
                 f"Zoom level not supported (use {MIN_TILE_ZOOM}-{MAX_TILE_ZOOM})",
-                400)
+                400,
+                True)
 
     tile_filename = get_tile_filename(grid_method, zoom, x, y)
     tile_logger.info(f"Checking for existing tile: {tile_filename}")
@@ -1483,7 +1503,7 @@ def generate_tile(grid_method, zoom, x, y):
     if os.path.exists(tile_filename):
         tile_logger.info("Using existing tile from cache")
         with open(tile_filename, 'rb') as f:
-            return f.read(), 'image/jpeg', 200
+            return f.read(), 'image/jpeg', 200, True
 
     # Process tile directly
     tile_logger.info("No existing tile, fetching LIDAR data")
@@ -1492,34 +1512,65 @@ def generate_tile(grid_method, zoom, x, y):
     # Check if we got any data
     if dsm is None or dsm.size == 0:
         tile_logger.warning("No data available for this tile")
-        return None, "NO_DATA", 200
+        return None, "NO_DATA", 200, True
 
     # Check if the DSM has valid data (not all NaN or masked)
     if hasattr(dsm, 'mask') and dsm.mask.all():
         tile_logger.error("DSM is entirely masked (no valid data)")
-        return None, "NO_DATA", 200
+        return None, "NO_DATA", 200, True
 
     # Check if all values are NaN
     if np.all(np.isnan(dsm)):
         tile_logger.error("DSM contains only NaN values")
-        return None, "NO_DATA", 200
+        return None, "NO_DATA", 200, True
 
     tile_logger.info("Processing image")
     with timed("Image processing", tile_logger):
         high_pass_dsm = process_dsm(dsm, grid_method, zoom, x, y, tile_logger, dsm_resolution_m)
 
-    with timed("Tile save", tile_logger):
-        tile_filename = save_tile_jpg(high_pass_dsm, zoom, x, y, grid_method, tile_logger, 256)
+    # Keep the rendered tile at a draft path until metadata is embedded. Only
+    # complete tiles may occupy the cache path, because a cache hit assumes
+    # the metadata has already been written.
+    draft_filename = f"{tile_filename}.{uuid.uuid4().hex}.draft.jpg"
+    try:
+        with timed("Tile save", tile_logger):
+            save_tile_jpg(high_pass_dsm, zoom, x, y, grid_method, tile_logger,
+                          256, destination=draft_filename)
 
-    # -------------------------------------------------------------------
-    # Embed metadata into the generated JPEG
-    # -------------------------------------------------------------------
-    with timed("Metadata embedding", tile_logger):
-        embed_metadata_jpg(tile_filename, meta_dict, tile_logger)
+        # -------------------------------------------------------------------
+        # Embed metadata into the generated JPEG
+        # -------------------------------------------------------------------
+        with timed("Metadata embedding", tile_logger):
+            metadata_embedded = embed_metadata_jpg(
+                draft_filename, meta_dict, tile_logger)
 
-    # Read the generated tile
-    with open(tile_filename, 'rb') as f:
-        return f.read(), 'image/jpeg', 200
+        # Read the generated tile while it is still available even when
+        # metadata embedding failed.
+        with open(draft_filename, 'rb') as f:
+            tile_data = f.read()
+
+        if metadata_embedded:
+            os.replace(draft_filename, tile_filename)
+            tile_logger.info(f"Tile saved as {tile_filename}")
+        else:
+            tile_logger.warning(
+                "Serving tile without caching it because EXIF metadata "
+                "could not be embedded")
+    finally:
+        if os.path.exists(draft_filename):
+            os.remove(draft_filename)
+
+    return tile_data, 'image/jpeg', 200, metadata_embedded
+
+
+def generate_tile(grid_method, zoom, x, y):
+    """
+    Generate a tile for the given parameters.
+    Returns the tile data as bytes or None if no data available.
+    """
+    tile_data, content_type, status_code, _ = _generate_tile(
+        grid_method, zoom, x, y)
+    return tile_data, content_type, status_code
 
 
 def tile_exists_in_s3(key):
@@ -1663,8 +1714,8 @@ def lambda_handler(event, context):
         # Generate the tile
         logger.info("Starting tile generation")
         with timed("Tile generation", logger):
-            tile_data, content_type, status_code = generate_tile(
-                grid_method, zoom, x, y)
+            tile_data, content_type, status_code, metadata_embedded = (
+                _generate_tile(grid_method, zoom, x, y))
 
         if tile_data is None:
             # Check if this is a "no data" case
@@ -1680,13 +1731,19 @@ def lambda_handler(event, context):
                     }
                 }
 
-        # Save tile to S3 for future requests
-        tile_key = f"{grid_method}/{zoom}/{x}/{y}.jpg"
-        if save_tile_to_s3(tile_data, tile_key):
-            logger.info(f"Lambda: Saved tile {tile_key} to S3")
+        # Save tile to S3 for future requests. A tile without complete
+        # metadata must not create the immutable first S3 object.
+        if metadata_embedded:
+            tile_key = f"{grid_method}/{zoom}/{x}/{y}.jpg"
+            if save_tile_to_s3(tile_data, tile_key):
+                logger.info(f"Lambda: Saved tile {tile_key} to S3")
+            else:
+                logger.info(
+                    f"Lambda: Tile {tile_key} already exists in S3; skipped overwrite")
         else:
-            logger.info(
-                f"Lambda: Tile {tile_key} already exists in S3; skipped overwrite")
+            logger.warning(
+                "Lambda: Skipping S3 upload because EXIF metadata could "
+                "not be embedded")
 
         # Return the tile as base64 encoded data
         return {
@@ -1718,7 +1775,11 @@ def lambda_handler(event, context):
 
 
 def embed_metadata_jpg(jpg_path: str, metadata: dict, tile_logger):
-    """Embed simplified human-readable metadata into EXIF only (no XMP)."""
+    """Embed simplified human-readable metadata into EXIF only (no XMP).
+
+    Returns True when metadata was written and False when embedding failed
+    recoverably (leaving the original JPEG intact).
+    """
 
     # Required configuration errors must fail the request rather than being
     # treated as a recoverable metadata problem.
@@ -1754,6 +1815,7 @@ def embed_metadata_jpg(jpg_path: str, metadata: dict, tile_logger):
     details_lines = [
         f"- GDAL Method: {metadata['grid_method']}",
         f"- Avg Density: {metadata['density_pts_m2']} pts/m2",
+        f"- Max Zoom: {metadata['max_zoom']}",
     ]
     # Format elevation statistics with consistent sign display
     # All values can be positive or negative (relative to sea level)
@@ -1824,9 +1886,11 @@ def embed_metadata_jpg(jpg_path: str, metadata: dict, tile_logger):
         piexif.insert(piexif.dump(exif_dict), jpg_path, temp_jpg_path)
         os.replace(temp_jpg_path, jpg_path)
         tile_logger.debug("EXIF metadata written")
+        return True
     except (KeyError, TypeError, ValueError, struct.error, OSError) as e:
         # Metadata is useful but should never prevent serving a valid tile.
         tile_logger.warning(f"Could not embed EXIF metadata: {e}")
+        return False
     finally:
         if os.path.exists(temp_jpg_path):
             os.remove(temp_jpg_path)

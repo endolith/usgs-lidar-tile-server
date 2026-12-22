@@ -73,6 +73,28 @@ def test_density_cell_m_holds_two_returns_per_cell(
         assert cell_m == pytest.approx(expected_cell_m)
 
 
+@pytest.mark.parametrize(
+    ("density_pts_m2", "latitude", "expected_zoom"),
+    [
+        (0, 41.7, 0),
+        (1e-12, 41.7, 0),
+        (6.16, 43.80, 17),
+        (19.58, 41.74, 18),
+        (70.41, 37.77, 19),
+        (150.0, 37.77, 20),
+        (600.0, 37.77, 21),
+        (1e6, 37.77, 22),
+    ],
+)
+def test_max_zoom_for_density_scales_with_density_and_clamps(
+    generator, density_pts_m2, latitude, expected_zoom
+):
+    assert (
+        generator.max_zoom_for_density(density_pts_m2, latitude)
+        == expected_zoom
+    )
+
+
 def test_tile_density_sums_overlapping_dataset_densities(generator):
     import mercantile
 
@@ -516,7 +538,7 @@ def test_lambda_handler_rejects_unknown_grid_method_before_parsing_coords(
     monkeypatch.setenv("CLOUDFRONT_DOMAIN", "example.cloudfront.net")
     monkeypatch.setattr(
         generator,
-        "generate_tile",
+        "_generate_tile",
         lambda *args: pytest.fail("invalid grid method must not generate a tile"),
     )
 
@@ -547,7 +569,7 @@ def test_lambda_handler_redirects_out_of_coverage_before_generation(
     monkeypatch.setenv("CLOUDFRONT_DOMAIN", "example.cloudfront.net")
     monkeypatch.setattr(
         generator,
-        "generate_tile",
+        "_generate_tile",
         lambda *args: pytest.fail("out-of-coverage tile must not generate"),
     )
 
@@ -657,8 +679,8 @@ def test_lambda_handler_returns_tile_when_s3_overwrite_is_skipped(
     monkeypatch.setenv("CLOUDFRONT_DOMAIN", "example.cloudfront.net")
     monkeypatch.setattr(
         generator,
-        "generate_tile",
-        lambda *args: (b"fresh tile", "image/jpeg", 200),
+        "_generate_tile",
+        lambda *args: (b"fresh tile", "image/jpeg", 200, True),
     )
     monkeypatch.setattr(generator, "save_tile_to_s3", lambda *args: False)
     logger = logging.getLogger("test-lambda-s3-skip")
@@ -671,6 +693,31 @@ def test_lambda_handler_returns_tile_when_s3_overwrite_is_skipped(
     assert response["statusCode"] == 200
     assert base64.b64decode(response["body"]) == b"fresh tile"
     assert "already exists in S3; skipped overwrite" in caplog.text
+
+
+def test_lambda_handler_skips_s3_upload_for_tile_without_metadata(
+    generator, monkeypatch
+):
+    """A served tile with incomplete EXIF must not become an immutable S3 object."""
+    monkeypatch.setenv("CLOUDFRONT_DOMAIN", "example.cloudfront.net")
+    monkeypatch.setattr(
+        generator,
+        "_generate_tile",
+        lambda *args: (b"unembedded tile", "image/jpeg", 200, False),
+    )
+    monkeypatch.setattr(
+        generator,
+        "save_tile_to_s3",
+        lambda *args: pytest.fail("incomplete tile must not be uploaded to S3"),
+    )
+
+    response = generator.lambda_handler(
+        event_from_url("/min/18/77154/98583.jpg"), None
+    )
+
+    assert response["statusCode"] == 200
+    assert response["headers"]["Content-Type"] == "image/jpeg"
+    assert base64.b64decode(response["body"]) == b"unembedded tile"
 
 
 def test_save_tile_to_s3_creates_new_key_without_overwriting(
@@ -796,6 +843,7 @@ def _metadata_with_sources(source_count):
         "z_range": (10.0, 20.0),
         "grid_method": "min",
         "density_pts_m2": 2.5,
+        "max_zoom": 18,
         "z_median": 15.0,
     }
 
@@ -807,10 +855,11 @@ def test_embed_metadata_jpg_caps_sources_and_keeps_details(
     Image.new("RGB", (16, 16), (10, 20, 30)).save(jpg_path, format="JPEG")
     metadata = _metadata_with_sources(400)
 
-    generator.embed_metadata_jpg(
+    metadata_embedded = generator.embed_metadata_jpg(
         str(jpg_path), metadata, logging.getLogger("test-exif-cap")
     )
 
+    assert metadata_embedded is True
     exif = piexif.load(str(jpg_path))
     raw_comment = exif["Exif"][piexif.ExifIFD.UserComment]
     assert raw_comment.startswith(b"UNICODE\x00")
@@ -832,6 +881,7 @@ def test_embed_metadata_jpg_caps_sources_and_keeps_details(
     assert "\n\nDetails:\n- GDAL Method: min" in comment
     assert "- Elevation Range: +10m to +20m" in comment
     assert "- Median Elevation: +15m" in comment
+    assert "- Max Zoom: 18" in comment
     assert list(tmp_path.glob("tile.jpg.*.tmp.jpg")) == []
 
 
@@ -849,10 +899,11 @@ def test_embed_metadata_jpg_keeps_tile_when_piexif_insert_fails(
     logger = logging.getLogger("test-exif-failure")
 
     with caplog.at_level(logging.WARNING, logger=logger.name):
-        generator.embed_metadata_jpg(
+        metadata_embedded = generator.embed_metadata_jpg(
             str(jpg_path), _metadata_with_sources(1), logger
         )
 
+    assert metadata_embedded is False
     assert jpg_path.read_bytes() == original
     assert "Could not embed EXIF metadata: exif segment too large" in (
         caplog.text
@@ -877,10 +928,11 @@ def test_embed_metadata_jpg_preserves_original_when_temp_write_fails(
     logger = logging.getLogger("test-exif-partial-failure")
 
     with caplog.at_level(logging.WARNING, logger=logger.name):
-        generator.embed_metadata_jpg(
+        metadata_embedded = generator.embed_metadata_jpg(
             str(jpg_path), _metadata_with_sources(1), logger
         )
 
+    assert metadata_embedded is False
     assert jpg_path.read_bytes() == original
     assert list(tmp_path.glob("tile.jpg.*.tmp.jpg")) == []
     assert "Could not embed EXIF metadata: no space left" in caplog.text
@@ -961,3 +1013,53 @@ def test_save_tile_jpg_preserves_existing_tile_on_render_failure(
 
     assert cache_path.read_bytes() == b"original tile"
     assert list(cache_path.parent.glob("98583.jpg.*.tmp.jpg")) == []
+
+
+@pytest.mark.parametrize("metadata_embedded", [True, False])
+def test_generate_tile_only_publishes_cache_after_metadata(
+    generator, monkeypatch, tmp_path, metadata_embedded
+):
+    """A tile without EXIF metadata is served but never occupies the cache path."""
+    monkeypatch.chdir(tmp_path)
+    fetches = []
+
+    def fake_get_3dep_data(*args):
+        fetches.append(args)
+        return np.zeros((8, 8)), _metadata_with_sources(1), 1.0
+
+    def fake_save_tile_jpg(
+        high_pass_dsm,
+        zoom,
+        x,
+        y,
+        grid_method,
+        tile_logger,
+        tile_size=256,
+        destination=None,
+    ):
+        assert destination is not None
+        Path(destination).parent.mkdir(parents=True, exist_ok=True)
+        Path(destination).write_bytes(b"rendered jpeg")
+        return destination
+
+    monkeypatch.setattr(generator, "get_3dep_data", fake_get_3dep_data)
+    monkeypatch.setattr(generator, "process_dsm", lambda dsm, *args: dsm)
+    monkeypatch.setattr(generator, "save_tile_jpg", fake_save_tile_jpg)
+    monkeypatch.setattr(
+        generator,
+        "embed_metadata_jpg",
+        lambda *args: metadata_embedded,
+    )
+
+    result = generator._generate_tile("min", 18, 77154, 98583)
+
+    assert result == (b"rendered jpeg", "image/jpeg", 200, metadata_embedded)
+    cache_path = tmp_path / "v2/min/18/77154/98583.jpg"
+    assert cache_path.exists() is metadata_embedded
+    assert list(cache_path.parent.glob("98583.jpg.*.draft.jpg")) == []
+    assert list(cache_path.parent.glob("98583.jpg.*.tmp.jpg")) == []
+
+    retry_result = generator._generate_tile("min", 18, 77154, 98583)
+
+    assert retry_result == result
+    assert len(fetches) == (1 if metadata_embedded else 2)
