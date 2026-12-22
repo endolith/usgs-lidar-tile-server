@@ -9,6 +9,9 @@ dependencies:
   - pyproj
   - shapely
   - numpy
+  # The conda-forge MKL build of numpy crashed inside numpy.dot on Windows
+  # (0xc06d007f), which killed the local tile server while rendering (#109).
+  - libblas=*=*openblas
   - scipy
   - requests
   - matplotlib-base
