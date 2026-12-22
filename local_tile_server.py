@@ -59,6 +59,9 @@ def _worker_main(conn):
         try:
             conn.send((generate_tile(grid_method, zoom, x, y), None))
         except Exception as error:
+            logger.error(
+                "Tile generation failed for %s/%s/%s/%s",
+                grid_method, zoom, x, y, exc_info=True)
             conn.send((None, f"{type(error).__name__}: {error}"))
 
 
@@ -163,9 +166,11 @@ def serve_tile(grid_method, zoom, x, y):
         tile_data, content_type, status_code = _worker.generate(
             grid_method, zoom, x, y)
     except Exception:
-        _failures[key] = now + FAILURE_CACHE_SECONDS
+        failed_at = time.monotonic()
+        _failures[key] = failed_at + FAILURE_CACHE_SECONDS
         if len(_failures) > 500:
-            for expired in [k for k, until in _failures.items() if until <= now]:
+            for expired in [k for k, until in _failures.items()
+                            if until <= failed_at]:
                 del _failures[expired]
         raise
 

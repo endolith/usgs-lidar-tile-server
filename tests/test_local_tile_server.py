@@ -30,6 +30,7 @@ def test_generator_exceptions_return_local_error_response(
         raise PermissionError("cached JPEG is unreadable")
 
     monkeypatch.setattr(local_tile_server._worker, "generate", fail_generation)
+    monkeypatch.setattr(local_tile_server, "_failures", {})
     client = local_tile_server.app.test_client()
 
     response = client.get("/min/18/1/1.jpg")
@@ -144,22 +145,27 @@ def test_failed_tile_is_cached_briefly_before_retry(generator, monkeypatch):
     import local_tile_server
 
     calls = []
+    now = [1000.0]
 
     def fail_generation(*args, **kwargs):
         calls.append(args)
+        now[0] += local_tile_server.FAILURE_CACHE_SECONDS + 5
         raise RuntimeError("boom")
 
     monkeypatch.setattr(local_tile_server._worker, "generate", fail_generation)
-    local_tile_server._failures.clear()
-    now = [1000.0]
+    monkeypatch.setattr(local_tile_server, "_failures", {})
     monkeypatch.setattr(local_tile_server.time, "monotonic", lambda: now[0])
     client = local_tile_server.app.test_client()
 
     assert client.get("/min/18/2/2.jpg").status_code == 500
+    assert now[0] == 1065.0
     assert client.get("/min/18/2/2.jpg").status_code == 500
     assert len(calls) == 1
 
-    now[0] += local_tile_server.FAILURE_CACHE_SECONDS + 1
+    # The hold starts when generation fails, not when it began.
+    now[0] = 1124.0
+    assert client.get("/min/18/2/2.jpg").status_code == 500
+    assert len(calls) == 1
+    now[0] = 1126.0
     assert client.get("/min/18/2/2.jpg").status_code == 500
     assert len(calls) == 2
-    local_tile_server._failures.clear()
