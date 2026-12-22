@@ -5,17 +5,36 @@ echo ========================================
 
 echo.
 echo Step 1: Getting git commit hash for version...
-REM Get the current git commit hash to use as version identifier
-for /f "tokens=*" %%i in ('git rev-parse --short HEAD') do set GIT_COMMIT=%%i
-echo Using git commit: %GIT_COMMIT%
+REM Record the short commit, plus a -dirty suffix for uncommitted changes, so tile
+REM metadata matches the source that actually went into the image.
+set "SERVER_VERSION="
+git rev-parse --short HEAD >nul 2>&1
+if errorlevel 1 (
+    echo ERROR: git rev-parse --short HEAD failed. Run this helper from a Git checkout with at least one commit.
+    exit /b 1
+)
+for /f "tokens=*" %%i in ('git rev-parse --short HEAD') do set "SERVER_VERSION=%%i"
+if not defined SERVER_VERSION (
+    echo ERROR: git rev-parse --short HEAD returned no commit hash.
+    exit /b 1
+)
+set "GIT_DIRTY="
+git status --porcelain >nul 2>&1
+if errorlevel 1 (
+    echo ERROR: git status --porcelain failed. Cannot determine whether the checkout is clean.
+    exit /b 1
+)
+for /f "tokens=*" %%i in ('git status --porcelain') do set "GIT_DIRTY=1"
+if defined GIT_DIRTY set "SERVER_VERSION=%SERVER_VERSION%-dirty"
+echo Using SERVER_VERSION: %SERVER_VERSION%
 
 echo.
 echo Step 2: Building Docker image...
 REM --platform linux/amd64 required because mercantile/geopandas only support x86_64 (GDAL/PDAL support ARM64 but Python wrappers don't)
 REM --provenance=false tells Docker not to add extra metadata that Lambda doesn't like
 REM -t lidar-tile-generator tags the image with our name
-REM --build-arg SERVER_VERSION=%GIT_COMMIT% passes the git commit hash as build argument
-docker build --platform linux/amd64 --provenance=false --build-arg SERVER_VERSION=%GIT_COMMIT% -t lidar-tile-generator .
+REM --build-arg SERVER_VERSION passes the commit (and -dirty suffix) as build argument
+docker build --platform linux/amd64 --provenance=false --build-arg SERVER_VERSION=%SERVER_VERSION% -t lidar-tile-generator .
 
 echo.
 echo Step 3: Logging into ECR...

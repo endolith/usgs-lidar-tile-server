@@ -211,10 +211,10 @@ docker run -d --name lidar-tile-generator-container -v "$env:USERPROFILE\.aws-la
 
 - Replace the placeholder values with your actual values
 - `AWS_SESSION_TOKEN` is needed only when using temporary credentials; clearing it first prevents a stale token from breaking long-term keys
-- `S3_BUCKET_NAME` must be a separate test bucket, not `endolith-usgs-lidar-tiles`, with credentials that cannot write to the production bucket; local tests write generated tiles there. The container command forwards the same `S3_BUCKET_NAME` value that `test_lambda_local.py` checks, and `test_lambda_local.py` refuses a missing or production bucket. The handler also refuses to start if `S3_BUCKET_NAME` is missing.
+- `S3_BUCKET_NAME` must be a separate test bucket, not `endolith-usgs-lidar-tiles`, with credentials that cannot write to the production bucket; local tests write generated tiles there. The container command forwards the same `S3_BUCKET_NAME` value that `test_lambda_local.py` checks; `test_lambda_local.py` refuses a missing or production bucket and inspects the container publishing TCP port 9000 on `localhost` so it fails when the container uses a different bucket or publishes the port only on another host address. It invokes the Lambda inside that verified container with `docker exec`, rather than through the host port. The handler also refuses to start if `S3_BUCKET_NAME` is missing.
 - The conda environment requires environment variables for AWS credentials (file mounting and AWS_PROFILE don't work)
 - The Lambda function requires AWS credentials to access S3 for tile caching
-- On Windows, `.\test_lambda.bat` runs the build, container replacement, test, and log display using the `lidar` conda environment; it verifies `S3_BUCKET_NAME` before stopping an existing container, forwards the long-term AWS credentials, `CLOUDFRONT_DOMAIN`, and `S3_BUCKET_NAME`, and does not forward `AWS_SESSION_TOKEN` (use the manual `docker run` command above for temporary credentials)
+- On Windows, `.\test_lambda.bat` runs the build, container replacement, test, and log display using the `lidar` conda environment; it verifies `S3_BUCKET_NAME` before stopping an existing container, forwards the long-term AWS credentials, `CLOUDFRONT_DOMAIN`, and `S3_BUCKET_NAME` by name so their values are not expanded into Docker's process arguments, forwards `AWS_SESSION_TOKEN` when set (and clears a stale token when unset), and stops with a nonzero exit status if the Git metadata lookup, build, container start, or smoke test fails
 
 #### Step 4: Test the Lambda function
 
@@ -224,7 +224,7 @@ python test_lambda_local.py
 
 This tests the **exact same Lambda function** that will run on AWS, using the Runtime Interface Emulator.
 
-**Note**: Pass AWS credentials as environment variables for S3 access (see Step 3). The function will generate tiles and save them to S3 for caching. `test_lambda_local.py` refuses to run unless `S3_BUCKET_NAME` is set to a separate test bucket. Start the container with the same `S3_BUCKET_NAME` so the Lambda writes to the expected test bucket.
+**Note**: Pass AWS credentials as environment variables for S3 access (see Step 3). The function will generate tiles and save them to S3 for caching. `test_lambda_local.py` refuses to run unless `S3_BUCKET_NAME` is set to a separate test bucket, and it inspects the container publishing TCP port 9000 on `localhost` to confirm it uses that same bucket. It then invokes the Lambda inside that verified container with `docker exec`, so replacing the container cannot redirect requests to an unverified one.
 
 ### Run the Lambda Service with Compose
 
@@ -385,7 +385,7 @@ conda run --no-capture-output -n lidar python -m awslambdaric lidar_tile_generat
 
 (the `--no-capture-output` flag) the logs stream directly to the AWS Lambda Runtime Interface Emulator and end up in `docker logs`.
 
-The supplied `test_lambda.bat` Windows helper shows the full container logs after each test so you can review timing and any other diagnostic information.
+The supplied `test_lambda.bat` Windows helper shows the full container logs after testing, including when the tests fail, so you can review timing and diagnostic information.
 
 If you want real-time streaming logs instead, start the container interactively. Set the AWS/CloudFront and `S3_BUCKET_NAME` environment variables from Step 3 in your shell first; the bare `-e` flags forward them to the container:
 
@@ -473,7 +473,7 @@ Use a separate test bucket for `S3_BUCKET_NAME` and credentials that cannot writ
 
 - Set `S3_BUCKET_NAME` to a separate test bucket and make sure it is set in the shell before starting the container and running the test script
 - Do not use `endolith-usgs-lidar-tiles`; local tests write generated tiles to this bucket
-- Start the container with the same `S3_BUCKET_NAME` and restart it after changing the variable so the Lambda uses the new test bucket
+- The script inspects the container publishing TCP port 9000 on `localhost` and rejects one whose `S3_BUCKET_NAME` is missing or differs from the shell's value, or whose port is bound only to another host address; remove and restart it with the same `S3_BUCKET_NAME` and `-p 9000:8080` using the Step 3 `docker run` command before retrying
 
 ### PDAL Warnings
 
@@ -529,9 +529,7 @@ docker-compose run shell
    docker build --platform linux/amd64 --provenance=false --build-arg "SERVER_VERSION=$SERVER_VERSION" -t lidar-tile-generator .
    ```
 
-   On Windows, `.\test_lambda.bat` builds the image with the current short commit, replaces the old container, and runs the local test in one step when the environment variables from Step 3 are set.
-
-   The Bash rebuild command appends `-dirty` while edits are uncommitted; `.\test_lambda.bat` uses the short commit without that suffix. Commit changes and rebuild from a clean tree for release or verification.
+   On Windows, `.\test_lambda.bat` builds the image using the same short-commit-plus-`-dirty` value, replaces the old container, and runs the local test in one step when the environment variables from Step 3 are set. It stops with a nonzero exit status if the Git metadata lookup, build, or container start fails; if the smoke test fails, it displays the container logs and exits with the test's nonzero status. Commit changes and rebuild from a clean tree for release or verification.
 4. **Test again**: Run the `docker rm` and `docker run` commands from the RIE step above so the rebuilt image replaces the old container on port 9000, then run `python test_lambda_local.py` (or rerun `.\test_lambda.bat` on Windows)
 5. **Debug**: `docker-compose run shell` for interactive debugging
 
