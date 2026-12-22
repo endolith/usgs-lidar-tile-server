@@ -6,6 +6,7 @@ import io
 import logging
 import multiprocessing
 import os
+import time
 
 # lidar_tile_generator builds an S3 client at import time and requires
 # SERVER_VERSION when embedding EXIF metadata. Default both before importing it
@@ -33,6 +34,11 @@ LOCAL_ERROR_HEADERS = {**ERROR_HEADERS, 'Cache-Control': 'no-store'}
 # Keep in sync with the grid methods exercised by lidar_tile_generator's CLI.
 SUPPORTED_GRID_METHODS = frozenset(
     {'min', 'max', 'mean', 'idw', 'count', 'stdev'})
+
+# iD Editor retries a tile that errored almost immediately; remember failures
+# briefly so repeated requests fail fast instead of re-running the pipeline.
+FAILURE_CACHE_SECONDS = 60
+_failures = {}
 
 
 def _worker_main(conn):
@@ -144,8 +150,24 @@ def serve_tile(grid_method, zoom, x, y):
             headers=LOCAL_ERROR_HEADERS,
         )
 
-    tile_data, content_type, status_code = _worker.generate(
-        grid_method, zoom, x, y)
+    key = (grid_method, zoom, x, y)
+    now = time.monotonic()
+    if _failures.get(key, 0) > now:
+        return Response(
+            "Internal server error.",
+            status=500,
+            mimetype='text/plain',
+            headers=LOCAL_ERROR_HEADERS,
+        )
+    try:
+        tile_data, content_type, status_code = _worker.generate(
+            grid_method, zoom, x, y)
+    except Exception:
+        _failures[key] = now + FAILURE_CACHE_SECONDS
+        if len(_failures) > 500:
+            for expired in [k for k, until in _failures.items() if until <= now]:
+                del _failures[expired]
+        raise
 
     if tile_data is None:
         if content_type == 'NO_DATA':
