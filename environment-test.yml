@@ -17,4 +17,5 @@ dependencies:
   - python-pdal
   - piexif
   - flask
+  - pyyaml
   - pytest
