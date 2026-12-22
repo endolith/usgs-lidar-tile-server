@@ -10,7 +10,7 @@ def test_unsupported_grid_method_is_rejected_before_generation(
     def fail_if_called(*args, **kwargs):
         raise AssertionError("generate_tile should not run for an invalid method")
 
-    monkeypatch.setattr(local_tile_server, "generate_tile", fail_if_called)
+    monkeypatch.setattr(local_tile_server._worker, "generate", fail_if_called)
     client = local_tile_server.app.test_client()
 
     response = client.get("/bogus/18/1/1.jpg")
@@ -29,7 +29,7 @@ def test_generator_exceptions_return_local_error_response(
     def fail_generation(*args, **kwargs):
         raise PermissionError("cached JPEG is unreadable")
 
-    monkeypatch.setattr(local_tile_server, "generate_tile", fail_generation)
+    monkeypatch.setattr(local_tile_server._worker, "generate", fail_generation)
     client = local_tile_server.app.test_client()
 
     response = client.get("/min/18/1/1.jpg")
@@ -102,3 +102,39 @@ def test_local_server_disables_threading(generator, monkeypatch):
     local_tile_server.main()
 
     assert captured["threaded"] is False
+
+
+def test_dead_tile_worker_raises_instead_of_hanging(generator):
+    """A killed worker must surface as an error and leave the server able to restart it."""
+    import local_tile_server
+
+    class DeadPipe:
+        def send(self, *args):
+            pass
+
+        def recv(self):
+            raise EOFError
+
+    class RunningProcess:
+        def is_alive(self):
+            return True
+
+        def join(self, timeout=None):
+            pass
+
+        def kill(self):
+            pass
+
+    worker = local_tile_server.TileWorker()
+    worker._process = RunningProcess()
+    worker._conn = DeadPipe()
+
+    try:
+        worker.generate("min", 18, 1, 1)
+    except RuntimeError as error:
+        assert "tile worker process died" in str(error)
+    else:
+        raise AssertionError("expected RuntimeError")
+
+    assert worker._process is None
+    assert worker._conn is None
