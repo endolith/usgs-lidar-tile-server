@@ -72,10 +72,172 @@ import json
 import logging
 import os
 import pickle
+import shutil
+import stat
 import sys
+import tempfile
 import time
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+
+# Matplotlib needs writable config and fontconfig cache directories. In
+# serverless environments $HOME is often missing or read-only, so matplotlib
+# falls back to a random temp dir (warning, issue #39) and fontconfig logs
+# "No writable cache directories" (issue #40). Point both at a directory we
+# control, without overriding values the environment already set.
+def _private_cache_root():
+    """A per-user cache dir in the temp dir that others cannot pre-own.
+
+    The OS temp dir is world-writable, so a fixed path can be created ahead of
+    time by another user, e.g. with a `matplotlib/matplotlibrc` that flips
+    `image.origin` and reorients every tile. Reuse the fixed path only when it
+    is already ours and not group/other-writable; otherwise make a fresh 0700
+    directory that cannot be squatted on.
+    """
+    root = os.path.join(tempfile.gettempdir(), "usgs-lidar-tile-server")
+    if os.name != "posix":
+        # On Windows the temp dir is per-user and not world-writable.
+        os.makedirs(root, exist_ok=True)
+        return root
+    try:
+        os.makedirs(root, mode=0o700, exist_ok=True)
+        st = os.lstat(root)
+        # Also require owner write+search: a 0500 dir passes the checks above
+        # but cannot accept cache files, and makedirs(exist_ok=True) won't fix it.
+        if (stat.S_ISDIR(st.st_mode) and not stat.S_ISLNK(st.st_mode)
+                and st.st_uid == os.geteuid() and (st.st_mode & 0o022) == 0
+                and (st.st_mode & 0o300) == 0o300):
+            return root
+    except OSError:
+        pass
+    return tempfile.mkdtemp(prefix="usgs-lidar-tile-server-")
+
+
+def _usable_dir(path):
+    """Create `path` if needed and return whether it is writable and searchable."""
+    try:
+        os.makedirs(path, exist_ok=True)
+    except OSError:
+        return False
+    return os.path.isdir(path) and os.access(path, os.W_OK | os.X_OK)
+
+
+def _default_mpl_config_dir():
+    # Matplotlib's config dir default, computed without importing it. Only
+    # used as a writability probe; a wrong guess still means HOME is writable.
+    if sys.platform.startswith(("linux", "freebsd")):
+        base = (os.environ.get("XDG_CONFIG_HOME")
+                or os.path.join(os.path.expanduser("~"), ".config"))
+        return os.path.join(base, "matplotlib")
+    return os.path.join(os.path.expanduser("~"), ".matplotlib")
+
+
+_PREBUILT_MPL_FONTCACHE_DIR = "/opt/matplotlib-cache"
+
+
+def _mpl_cache_dir():
+    """Return the directory Matplotlib will use for its font cache."""
+    if os.environ.get("MPLCONFIGDIR"):
+        return os.environ["MPLCONFIGDIR"]
+    if sys.platform.startswith(("linux", "freebsd")):
+        return os.path.join(
+            os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"),
+            "matplotlib",
+        )
+    return os.path.join(os.path.expanduser("~"), ".matplotlib")
+
+
+def _publish_font_list(source, target):
+    """Copy a font list into a temp file and publish it without overwriting."""
+    target_dir = os.path.dirname(target) or "."
+    fd, temp_path = tempfile.mkstemp(
+        prefix=".fontlist-", suffix=".tmp", dir=target_dir
+    )
+    os.close(fd)
+    try:
+        shutil.copy2(source, temp_path)
+        try:
+            os.link(temp_path, target)
+        except FileExistsError:
+            return
+        except OSError:
+            if os.name != "nt":
+                raise
+            # Windows rename refuses to replace an existing target.
+            try:
+                os.rename(temp_path, target)
+            except FileExistsError:
+                return
+            temp_path = None
+    finally:
+        if temp_path is not None:
+            try:
+                os.unlink(temp_path)
+            except FileNotFoundError:
+                pass
+
+
+def _seed_mpl_font_cache():
+    """Copy the image's prebuilt font cache into Matplotlib's cache directory.
+
+    Matplotlib still requires a writable cache directory, so the Docker image
+    prebuilds the font list and this copies it into the writable directory
+    selected at runtime. That lets cold starts skip scanning every system font.
+    """
+    try:
+        names = os.listdir(_PREBUILT_MPL_FONTCACHE_DIR)
+    except OSError:
+        return
+    target_dir = _mpl_cache_dir()
+    if not _usable_dir(target_dir):
+        return
+    for name in names:
+        if not (name.startswith("fontlist-v") and name.endswith(".json")):
+            continue
+        target = os.path.join(target_dir, name)
+        if os.path.exists(target):
+            continue
+        try:
+            _publish_font_list(
+                os.path.join(_PREBUILT_MPL_FONTCACHE_DIR, name), target
+            )
+        except OSError as exc:
+            logging.getLogger(__name__).warning(
+                "Could not copy prebuilt Matplotlib font cache %s: %s", name, exc
+            )
+
+
+def _configure_mpl_cache_dirs():
+    """Point Matplotlib and fontconfig at writable caches when needed."""
+    cache_root = None
+    xdg_override = os.environ.get("XDG_CACHE_HOME")
+    if not xdg_override or not _usable_dir(xdg_override):
+        cache_root = _private_cache_root()
+        os.environ["XDG_CACHE_HOME"] = cache_root
+
+    # Keep usable overrides and the user's own matplotlib config dir, so a
+    # matplotlibrc (including image.origin) still applies; only redirect when
+    # the configured or default directory is unusable, which is the serverless
+    # case.
+    mpl_override = os.environ.get("MPLCONFIGDIR")
+    if mpl_override and _usable_dir(mpl_override):
+        return
+    if not mpl_override and _usable_dir(_default_mpl_config_dir()):
+        return
+
+    if cache_root is None:
+        cache_root = _private_cache_root()
+    mpl_dir = os.path.join(cache_root, "matplotlib")
+    if _usable_dir(mpl_dir):
+        os.environ["MPLCONFIGDIR"] = mpl_dir
+    else:
+        logging.getLogger(__name__).warning(
+            "Could not create a writable matplotlib config dir; matplotlib "
+            "will fall back to a temporary directory.")
+
+
+_configure_mpl_cache_dirs()
+_seed_mpl_font_cache()
 
 import boto3
 import geopandas as gpd
