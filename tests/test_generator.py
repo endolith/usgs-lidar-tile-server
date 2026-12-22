@@ -195,6 +195,42 @@ def test_build_pdal_pipeline_rejects_ballpark_vertical_conversion(
     )]
 
 
+def test_convertible_dataset_indices_skips_unconvertible_source(
+        generator, monkeypatch):
+    """A mixed-datum tile skips an unconvertible source instead of failing."""
+    def conversion_error(src_srs, target_srs):
+        if (src_srs, target_srs) == ("EPSG:3857+5703", "EPSG:3857+6641"):
+            return RuntimeError("no real NAVD88 to PRVD02 transformation")
+        return None
+
+    monkeypatch.setattr(generator, "_vertical_conversion_error", conversion_error)
+    names = ["prvd02-dataset", "navd88-dataset"]
+    records = [
+        {"kind": "prvd02", "src_epsg": 6641, "target_epsg": 6641},
+        {"kind": "navd88", "src_epsg": 5703, "target_epsg": 5703},
+    ]
+
+    kept = generator._convertible_dataset_indices(
+        names, records, 6641, logging.getLogger(__name__))
+
+    assert kept == [0]
+
+
+def test_convertible_dataset_indices_fails_when_none_convertible(
+        generator, monkeypatch):
+    """If no source can reach the target datum, fail instead of an empty tile."""
+    monkeypatch.setattr(
+        generator,
+        "_vertical_conversion_error",
+        lambda src_srs, target_srs: RuntimeError("no transformation"),
+    )
+    record = {"kind": "navd88", "src_epsg": 5703, "target_epsg": 5703}
+
+    with pytest.raises(RuntimeError, match="cannot be converted"):
+        generator._convertible_dataset_indices(
+            ["navd88-dataset"], [record], 6641, logging.getLogger(__name__))
+
+
 @pytest.mark.parametrize("target_epsg", ["5703", None, 5703.0, True])
 def test_load_vertical_index_rejects_non_integer_target_epsg(
         generator, tmp_path, target_epsg):
