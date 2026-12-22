@@ -366,6 +366,28 @@ def test_lambda_vertical_index_survey_failure_is_fatal(generator, monkeypatch):
     assert fake.put_calls == []
 
 
+def test_lambda_vertical_index_failed_survey_row_is_fatal(
+        generator, monkeypatch):
+    import survey_vertical_crs
+
+    fake = FakeS3(head_error=RuntimeError("404"))
+    monkeypatch.setattr(generator, "s3", fake)
+
+    def failed_row(names, workers=16):
+        return [{
+            "name": name,
+            "status": "error",
+            "error": "TimeoutError('metadata timed out')",
+        } for name in names]
+
+    monkeypatch.setattr(survey_vertical_crs, "survey_names", failed_row)
+    with pytest.raises(
+            RuntimeError,
+            match="Vertical CRS survey failed for 1 dataset.*dataset-a.*error"):
+        generator._load_lambda_vertical_index(["dataset-a"])
+    assert fake.put_calls == []
+
+
 def test_build_pdal_pipeline_rejects_unknown_writer_type(generator):
     with pytest.raises(Exception, match="las.*laz"):
         generator.build_pdal_pipeline(

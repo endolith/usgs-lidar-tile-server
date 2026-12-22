@@ -348,6 +348,18 @@ def _load_lambda_vertical_index(names):
 
     logger.info("Surveying 3DEP datasets for vertical CRS...")
     rows = survey_names(list(names), workers=16)
+    failed = [row for row in rows if row.get('status') != 'ok']
+    if failed:
+        shown = failed[:5]
+        details = "; ".join(
+            f"{row.get('name')}: {row.get('status')}"
+            + (f" ({row.get('error')})" if row.get('error') else "")
+            for row in shown)
+        if len(failed) > len(shown):
+            details += f"; and {len(failed) - len(shown)} more"
+        raise RuntimeError(
+            f"Vertical CRS survey failed for {len(failed)} dataset(s): "
+            f"{details}")
     index, counts, preserved = build_index(rows)
     datasets = _validate_vertical_index(index)
     logger.info(
@@ -1212,6 +1224,7 @@ def get_3dep_data(zoom, x, y, grid_method, tile_logger):
     usgs_3dep_datasets = [usgs_3dep_datasets[i] for i in keep]
     vertical_records = [vertical_records[i] for i in keep]
     number_pts_est = [number_pts_est[i] for i in keep]
+    intersecting_polys = [intersecting_polys[i] for i in keep]
     if target_epsg != DEFAULT_VERTICAL_EPSG:
         tile_logger.info(
             "Converting remaining sources to the local vertical datum "
