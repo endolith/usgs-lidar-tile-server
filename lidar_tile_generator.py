@@ -399,6 +399,19 @@ def choose_target_epsg(records):
     return max(pool, key=lambda epsg: (counts[epsg], epsg))
 
 
+def _vertical_conversion_error(src_srs, target_srs):
+    """Return why PROJ cannot do a real vertical conversion, or None."""
+    from pyproj import Transformer
+    from pyproj.exceptions import CRSError, ProjError
+
+    try:
+        Transformer.from_crs(
+            src_srs, target_srs, always_xy=True, allow_ballpark=False)
+    except (CRSError, ProjError) as e:
+        return e
+    return None
+
+
 def require_vertical_conversion(src_srs, target_srs, dataset_name):
     """Reject a vertical conversion PROJ can only do as a ballpark no-op.
 
@@ -407,18 +420,55 @@ def require_vertical_conversion(src_srs, target_srs, dataset_name):
     ballpark (zero or approximate) vertical shift. That would label heights
     with the target datum while leaving them unchanged, so fail loudly instead.
     """
-    from pyproj import Transformer
-    from pyproj.exceptions import CRSError, ProjError
-
-    try:
-        Transformer.from_crs(
-            src_srs, target_srs, always_xy=True, allow_ballpark=False)
-    except (CRSError, ProjError) as e:
+    error = _vertical_conversion_error(src_srs, target_srs)
+    if error is not None:
         raise RuntimeError(
             f"Dataset {dataset_name!r} cannot be converted from {src_srs} to "
             f"{target_srs} without a ballpark (no-op or approximate) vertical "
             "transformation. Install the PROJ grid files with "
-            f"download_proj_grids.py. ({e})")
+            f"download_proj_grids.py. ({error})")
+
+
+def _source_vertical_srs(record):
+    """SRS passed to the vertical check for a source's height conversion."""
+    if record.get('kind') == 'ellipsoidal' or record.get('src_epsg') == 3855:
+        # Ellipsoidal and EGM2008 sources convert through 3D geographic.
+        return 'EPSG:4979'
+    src_epsg = record.get('src_epsg')
+    if src_epsg is None:
+        return None
+    return f"EPSG:3857+{src_epsg}"
+
+
+def _convertible_dataset_indices(names, records, target_epsg, tile_logger):
+    """Drop sources whose vertical datum PROJ cannot convert to the target.
+
+    A tile can overlap a local-tidal-datum survey and a dataset mislabeled or
+    measured in another datum with no real transformation between them (for
+    example NAVD88 and PRVD02). Failing every branch leaves the user with an
+    error tile; skip the unconvertible source with a warning and render the
+    sources that can be compared. If none can be converted, keep failing
+    loudly instead of producing an empty or mislabeled tile.
+    """
+    target_srs = f"EPSG:3857+{target_epsg}"
+    kept = []
+    skipped = []
+    for i, (name, record) in enumerate(zip(names, records)):
+        src_srs = _source_vertical_srs(record)
+        if src_srs is None or src_srs == target_srs:
+            kept.append(i)
+            continue
+        if _vertical_conversion_error(src_srs, target_srs) is None:
+            kept.append(i)
+            continue
+        tile_logger.warning(
+            f"Skipping dataset {name}: no non-ballpark vertical conversion "
+            f"from {src_srs} to {target_srs} for this tile")
+        skipped.append((name, src_srs))
+    if not kept:
+        name, src_srs = skipped[0]
+        require_vertical_conversion(src_srs, target_srs, name)
+    return kept
 
 
 def require_proj_grids():
@@ -1157,13 +1207,18 @@ def get_3dep_data(zoom, x, y, grid_method, tile_logger):
                 f"Dataset {name} reports mixed vertical datums; treating all "
                 f"of its points as {record.get('kind')}.")
     target_epsg = choose_target_epsg(vertical_records)
+    keep = _convertible_dataset_indices(
+        usgs_3dep_datasets, vertical_records, target_epsg, tile_logger)
+    usgs_3dep_datasets = [usgs_3dep_datasets[i] for i in keep]
+    vertical_records = [vertical_records[i] for i in keep]
+    number_pts_est = [number_pts_est[i] for i in keep]
     if target_epsg != DEFAULT_VERTICAL_EPSG:
         tile_logger.info(
-            "Converting all sources to the local vertical datum "
+            "Converting remaining sources to the local vertical datum "
             f"EPSG:{target_epsg} for this tile")
     else:
         tile_logger.info(
-            "Converting all sources to NAVD88 metres "
+            "Converting remaining sources to NAVD88 metres "
             f"(EPSG:{DEFAULT_VERTICAL_EPSG})")
 
     # sum the estimates of the number of points from each 3DEP dataset within the AOI
