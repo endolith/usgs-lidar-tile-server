@@ -88,7 +88,9 @@ import requests
 import rioxarray as rio
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
-from scipy.ndimage import gaussian_filter
+from scipy.interpolate import griddata
+from scipy.ndimage import distance_transform_edt, gaussian_filter
+from scipy.spatial import QhullError
 from shapely.geometry import box
 from shapely.ops import transform
 
@@ -1054,11 +1056,38 @@ To cite this notebook:  Speed, C., Beckley, M., Crosby, C., & Nandigam, V. (2022
 """
 
 
+def _fill_dsm_nodata(dsm):
+    # Fill nodata holes with a cubic surface through the valid cells instead
+    # of a tile-wide mean. A hole filled with the global mean can sit many
+    # metres from its neighbours on a tile that spans a large height range, and
+    # the high-pass then renders the hole as a bright or dark single-pixel dot.
+    # A cubic interpolant keeps the fill aligned with the surrounding terrain.
+    # Where the interpolant cannot reach (wide interior gaps or outside the
+    # valid hull) use the nearest valid elevation, which stays far closer to
+    # the surrounding terrain than the global mean or median.
+    values = np.asarray(dsm)
+    valid = np.isfinite(values)
+    if valid.all() or not valid.any():
+        return dsm
+
+    rows, cols = np.nonzero(valid)
+    row_grid, col_grid = np.mgrid[0:values.shape[0], 0:values.shape[1]]
+    try:
+        local = griddata(
+            (rows, cols), values[valid], (row_grid, col_grid), method="cubic"
+        )
+    except (QhullError, ValueError):
+        local = np.full(values.shape, np.nan)
+    nearest = values[tuple(distance_transform_edt(
+        ~valid, return_distances=False, return_indices=True))]
+    local = np.where(np.isfinite(local), local, nearest)
+    return dsm.copy(data=np.where(valid, values, local))
+
+
 def process_dsm(dsm, grid_method, zoom, x, y, tile_logger):
     tile_logger.info("process_dsm started")
 
-    # Handle NaN or masked values in DSM
-    dsm_filled = dsm.fillna(dsm.mean())
+    dsm_filled = _fill_dsm_nodata(dsm)
 
     # PDAL count and stdev outputs are point statistics per cell, not elevation
     # surfaces, so a Gaussian high-pass residual is not a meaningful view of
