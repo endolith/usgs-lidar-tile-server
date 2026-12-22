@@ -325,13 +325,13 @@ This allows the Lambda function to:
 
 ### PDAL Warnings
 
-You may see warnings like:
+The Docker image removes PDAL's optional DRACO plugins during the build (see `scripts/remove-pdal-draco-plugins.sh`), so container logs should not show:
 
 ```
 (PDAL Error) Can't load library libpdal_plugin_reader_draco.so
 ```
 
-**These warnings are harmless** - draco is an optional compression plugin that PDAL can use but isn't required for our tile generation.
+If you run outside the Docker image in a manually created conda environment, these warnings are harmless - DRACO is an optional compression plugin that PDAL can use but isn't required for our tile generation.
 
 ### Import Issues
 
