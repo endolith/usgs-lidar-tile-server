@@ -241,6 +241,27 @@ def test_convertible_dataset_indices_skips_unconvertible_source(
     assert samples == [sample_points]
 
 
+def test_convertible_dataset_indices_skips_egm2008_when_first_leg_fails(
+        generator, monkeypatch):
+    """An EGM2008 source with an unreadable geoid grid is dropped alone."""
+    def conversion_error(src_srs, target_srs, sample_points_3857):
+        if (src_srs, target_srs) == ("EPSG:3857+3855", "EPSG:4979"):
+            return RuntimeError("EGM2008 grid unavailable")
+        return None
+
+    monkeypatch.setattr(generator, "_vertical_conversion_error", conversion_error)
+    names = ["egm2008-dataset", "navd88-dataset"]
+    records = [
+        {"kind": "egm2008", "src_epsg": 3855, "target_epsg": 5703},
+        {"kind": "navd88", "src_epsg": 5703, "target_epsg": 5703},
+    ]
+    kept = generator._convertible_dataset_indices(
+        names, records, 5703, logging.getLogger(__name__),
+        generator._sample_points_3857(EXTENT_3857))
+
+    assert kept == [1]
+
+
 def test_convertible_dataset_indices_fails_when_none_convertible(
         generator, monkeypatch):
     """If no source can reach the target datum, fail instead of an empty tile."""
@@ -598,7 +619,48 @@ def test_lambda_vertical_index_serves_known_baseline_when_survey_fails(
 
     assert datasets == known
     assert fake.put_calls == []
-    assert "serving the existing vertical catalog" in caplog.text
+    assert "serving a rebuilt catalog" in caplog.text
+
+
+def test_lambda_vertical_index_keeps_successful_rows_with_failed_baseline(
+        generator, monkeypatch):
+    """A known fallback for one failed row does not discard new winners."""
+    import survey_vertical_crs
+
+    known = {
+        "dataset-a": {
+            "kind": "ellipsoidal",
+            "unit": "m",
+            "src_epsg": None,
+            "assume": False,
+            "mixed": False,
+            "note": "ellipsoidal heights; needs a geoid model",
+            "target_epsg": 5703,
+        }
+    }
+    fake = FakeS3(
+        body=json.dumps({"datasets": known}).encode(),
+        age=timedelta(hours=25),
+    )
+    monkeypatch.setattr(generator, "s3", fake)
+    rows = [
+        {"name": "dataset-a", "status": "error", "error": "timed out"},
+        {"name": "dataset-b", "status": "ok", "vert_datum_epsg": "5103",
+         "vertical_name": "NAVD88 height", "vert_datum": "NAVD88",
+         "wkt": 'VERT_CS["NAVD88 height",UNIT["metre",1.0]]',
+         "vertical_classes": ["NAVD88"]},
+    ]
+    monkeypatch.setattr(
+        "survey_vertical_crs.survey_names",
+        lambda names, workers=16: rows,
+    )
+
+    datasets = generator._load_lambda_vertical_index(
+        ["dataset-a", "dataset-b"])
+
+    assert datasets["dataset-a"]["kind"] == "ellipsoidal"
+    assert datasets["dataset-b"]["kind"] == "navd88"
+    assert fake.put_calls == []
 
 
 def test_lambda_vertical_index_continues_when_upload_fails(
