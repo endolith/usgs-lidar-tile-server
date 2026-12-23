@@ -210,7 +210,7 @@ def test_vertical_conversion_error_rejects_non_finite_result(
 
     monkeypatch.setattr(pyproj, "Transformer", FakeTransformer)
     error = generator._vertical_conversion_error(
-        "EPSG:3857+7968", "EPSG:3857+5703", (-8237642.0, 4968191.0))
+        "EPSG:3857+7968", "EPSG:3857+5703", [(-8237642.0, 4968191.0)])
     assert error is not None
     assert "non-finite" in str(error)
 
@@ -218,7 +218,10 @@ def test_vertical_conversion_error_rejects_non_finite_result(
 def test_convertible_dataset_indices_skips_unconvertible_source(
         generator, monkeypatch):
     """A mixed-datum tile skips an unconvertible source instead of failing."""
-    def conversion_error(src_srs, target_srs, sample_xy_3857):
+    samples = []
+
+    def conversion_error(src_srs, target_srs, sample_points_3857):
+        samples.append(sample_points_3857)
         if (src_srs, target_srs) == ("EPSG:3857+5703", "EPSG:3857+6641"):
             return RuntimeError("no real NAVD88 to PRVD02 transformation")
         return None
@@ -229,11 +232,13 @@ def test_convertible_dataset_indices_skips_unconvertible_source(
         {"kind": "prvd02", "src_epsg": 6641, "target_epsg": 6641},
         {"kind": "navd88", "src_epsg": 5703, "target_epsg": 5703},
     ]
+    sample_points = generator._sample_points_3857(EXTENT_3857)
 
     kept = generator._convertible_dataset_indices(
-        names, records, 6641, logging.getLogger(__name__), (0.0, 0.0))
+        names, records, 6641, logging.getLogger(__name__), sample_points)
 
     assert kept == [0]
+    assert samples == [sample_points]
 
 
 def test_convertible_dataset_indices_fails_when_none_convertible(
@@ -242,7 +247,7 @@ def test_convertible_dataset_indices_fails_when_none_convertible(
     monkeypatch.setattr(
         generator,
         "_vertical_conversion_error",
-        lambda src_srs, target_srs, sample_xy_3857: RuntimeError(
+        lambda src_srs, target_srs, sample_points_3857: RuntimeError(
             "no transformation"),
     )
     record = {"kind": "navd88", "src_epsg": 5703, "target_epsg": 5703}
@@ -250,7 +255,88 @@ def test_convertible_dataset_indices_fails_when_none_convertible(
     with pytest.raises(RuntimeError, match="cannot be converted"):
         generator._convertible_dataset_indices(
             ["navd88-dataset"], [record], 6641, logging.getLogger(__name__),
-            (0.0, 0.0))
+            generator._sample_points_3857(EXTENT_3857))
+
+
+def test_build_pdal_pipeline_accepts_wkt_extent(generator):
+    """A WKT AOI string is normalized before sampling its centroid/corners."""
+    pipeline = generator.build_pdal_pipeline(
+        EXTENT_3857.wkt,
+        ["dataset-a"],
+        0.65,
+        filterNoise=False,
+        reclassify=False,
+        savePointCloud=False,
+    )
+
+    assert pipeline["pipeline"][0]["type"] == "readers.ept"
+
+
+def test_build_pdal_pipeline_samples_extent_corners(
+        generator, monkeypatch):
+    """Coverage checks sample the centroid and all four extent corners."""
+    captured = []
+
+    def conversion_error(src_srs, target_srs, sample_points_3857):
+        captured.extend(sample_points_3857)
+        return None
+
+    monkeypatch.setattr(generator, "_vertical_conversion_error", conversion_error)
+    record = {
+        "kind": "ngvd29",
+        "unit": "m",
+        "src_epsg": 7968,
+        "assume": False,
+        "mixed": False,
+        "target_epsg": 5703,
+    }
+    generator.build_pdal_pipeline(
+        EXTENT_3857,
+        ["dataset-a"],
+        0.5,
+        filterNoise=False,
+        reclassify=False,
+        savePointCloud=False,
+        vertical_records=[record],
+        target_epsg=5703,
+    )
+
+    bounds = EXTENT_3857.bounds
+    assert len(captured) == 5
+    assert set(captured) == {
+        (EXTENT_3857.centroid.x, EXTENT_3857.centroid.y),
+        (bounds[0], bounds[1]),
+        (bounds[0], bounds[3]),
+        (bounds[2], bounds[1]),
+        (bounds[2], bounds[3]),
+    }
+
+
+def test_get_3dep_data_passes_wkt_extent_to_pipeline(
+        generator, monkeypatch, tmp_path):
+    """get_3dep_data() uses its WKT expanded AOI without AttributeError."""
+    monkeypatch.chdir(tmp_path)
+    tile = generator.tile_to_aoi(18, 77030, 97566, expand_factor=1)
+    dataset_geom = box(*tile.bounds)
+    monkeypatch.setattr(generator, "names", ["dataset-a"])
+    monkeypatch.setattr(generator, "geometries_GCS", [box(-74, 40, -73, 41)])
+    monkeypatch.setattr(generator, "geometries_EPSG3857", [dataset_geom])
+    monkeypatch.setattr(generator, "urls", ["dataset-a"])
+    monkeypatch.setattr(generator, "num_points", [1000])
+    captured = []
+
+    def fake_pipeline(extent, *args, **kwargs):
+        captured.append(extent)
+        raise RuntimeError("stop after pipeline build")
+
+    monkeypatch.setattr(generator, "build_pdal_pipeline", fake_pipeline)
+
+    with pytest.raises(RuntimeError, match="stop after pipeline build"):
+        generator.get_3dep_data(
+            18, 77030, 97566, "mean", logging.getLogger("test"))
+    assert len(captured) == 1
+    assert isinstance(captured[0], str)
+    assert captured[0].startswith("POLYGON")
 
 
 @pytest.mark.parametrize("target_epsg", ["5703", None, 5703.0, True])
@@ -362,6 +448,76 @@ def test_lambda_vertical_index_rebuilds_when_s3_unusable(
     put = fake.put_calls[0]
     assert put["Key"] == "cache/vertical_index.json"
     assert json.loads(put["Body"])["datasets"] == datasets
+
+
+def test_lambda_vertical_index_preserves_known_records_from_baseline(
+        generator, monkeypatch):
+    """Rebuilds preserve known records from stale S3 or bundled data.
+
+    A successful metadata response without usable WKT is classified as an
+    assumed NAVD88 datum, so the Lambda rebuild must pass a prior catalog as
+    the preservation baseline instead of silently replacing known entries.
+    """
+    row = {
+        "name": "dataset-a",
+        "status": "ok",
+        "vert_datum_epsg": "",
+        "vertical_name": "",
+        "vert_datum": "",
+        "wkt": "",
+        "vertical_classes": [],
+    }
+    known = {
+        "dataset-a": {
+            "kind": "ellipsoidal",
+            "unit": "m",
+            "src_epsg": None,
+            "assume": False,
+            "mixed": False,
+            "note": "ellipsoidal heights; needs a geoid model",
+            "target_epsg": 5703,
+        }
+    }
+    stale = FakeS3(
+        body=json.dumps({"datasets": known}).encode(),
+        age=timedelta(hours=25),
+    )
+    monkeypatch.setattr(generator, "s3", stale)
+    monkeypatch.setattr(
+        "survey_vertical_crs.survey_names",
+        lambda names, workers=16: [dict(row, name=name) for name in names],
+    )
+
+    datasets = generator._load_lambda_vertical_index(["dataset-a"])
+
+    assert datasets["dataset-a"]["kind"] == "ellipsoidal"
+    assert datasets["dataset-a"]["assume"] is False
+
+
+def test_lambda_vertical_index_falls_back_to_bundled_baseline(
+        generator, monkeypatch):
+    """Corrupt S3 cache still preserves known records from the bundled index."""
+    name = "NV_LasVegasValley_2010"
+    row = {
+        "name": name,
+        "status": "ok",
+        "vert_datum_epsg": "",
+        "vertical_name": "",
+        "vert_datum": "",
+        "wkt": "",
+        "vertical_classes": [],
+    }
+    fake = FakeS3(body=b"{not json", age=timedelta(hours=1))
+    monkeypatch.setattr(generator, "s3", fake)
+    monkeypatch.setattr(
+        "survey_vertical_crs.survey_names",
+        lambda names, workers=16: [dict(row, name=name)],
+    )
+
+    datasets = generator._load_lambda_vertical_index([name])
+
+    assert datasets[name]["kind"] == "ellipsoidal"
+    assert datasets[name]["assume"] is False
 
 
 def test_lambda_vertical_index_continues_when_upload_fails(

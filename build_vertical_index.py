@@ -38,14 +38,21 @@ listed as EPSG:6360 while its EPT/LAZ data is ellipsoidal). See README
 "Vertical Datums" and the WESM service:
 https://www.usgs.gov/3d-elevation-program/3dep-spatial-metadata
 
+The output index is written atomically: a temporary file in the destination
+directory is closed successfully and then replaces the old catalog, so a failed
+write never truncates the previous catalog. Rebuilding from a partial survey
+keeps existing records for datasets the survey did not include.
+
 Usage:
     python build_vertical_index.py vcrs_survey.jsonl [--out vertical_index.json]
 """
 import argparse
 import datetime
 import json
+import os
 import re
 import sys
+import tempfile
 
 # A vertical unit lives inside VERT_CS[...] and is written as UNIT["...", v].
 # Matching ANGLEUNIT too is harmless because we only look *after* VERT_CS,
@@ -288,21 +295,27 @@ def build_index(rows, existing=None):
 
     Returns ``(index, counts, preserved)``; ``preserved`` lists the names of
     datasets whose known datum was kept instead of being overwritten by a
-    failed or unknown survey result. ``existing`` is an optional mapping of
-    previously indexed datasets, used by the command-line build to preserve
-    known entries.
+    failed or unknown survey result, plus existing datasets omitted from a
+    partial survey. ``existing`` is an optional mapping of previously indexed
+    datasets, used to preserve established entries.
     """
     existing = existing or {}
     datasets = {}
     counts = {}
     preserved = []
+    surveyed = set()
     for row in rows:
+        surveyed.add(row['name'])
         rec = classify(row)
         previous = existing.get(row['name'])
         if rec.get('assume') and previous and not previous.get('assume'):
             # A failed or unknown survey lookup should not erase a datum
-            # that was successfully established on an earlier run.
+            # that was successfully established on an earlier run. Keep any
+            # newly detected mixed-datum evidence from the current survey.
+            new_mixed = rec.get('mixed', False)
             rec = dict(previous)
+            if new_mixed:
+                rec['mixed'] = True
             rec['target_epsg'] = target_epsg(row['name'], rec)
             preserved.append((row['name'], rec.get('note')))
         else:
@@ -310,6 +323,18 @@ def build_index(rows, existing=None):
         datasets[row['name']] = rec
         key = (rec['kind'], rec['unit'], rec['assume'])
         counts[key] = counts.get(key, 0) + 1
+
+    # A limited or interrupted survey must not drop established mappings for
+    # datasets it did not cover. Copy those records forward unchanged.
+    for name, previous in existing.items():
+        if name in surveyed:
+            continue
+        rec = dict(previous)
+        rec['target_epsg'] = target_epsg(name, rec)
+        datasets[name] = rec
+        key = (rec['kind'], rec['unit'], rec['assume'])
+        counts[key] = counts.get(key, 0) + 1
+        preserved.append((name, 'omitted from survey'))
 
     index = {
         '_meta': {
@@ -337,20 +362,41 @@ def main():
     index, counts, preserved = build_index(
         rows, existing=load_existing_index(args.out))
     for name, note in preserved:
-        print(
-            f"preserved known vertical datum for {name} "
-            f"(survey now reports assumption: {note!r})",
-            file=sys.stderr)
-    with open(args.out, 'w') as f:
-        json.dump(index, f, indent=1, sort_keys=True)
-        f.write('\n')
+        if note == 'omitted from survey':
+            print(
+                f"preserved existing vertical datum for {name} "
+                "(omitted from survey)",
+                file=sys.stderr)
+        else:
+            print(
+                f"preserved known vertical datum for {name} "
+                f"(survey now reports assumption: {note!r})",
+                file=sys.stderr)
+    directory = os.path.dirname(os.path.abspath(args.out)) or '.'
+    tmp = tempfile.NamedTemporaryFile(
+        'w', dir=directory, prefix='.' + os.path.basename(args.out) + '.',
+        suffix='.tmp', delete=False)
+    tmp_path = tmp.name
+    try:
+        with tmp:
+            json.dump(index, tmp, indent=1, sort_keys=True)
+            tmp.write('\n')
+            tmp.flush()
+            os.fsync(tmp.fileno())
+        os.replace(tmp_path, args.out)
+    except BaseException:
+        try:
+            os.remove(tmp_path)
+        except FileNotFoundError:
+            pass
+        raise
 
     print(f'wrote {len(index["datasets"])} datasets to {args.out}',
           file=sys.stderr)
     if preserved:
         print(
             f'preserved {len(preserved)} known record(s) whose survey lookup '
-            'failed or was unknown',
+            'failed, was unknown, or was omitted',
             file=sys.stderr)
     for (kind, unit, assume), n in sorted(counts.items(), key=lambda kv: -kv[1]):
         flag = ' (assumed)' if assume else ''

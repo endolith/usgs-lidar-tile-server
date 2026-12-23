@@ -153,3 +153,57 @@ def test_main_replaces_assumed_record_with_known_lookup(
     second = json.loads(out_path.read_text())["datasets"]["USGS_LPC_Guam"]
     assert second["kind"] == "guvd04"
     assert second["assume"] is False
+
+
+def test_main_preserves_mixed_flag_when_known_record_is_kept(
+        monkeypatch, tmp_path):
+    """Keeping a known datum still records newly detected mixed classes."""
+    out_path = tmp_path / "vertical_index.json"
+    run_main(monkeypatch, [GUAM_ROW], out_path)
+
+    mixed_row = dict(
+        GUAM_ROW,
+        vert_datum_epsg="",
+        vertical_name="",
+        vert_datum="",
+        wkt="",
+        vertical_classes=["GUVD04", "NAVD88"],
+    )
+    run_main(monkeypatch, [mixed_row], out_path)
+
+    record = json.loads(out_path.read_text())["datasets"]["USGS_LPC_Guam"]
+    assert record["kind"] == "guvd04"
+    assert record["assume"] is False
+    assert record["mixed"] is True
+
+
+def test_main_preserves_omitted_existing_datasets(monkeypatch, tmp_path, capsys):
+    """A partial survey keeps existing records for omitted datasets."""
+    out_path = tmp_path / "vertical_index.json"
+    run_main(monkeypatch, [GUAM_ROW], out_path)
+    original = json.loads(out_path.read_text())["datasets"]["USGS_LPC_Guam"]
+
+    other_row = dict(GUAM_ROW, name="USGS_LPC_Other_2020")
+    run_main(monkeypatch, [other_row], out_path)
+
+    datasets = json.loads(out_path.read_text())["datasets"]
+    assert datasets["USGS_LPC_Guam"] == original
+    assert "USGS_LPC_Other_2020" in datasets
+    assert "omitted from survey" in capsys.readouterr().err
+
+
+def test_main_keeps_existing_index_when_replace_fails(monkeypatch, tmp_path):
+    """A failed atomic replace leaves the previous catalog intact."""
+    out_path = tmp_path / "vertical_index.json"
+    run_main(monkeypatch, [GUAM_ROW], out_path)
+    before = out_path.read_text()
+
+    def fail_replace(src, dst):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(bvi.os, "replace", fail_replace)
+    with pytest.raises(OSError, match="disk full"):
+        run_main(monkeypatch, [GUAM_ROW], out_path)
+
+    assert out_path.read_text() == before
+    assert list(tmp_path.glob(".vertical_index.json.*.tmp")) == []
