@@ -17,11 +17,13 @@ import build_vertical_index as bvi
     ("1027", "EGM2008"),
 ])
 def test_datum_family_uses_declared_authority(authority, expected):
+    """A declared VERT_DATUM authority selects its datum family."""
     row = {"vert_datum_epsg": authority, "vertical_name": "", "vert_datum": ""}
     assert bvi.datum_family(row) == expected
 
 
 def test_datum_family_authority_overrides_name_aliases():
+    """Declared authority takes precedence over conflicting datum names."""
     row = {
         "vert_datum_epsg": "5102",
         "vertical_name": "NAVD88 height",
@@ -31,6 +33,7 @@ def test_datum_family_authority_overrides_name_aliases():
 
 
 def test_classify_uses_authority_when_names_are_unknown():
+    """An unlabelled authority still classifies a known vertical datum."""
     row = {
         "status": "ok",
         "vert_datum_epsg": "5102",
@@ -46,7 +49,24 @@ def test_classify_uses_authority_when_names_are_unknown():
     assert record["assume"] is False
 
 
+def test_classify_authority_overrides_ellipsoidal_name():
+    """A NAVD88 authority stays NAVD88 even if the name says ellipsoid."""
+    row = {
+        "status": "ok",
+        "vert_datum_epsg": "5103",
+        "vertical_name": "Ellipsoid height",
+        "vert_datum": "Ellipsoid",
+        "wkt": 'VERT_CS["Ellipsoid height",UNIT["metre",1.0]]',
+        "vertical_classes": ["NAVD88"],
+    }
+    record = bvi.classify(row)
+    assert record["kind"] == "navd88"
+    assert record["src_epsg"] == 5703
+    assert record["assume"] is False
+
+
 def test_datum_family_still_matches_names_without_authority():
+    """Name aliases classify a datum when no authority code is available."""
     row = {
         "vert_datum_epsg": "",
         "vertical_name": "NAVD88 height",
@@ -61,6 +81,7 @@ def test_datum_family_still_matches_names_without_authority():
 ])
 def test_classify_known_datum_without_unit_uses_metre_epsg(
         authority, name, expected_kind, expected_epsg):
+    """A known datum without a unit still maps to its metre EPSG code."""
     row = {
         "status": "ok",
         "vert_datum_epsg": authority,
@@ -99,6 +120,7 @@ def run_main(monkeypatch, survey_rows, out_path):
 
 def test_main_preserves_known_record_when_survey_lookup_fails(
         monkeypatch, tmp_path, capsys):
+    """A failed rebuild keeps known records when the existing index has them."""
     out_path = tmp_path / "vertical_index.json"
 
     run_main(monkeypatch, [GUAM_ROW], out_path)
@@ -119,6 +141,7 @@ def test_main_preserves_known_record_when_survey_lookup_fails(
 
 def test_main_replaces_assumed_record_with_known_lookup(
         monkeypatch, tmp_path):
+    """A later successful survey replaces an earlier assumed record."""
     out_path = tmp_path / "vertical_index.json"
 
     failed_row = dict(GUAM_ROW, status="error")
