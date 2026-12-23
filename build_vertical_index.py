@@ -209,7 +209,7 @@ def classify(row):
         return {
             'kind': 'unknown',
             'unit': unit,
-            'src_epsg': None,
+            'src_epsg': FAMILY_EPSG['navd88'],
             'assume': True,
             'mixed': mixed,
             'note': f'survey status: {status}',

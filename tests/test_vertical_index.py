@@ -148,6 +148,7 @@ def test_main_replaces_assumed_record_with_known_lookup(
     run_main(monkeypatch, [failed_row], out_path)
     first = json.loads(out_path.read_text())["datasets"]["USGS_LPC_Guam"]
     assert first["assume"] is True
+    assert first["src_epsg"] == 5703
 
     run_main(monkeypatch, [GUAM_ROW], out_path)
     second = json.loads(out_path.read_text())["datasets"]["USGS_LPC_Guam"]
