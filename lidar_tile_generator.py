@@ -293,6 +293,7 @@ VERTICAL_INDEX_FILE = os.path.join(
     os.path.dirname(os.path.abspath(__file__)), 'vertical_index.json')
 VERTICAL_INDEX_CACHE_KEY = 'cache/vertical_index.json'
 VERTICAL_INDEX_MAX_AGE = timedelta(hours=24)
+VERTICAL_INDEX_ACCEPTED = True
 
 
 def _validate_vertical_index(index):
@@ -306,9 +307,28 @@ def _validate_vertical_index(index):
         raise ValueError(
             f"'datasets' must be an object, not {type(datasets).__name__}")
     for name, record in datasets.items():
-        if not isinstance(record, dict) or 'target_epsg' not in record:
+        if not isinstance(record, dict):
+            raise ValueError(f"dataset {name!r} is not an object")
+        missing = {'kind', 'unit', 'src_epsg', 'assume', 'mixed', 'note',
+                   'target_epsg'} - record.keys()
+        if missing:
             raise ValueError(
-                f"dataset {name!r} is not an object with a 'target_epsg' field")
+                f"dataset {name!r} is missing fields: {sorted(missing)}")
+        if not isinstance(record['kind'], str) or not record['kind']:
+            raise ValueError(f"dataset {name!r} has an invalid 'kind'")
+        if record['unit'] is not None and not isinstance(record['unit'], str):
+            raise ValueError(f"dataset {name!r} has an invalid 'unit'")
+        src_epsg = record['src_epsg']
+        if src_epsg is not None and (
+                not isinstance(src_epsg, int) or isinstance(src_epsg, bool)):
+            raise ValueError(f"dataset {name!r} has an invalid 'src_epsg': "
+                             f"{src_epsg!r}")
+        if not isinstance(record['assume'], bool):
+            raise ValueError(f"dataset {name!r} has an invalid 'assume'")
+        if not isinstance(record['mixed'], bool):
+            raise ValueError(f"dataset {name!r} has an invalid 'mixed'")
+        if not isinstance(record['note'], str):
+            raise ValueError(f"dataset {name!r} has an invalid 'note'")
         target_epsg = record['target_epsg']
         if not isinstance(target_epsg, int) or isinstance(target_epsg, bool):
             raise ValueError(
@@ -337,6 +357,8 @@ def _load_lambda_vertical_index(names):
     S3, otherwise startup fails: serving tiles with an untrusted datum index
     would silently mislabel heights.
     """
+    global VERTICAL_INDEX_ACCEPTED
+    VERTICAL_INDEX_ACCEPTED = False
     existing = None
     cache_etag = None
     try:
@@ -348,6 +370,7 @@ def _load_lambda_vertical_index(names):
         datasets = _validate_vertical_index(index)
         if datetime.now(timezone.utc) - last_modified < VERTICAL_INDEX_MAX_AGE:
             logger.info("Using cached vertical index from S3 (fresh)")
+            VERTICAL_INDEX_ACCEPTED = True
             return datasets
         existing = datasets
         logger.info("S3 cached vertical index is stale - rebuilding from EPT")
@@ -413,6 +436,7 @@ def _load_lambda_vertical_index(names):
             put_kwargs['IfNoneMatch'] = '*'
         s3.put_object(**put_kwargs)
         logger.info("Uploaded fresh vertical index to S3 cache")
+        VERTICAL_INDEX_ACCEPTED = True
     except Exception as e:
         if _is_catalog_write_conflict(e):
             logger.warning(
@@ -423,7 +447,9 @@ def _load_lambda_vertical_index(names):
                     Bucket=BUCKET_NAME, Key=VERTICAL_INDEX_CACHE_KEY)
                 accepted_index = json.loads(
                     obj['Body'].read().decode('utf-8'))
-                return _validate_vertical_index(accepted_index)
+                datasets = _validate_vertical_index(accepted_index)
+                VERTICAL_INDEX_ACCEPTED = True
+                return datasets
             except Exception as read_error:
                 raise RuntimeError(
                     "Vertical index upload conflicted and the accepted "
@@ -1915,20 +1941,30 @@ def lambda_handler(event, context):
                     }
                 }
 
-        # Save tile to S3 for future requests
+        # Save tile to S3 for future requests only when this worker's catalog
+        # is the shared accepted catalog; otherwise workers with different
+        # unaccepted rebuilds could overwrite the same canonical tile.
         tile_key = f"{grid_method}/{zoom}/{x}/{y}.jpg"
-        save_tile_to_s3(tile_data, tile_key)
-        logger.info(f"Lambda: Saved tile {tile_key} to S3")
+        if VERTICAL_INDEX_ACCEPTED:
+            save_tile_to_s3(tile_data, tile_key)
+            logger.info(f"Lambda: Saved tile {tile_key} to S3")
+        else:
+            logger.warning(
+                "Vertical index was not accepted by S3; withholding shared "
+                f"tile publication for {tile_key}")
 
         # Return the tile as base64 encoded data
+        headers = {
+            'Content-Type': content_type,
+            'Content-Encoding': 'base64',
+            **TILE_HEADERS
+        }
+        if not VERTICAL_INDEX_ACCEPTED:
+            headers['Cache-Control'] = 'no-store'
         return {
             'statusCode': 200,
             'body': base64.b64encode(tile_data).decode('utf-8'),
-            'headers': {
-                'Content-Type': content_type,
-                'Content-Encoding': 'base64',
-                **TILE_HEADERS
-            },
+            'headers': headers,
             'isBase64Encoded': True
         }
 

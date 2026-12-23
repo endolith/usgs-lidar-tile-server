@@ -18,6 +18,21 @@ TILE_URL_CASES = json.loads(
 PYTHON_TILE_URL_CASES = [case for case in TILE_URL_CASES if "python" in case]
 
 
+def vertical_record(**overrides):
+    """Return a complete vertical-index record for loader tests."""
+    record = {
+        "kind": "navd88",
+        "unit": "m",
+        "src_epsg": 5703,
+        "assume": False,
+        "mixed": False,
+        "note": "",
+        "target_epsg": 5703,
+    }
+    record.update(overrides)
+    return record
+
+
 def path_parameters(url):
     segments = url.removeprefix("/").split("/")
     return dict(zip(("grid_method", "zoom", "x", "y"), segments))
@@ -481,16 +496,30 @@ def test_load_vertical_index_rejects_non_integer_target_epsg(
     """Malformed target EPSG values are rejected before serving tiles."""
     index_path = tmp_path / "vertical_index.json"
     index_path.write_text(json.dumps({
-        "datasets": {"dataset-a": {"target_epsg": target_epsg}}
+        "datasets": {"dataset-a": vertical_record(target_epsg=target_epsg)}
     }))
 
     with pytest.raises(ValueError, match="non-integer 'target_epsg'"):
         generator._load_vertical_index(index_path)
 
 
+@pytest.mark.parametrize(
+    "missing", ["kind", "unit", "src_epsg", "assume", "mixed", "note"])
+def test_load_vertical_index_rejects_incomplete_record(
+        generator, tmp_path, missing):
+    """Catalogs missing fields needed by renderers/builders are rejected."""
+    record = vertical_record()
+    del record[missing]
+    index_path = tmp_path / "vertical_index.json"
+    index_path.write_text(json.dumps({"datasets": {"dataset-a": record}}))
+
+    with pytest.raises(ValueError, match="missing fields"):
+        generator._load_vertical_index(index_path)
+
+
 def test_load_vertical_index_accepts_integer_target_epsg(generator, tmp_path):
     """A valid integer target EPSG loads from the vertical index."""
-    datasets = {"dataset-a": {"target_epsg": 6644}}
+    datasets = {"dataset-a": vertical_record(target_epsg=6644)}
     index_path = tmp_path / "vertical_index.json"
     index_path.write_text(json.dumps({"datasets": datasets}))
 
@@ -553,7 +582,7 @@ def stub_survey(monkeypatch, calls=None):
 
 def test_lambda_vertical_index_uses_fresh_s3_cache(generator, monkeypatch):
     """A fresh S3 cache avoids an EPT survey and upload."""
-    index = {"datasets": {"dataset-a": {"target_epsg": 6644}}}
+    index = {"datasets": {"dataset-a": vertical_record(target_epsg=6644)}}
     fake = FakeS3(body=json.dumps(index).encode(), age=timedelta(hours=1))
     monkeypatch.setattr(generator, "s3", fake)
     monkeypatch.setattr(
@@ -563,6 +592,7 @@ def test_lambda_vertical_index_uses_fresh_s3_cache(generator, monkeypatch):
     assert generator._load_lambda_vertical_index(["dataset-a"]) == index["datasets"]
     assert fake.get_calls == 1
     assert fake.put_calls == []
+    assert generator.VERTICAL_INDEX_ACCEPTED is True
 
 
 @pytest.mark.parametrize("case", ["stale", "missing", "corrupt", "invalid"])
@@ -573,7 +603,7 @@ def test_lambda_vertical_index_rebuilds_when_s3_unusable(
     stub_survey(monkeypatch, calls)
     if case == "stale":
         fresh_body = json.dumps(
-            {"datasets": {"dataset-a": {"target_epsg": 5703}}}).encode()
+            {"datasets": {"dataset-a": vertical_record()}}).encode()
         fake = FakeS3(body=fresh_body, age=timedelta(hours=25))
     elif case == "missing":
         fake = FakeS3(get_error=OSError("404"))
@@ -586,6 +616,7 @@ def test_lambda_vertical_index_rebuilds_when_s3_unusable(
     datasets = generator._load_lambda_vertical_index(["dataset-a"])
     assert datasets["dataset-a"]["target_epsg"] == 5703
     assert datasets["dataset-a"]["kind"] == "navd88"
+    assert generator.VERTICAL_INDEX_ACCEPTED is True
     assert calls == [(["dataset-a"], 16)]
     assert len(fake.put_calls) == 1
     put = fake.put_calls[0]
@@ -714,6 +745,7 @@ def test_lambda_vertical_index_serves_known_baseline_when_survey_fails(
 
     assert datasets == known
     assert fake.put_calls == []
+    assert generator.VERTICAL_INDEX_ACCEPTED is False
     assert "serving a rebuilt catalog" in caplog.text
 
 
@@ -756,6 +788,7 @@ def test_lambda_vertical_index_keeps_successful_rows_with_failed_baseline(
     assert datasets["dataset-a"]["kind"] == "ellipsoidal"
     assert datasets["dataset-b"]["kind"] == "navd88"
     assert fake.put_calls == []
+    assert generator.VERTICAL_INDEX_ACCEPTED is False
 
 
 def test_lambda_vertical_index_continues_when_upload_fails(
@@ -769,6 +802,7 @@ def test_lambda_vertical_index_continues_when_upload_fails(
     with caplog.at_level(logging.WARNING):
         datasets = generator._load_lambda_vertical_index(["dataset-a"])
     assert datasets["dataset-a"]["kind"] == "navd88"
+    assert generator.VERTICAL_INDEX_ACCEPTED is False
     assert "Failed to upload vertical index to S3" in caplog.text
 
 
@@ -779,14 +813,10 @@ def test_lambda_vertical_index_adopts_accepted_catalog_on_conflict(
 
     stub_survey(monkeypatch)
     stale = json.dumps(
-        {"datasets": {"dataset-a": {"target_epsg": 5703}}}).encode()
+        {"datasets": {"dataset-a": vertical_record()}}).encode()
     accepted = {
-        "datasets": {"dataset-a": {
-            "kind": "navd88",
-            "unit": "m",
-            "src_epsg": "6641",
-            "target_epsg": 5703,
-        }}
+        "datasets": {"dataset-a": vertical_record(
+            kind="prvd02", src_epsg=6641, target_epsg=5703)}
     }
     fake = FakeS3(
         age=timedelta(hours=25),
@@ -801,6 +831,7 @@ def test_lambda_vertical_index_adopts_accepted_catalog_on_conflict(
     assert datasets == accepted["datasets"]
     assert fake.get_calls == 2
     assert len(fake.put_calls) == 1
+    assert generator.VERTICAL_INDEX_ACCEPTED is True
 
 
 def test_lambda_vertical_index_fails_if_conflict_reload_fails(
@@ -810,7 +841,7 @@ def test_lambda_vertical_index_fails_if_conflict_reload_fails(
 
     stub_survey(monkeypatch)
     stale = json.dumps(
-        {"datasets": {"dataset-a": {"target_epsg": 5703}}}).encode()
+        {"datasets": {"dataset-a": vertical_record()}}).encode()
     fake = FakeS3(
         body=stale, age=timedelta(hours=25),
         put_error=ClientError(
@@ -960,6 +991,7 @@ def test_lambda_handler_handles_shared_tile_urls(
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("CLOUDFRONT_DOMAIN", "example.cloudfront.net")
     monkeypatch.setattr(generator, "save_tile_to_s3", lambda *args: None)
+    monkeypatch.setattr(generator, "VERTICAL_INDEX_ACCEPTED", True)
 
     expected = case["python"]
     fake_tile_bytes = b"fake jpeg tile"
@@ -989,6 +1021,28 @@ def test_lambda_handler_handles_shared_tile_urls(
         assert response["headers"]["Content-Type"] == "image/jpeg"
         assert response["headers"]["Content-Encoding"] == "base64"
         assert base64.b64decode(response["body"]) == fake_tile_bytes
+
+
+def test_lambda_handler_withholds_tile_publication_for_unaccepted_index(
+        generator, monkeypatch, tmp_path):
+    """A runtime-only catalog must not overwrite shared canonical tiles."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(generator, "VERTICAL_INDEX_ACCEPTED", False)
+    monkeypatch.setattr(
+        generator, "generate_tile",
+        lambda *args: (b"tile bytes", "image/jpeg", 200))
+    saved = []
+    monkeypatch.setattr(
+        generator, "save_tile_to_s3",
+        lambda data, key: saved.append((data, key)))
+
+    response = generator.lambda_handler(
+        event_from_url("/mean/18/77030/97566.jpg"), None)
+
+    assert response["statusCode"] == 200
+    assert response["headers"]["Cache-Control"] == "no-store"
+    assert saved == []
+    assert base64.b64decode(response["body"]) == b"tile bytes"
 
 
 def test_lambda_handler_redirects_uncached_tile_with_no_data(
