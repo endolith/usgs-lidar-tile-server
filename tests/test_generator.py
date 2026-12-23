@@ -604,7 +604,7 @@ def test_lambda_vertical_index_uses_fresh_s3_cache(generator, monkeypatch):
 @pytest.mark.parametrize("case", ["stale", "missing", "corrupt", "invalid"])
 def test_lambda_vertical_index_rebuilds_when_s3_unusable(
         generator, monkeypatch, case):
-    """Missing, stale, corrupt, or invalid caches trigger a rebuild."""
+    """Unusable caches rebuild locally; only valid/missing caches are replaced."""
     calls = []
     stub_survey(monkeypatch, calls)
     if case == "stale":
@@ -622,8 +622,12 @@ def test_lambda_vertical_index_rebuilds_when_s3_unusable(
     datasets = generator._load_lambda_vertical_index(["dataset-a"])
     assert datasets["dataset-a"]["target_epsg"] == 5703
     assert datasets["dataset-a"]["kind"] == "navd88"
-    assert generator.VERTICAL_INDEX_ACCEPTED is True
     assert calls == [(["dataset-a"], 16)]
+    if case in {"corrupt", "invalid"}:
+        assert generator.VERTICAL_INDEX_ACCEPTED is False
+        assert fake.put_calls == []
+        return
+    assert generator.VERTICAL_INDEX_ACCEPTED is True
     assert len(fake.put_calls) == 1
     put = fake.put_calls[0]
     assert put["Key"] == "cache/vertical_index.json"
@@ -634,6 +638,77 @@ def test_lambda_vertical_index_rebuilds_when_s3_unusable(
         assert put["IfMatch"] == '"test-etag"'
         assert "IfNoneMatch" not in put
     assert json.loads(put["Body"])["datasets"] == datasets
+
+
+def test_lambda_vertical_index_does_not_overwrite_unreadable_object(
+        generator, monkeypatch, caplog):
+    """An ETag from an unreadable restored object cannot authorize a rewrite."""
+    stub_survey(monkeypatch)
+    fake = FakeS3(
+        body=b"", age=timedelta(hours=1), etag='"restored-etag"')
+
+    class FailingBody:
+        def read(self):
+            raise OSError("stream interrupted")
+
+    def get_object(**kwargs):
+        fake.get_calls += 1
+        return {
+            "Body": FailingBody(),
+            "LastModified": fake.last_modified,
+            "ETag": fake.etag,
+        }
+
+    fake.get_object = get_object
+    monkeypatch.setattr(generator, "s3", fake)
+
+    with caplog.at_level(logging.WARNING):
+        datasets = generator._load_lambda_vertical_index(["dataset-a"])
+
+    assert datasets["dataset-a"]["kind"] == "navd88"
+    assert generator.VERTICAL_INDEX_ACCEPTED is False
+    assert fake.put_calls == []
+    assert "without overwriting it" in caplog.text
+
+
+def test_lambda_vertical_index_uses_bundled_records_missing_from_stale_s3(
+        generator, monkeypatch):
+    """A stale S3 catalog does not hide newer bundled known mappings."""
+    name = "NV_LasVegasValley_2010"
+    bundled = generator._load_vertical_index(generator.VERTICAL_INDEX_FILE)
+    gap_name = next(
+        name for name, record in bundled.items()
+        if not record["assume"] and name != "NV_LasVegasValley_2010")
+    stale = {
+        "datasets": {name: vertical_record(kind="ngvd29", note="s3-known")}
+    }
+    fake = FakeS3(
+        body=json.dumps(stale).encode(), age=timedelta(hours=25))
+    monkeypatch.setattr(generator, "s3", fake)
+
+    def unknown_row(dataset_name):
+        return {
+            "name": dataset_name,
+            "status": "ok",
+            "vert_datum_epsg": "",
+            "vertical_name": "",
+            "vert_datum": "",
+            "wkt": "",
+            "vertical_classes": [],
+        }
+
+    rows = [unknown_row(name), unknown_row(gap_name)]
+    monkeypatch.setattr(
+        "survey_vertical_crs.survey_names",
+        lambda names, workers=16: rows,
+    )
+
+    datasets = generator._load_lambda_vertical_index([name, gap_name])
+
+    assert datasets[name]["kind"] == "ngvd29"
+    assert datasets[name]["note"] == "s3-known"
+    assert datasets[gap_name] == bundled[gap_name]
+    assert generator.VERTICAL_INDEX_ACCEPTED is True
 
 
 def test_lambda_vertical_index_preserves_known_records_from_baseline(
@@ -749,7 +824,7 @@ def test_lambda_vertical_index_serves_known_baseline_when_survey_fails(
     with caplog.at_level(logging.WARNING):
         datasets = generator._load_lambda_vertical_index(["dataset-a"])
 
-    assert datasets == known
+    assert datasets["dataset-a"] == known["dataset-a"]
     assert fake.put_calls == []
     assert generator.VERTICAL_INDEX_ACCEPTED is False
     assert "serving a rebuilt catalog" in caplog.text

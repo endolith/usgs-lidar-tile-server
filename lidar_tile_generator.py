@@ -348,23 +348,27 @@ def _load_lambda_vertical_index(names):
     A warm Lambda keeps the returned mapping in memory; this runs only during
     cold initialization. If S3 has no usable copy, or its copy is over 24
     hours old, rebuild from the loaded dataset names and upload the result so
-    the next cold start can reuse it. Rebuilds preserve known records from the
-    prior S3 catalog (even when stale), falling back to the bundled snapshot, so
-    a successful metadata lookup without usable WKT cannot erase an established
-    datum. Failed survey rows never publish a degraded catalog; if the existing
-    baseline already has known mappings for those datasets, a catalog rebuilt
-    from successful rows and that known baseline is served without refreshing
-    S3, otherwise startup fails: serving tiles with an untrusted datum index
-    would silently mislabel heights.
+    the next cold start can reuse it. Rebuilds combine the prior S3 catalog
+    (even when stale) with the bundled snapshot: known S3 records are
+    authoritative, and known bundled records fill gaps where S3 has no known
+    mapping, so a successful metadata lookup without usable WKT cannot erase an
+    established datum or hide a newer bundled mapping. Failed survey rows never
+    publish a degraded catalog; if the existing baseline already has known
+    mappings for those datasets, a catalog rebuilt from successful rows and
+    that known baseline is served without refreshing S3, otherwise startup
+    fails: serving tiles with an untrusted datum index would silently mislabel
+    heights. An S3 object that cannot be read or validated is not overwritten;
+    the local rebuild is served without publishing shared tiles.
     """
     global VERTICAL_INDEX_ACCEPTED
     VERTICAL_INDEX_ACCEPTED = False
     existing = None
     cache_etag = None
+    cached_object_unusable = False
+    obj = None
     try:
         obj = s3.get_object(
             Bucket=BUCKET_NAME, Key=VERTICAL_INDEX_CACHE_KEY)
-        cache_etag = obj.get('ETag')
         last_modified = obj['LastModified']
         index = json.loads(obj['Body'].read().decode('utf-8'))
         datasets = _validate_vertical_index(index)
@@ -372,20 +376,32 @@ def _load_lambda_vertical_index(names):
             logger.info("Using cached vertical index from S3 (fresh)")
             VERTICAL_INDEX_ACCEPTED = True
             return datasets
+        cache_etag = obj.get('ETag')
         existing = datasets
         logger.info("S3 cached vertical index is stale - rebuilding from EPT")
     except (BotoCoreError, ClientError, OSError, ValueError, KeyError,
             TypeError) as e:
+        cached_object_unusable = obj is not None
         logger.info(f"No usable S3 vertical index cache found: {e}")
 
+    try:
+        bundled = _load_vertical_index(VERTICAL_INDEX_FILE)
+    except (OSError, ValueError, KeyError) as e:
+        logger.warning(
+            "Could not load bundled vertical index as preservation "
+            "baseline: %s", e)
+        bundled = {}
+
     if existing is None:
-        try:
-            existing = _load_vertical_index(VERTICAL_INDEX_FILE)
-        except (OSError, ValueError, KeyError) as e:
-            logger.warning(
-                "Could not load bundled vertical index as preservation "
-                "baseline: %s", e)
-            existing = {}
+        existing = bundled
+    else:
+        combined = dict(existing)
+        for name, record in bundled.items():
+            current = combined.get(name)
+            if current is None or (
+                    current.get('assume') and not record.get('assume')):
+                combined[name] = record
+        existing = combined
 
     from build_vertical_index import build_index
     from survey_vertical_crs import survey_names
@@ -422,6 +438,13 @@ def _load_lambda_vertical_index(names):
     logger.info(
         "Built vertical index for %d datasets (%d preserved known entries)",
         len(datasets), len(preserved))
+
+    if cached_object_unusable:
+        logger.warning(
+            "Existing S3 vertical index object could not be read or "
+            "validated; serving local rebuild without overwriting it or "
+            "publishing shared tiles")
+        return datasets
 
     try:
         put_kwargs = {
