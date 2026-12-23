@@ -94,17 +94,21 @@ def download_grid(name, expected_size, proj_dir):
         response = urllib.request.urlopen(url, timeout=60)
     except (urllib.error.URLError, TimeoutError) as e:
         raise GridDownloadError(f'{url}: {e}') from e
-    with response, open(tmp, 'wb') as out:
-        _copy_response(response, out, url)
+    try:
+        with response, open(tmp, 'wb') as out:
+            _copy_response(response, out, url)
 
-    got = os.path.getsize(tmp)
-    if got != expected_size:
-        os.remove(tmp)
-        raise GridDownloadError(
-            f'{name}: expected {expected_size} bytes but got {got}. '
-            'The download was truncated or the file changed on the CDN.')
+        got = os.path.getsize(tmp)
+        if got != expected_size:
+            raise GridDownloadError(
+                f'{name}: expected {expected_size} bytes but got {got}. '
+                'The download was truncated or the file changed on the CDN.')
 
-    os.replace(tmp, dest)
+        os.replace(tmp, dest)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        raise
     return 'downloaded'
 
 

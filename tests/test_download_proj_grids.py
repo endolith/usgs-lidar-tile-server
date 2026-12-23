@@ -46,6 +46,7 @@ def test_network_timeout_is_reported_as_download_error(
     assert "error:" in err
     assert "timed out" in err
     assert not (tmp_path / "grid.tif").exists()
+    assert not (tmp_path / "grid.tif.part").exists()
 
 
 def test_truncated_download_fails_and_removes_partial(
