@@ -2,10 +2,12 @@ import base64
 import io
 import json
 import logging
+import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
+from conftest import find_proj_db
 from shapely.geometry import box
 
 
@@ -391,6 +393,66 @@ def test_get_3dep_data_passes_wkt_extent_to_pipeline(
     assert len(captured) == 1
     assert isinstance(captured[0], str)
     assert captured[0].startswith("POLYGON")
+
+
+def test_find_proj_db_supports_path_separated_directories(tmp_path):
+    """Fixture lookup finds proj.db in a path-separated PROJ data list."""
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    first = tmp_path / "first"
+    first.mkdir()
+    second = tmp_path / "second"
+    second.mkdir()
+    (second / "proj.db").write_text("database")
+    data_dir = os.pathsep.join([str(empty), str(first), str(second)])
+
+    assert find_proj_db(data_dir) == second / "proj.db"
+
+
+def test_get_3dep_data_falls_back_when_territory_target_is_unusable(
+        generator, monkeypatch, tmp_path, caplog):
+    """A failed territory target retries in NAVD88 when a source is usable."""
+    monkeypatch.chdir(tmp_path)
+    tile = generator.tile_to_aoi(18, 77030, 97566, expand_factor=1)
+    dataset_geom = box(*tile.bounds)
+    names = ["territory-source", "navd88-source"]
+    records = {
+        "territory-source": {
+            "kind": "ellipsoidal", "src_epsg": None, "assume": False,
+            "mixed": False, "target_epsg": 6641,
+        },
+        "navd88-source": {
+            "kind": "navd88", "src_epsg": 5703, "assume": False,
+            "mixed": False, "target_epsg": 5703,
+        },
+    }
+    monkeypatch.setattr(generator, "names", names)
+    monkeypatch.setattr(
+        generator, "geometries_GCS",
+        [box(-74, 40, -73, 41), box(-74, 40, -73, 41)])
+    monkeypatch.setattr(
+        generator, "geometries_EPSG3857", [dataset_geom, dataset_geom])
+    monkeypatch.setattr(generator, "urls", names)
+    monkeypatch.setattr(generator, "num_points", [1000, 2000])
+    monkeypatch.setattr(generator, "get_vertical_record", records.get)
+    monkeypatch.setattr(
+        generator, "_vertical_conversion_error",
+        lambda *args: RuntimeError("required grid unavailable"))
+    captured = {}
+
+    def fake_pipeline(extent, dataset_names, *args, **kwargs):
+        captured["target_epsg"] = kwargs["target_epsg"]
+        raise RuntimeError("stop after pipeline build")
+
+    monkeypatch.setattr(generator, "build_pdal_pipeline", fake_pipeline)
+
+    with caplog.at_level(logging.WARNING), pytest.raises(
+            RuntimeError, match="stop after pipeline build"):
+        generator.get_3dep_data(
+            18, 77030, 97566, "mean", logging.getLogger("test"))
+
+    assert captured["target_epsg"] == 5703
+    assert "falling back to NAVD88" in caplog.text
 
 
 @pytest.mark.parametrize("target_epsg", ["5703", None, 5703.0, True])

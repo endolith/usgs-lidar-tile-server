@@ -518,7 +518,7 @@ def _source_vertical_srs(record):
 
 
 def _convertible_dataset_indices(names, records, target_epsg, tile_logger,
-                                 sample_points_3857):
+                                 sample_points_3857, require_any=True):
     """Drop sources whose vertical datum PROJ cannot convert to the target.
 
     A tile can overlap a local-tidal-datum survey and a dataset mislabeled or
@@ -526,7 +526,8 @@ def _convertible_dataset_indices(names, records, target_epsg, tile_logger,
     example NAVD88 and PRVD02). Failing every branch leaves the user with an
     error tile; skip the unconvertible source with a warning and render the
     sources that can be compared. If none can be converted, keep failing
-    loudly instead of producing an empty or mislabeled tile.
+    loudly instead of producing an empty or mislabeled tile unless
+    ``require_any`` is false so the caller can retry another target datum.
     """
     target_srs = f"EPSG:3857+{target_epsg}"
     kept = []
@@ -550,7 +551,7 @@ def _convertible_dataset_indices(names, records, target_epsg, tile_logger,
             f"Skipping dataset {name}: no non-ballpark vertical conversion "
             f"from {src_srs} to {target_srs} for this tile ({error})")
         skipped.append((name, src_srs, record))
-    if not kept:
+    if not kept and require_any:
         name, src_srs, record = skipped[0]
         if record.get('src_epsg') == 3855:
             require_vertical_conversion(
@@ -1311,7 +1312,18 @@ def get_3dep_data(zoom, x, y, grid_method, tile_logger):
     sample_points_3857 = _sample_points_3857(AOI_EPSG3857_expanded)
     keep = _convertible_dataset_indices(
         usgs_3dep_datasets, vertical_records, target_epsg, tile_logger,
-        sample_points_3857)
+        sample_points_3857,
+        require_any=target_epsg == DEFAULT_VERTICAL_EPSG)
+    if not keep and target_epsg != DEFAULT_VERTICAL_EPSG:
+        fallback_epsg = DEFAULT_VERTICAL_EPSG
+        keep = _convertible_dataset_indices(
+            usgs_3dep_datasets, vertical_records, fallback_epsg, tile_logger,
+            sample_points_3857)
+        tile_logger.warning(
+            f"No source can convert to the territory vertical datum "
+            f"EPSG:{target_epsg}; falling back to NAVD88 metres "
+            f"(EPSG:{fallback_epsg}) for this tile")
+        target_epsg = fallback_epsg
     usgs_3dep_datasets = [usgs_3dep_datasets[i] for i in keep]
     vertical_records = [vertical_records[i] for i in keep]
     number_pts_est = [number_pts_est[i] for i in keep]

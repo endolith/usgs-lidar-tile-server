@@ -10,6 +10,18 @@ import pytest
 from shapely.geometry import box
 
 
+def find_proj_db(data_dir):
+    """Return proj.db from the first existing directory in a PROJ data path."""
+    for directory in data_dir.split(os.pathsep):
+        if not directory:
+            continue
+        candidate = Path(directory) / "proj.db"
+        if candidate.is_file():
+            return candidate
+    raise FileNotFoundError(
+        f"proj.db not found in PROJ data path: {data_dir}")
+
+
 @pytest.fixture(scope="session")
 def generator():
     """Import lidar_tile_generator without network/AWS access.
@@ -33,7 +45,7 @@ def generator():
     proj_data.mkdir()
     import pyproj.datadir
     shutil.copyfile(
-        Path(pyproj.datadir.get_data_dir()) / "proj.db", proj_data / "proj.db"
+        find_proj_db(pyproj.datadir.get_data_dir()), proj_data / "proj.db"
     )
     from download_proj_grids import PROJ_GRIDS
     for grid_name in PROJ_GRIDS:
