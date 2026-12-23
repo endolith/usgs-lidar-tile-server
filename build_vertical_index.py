@@ -310,14 +310,19 @@ def build_index(rows, existing=None):
         previous = existing.get(row['name'])
         if rec.get('assume') and previous and not previous.get('assume'):
             # A failed or unknown survey lookup should not erase a datum
-            # that was successfully established on an earlier run. Keep any
-            # newly detected mixed-datum evidence from the current survey.
-            new_mixed = rec.get('mixed', False)
+            # that was successfully established on an earlier run. Record the
+            # current survey's mixed-datum evidence (or keep the old flag for
+            # a failed row that carried no class evidence), and report the
+            # incoming row's assumption note rather than the replaced record.
+            incoming_note = rec.get('note')
+            if row.get('status') == 'ok' or row.get('vertical_classes'):
+                new_mixed = rec.get('mixed', False)
+            else:
+                new_mixed = rec.get('mixed', False) or previous.get('mixed', False)
             rec = dict(previous)
-            if new_mixed:
-                rec['mixed'] = True
+            rec['mixed'] = new_mixed
             rec['target_epsg'] = target_epsg(row['name'], rec)
-            preserved.append((row['name'], rec.get('note')))
+            preserved.append((row['name'], incoming_note))
         else:
             rec['target_epsg'] = target_epsg(row['name'], rec)
         datasets[row['name']] = rec
