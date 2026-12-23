@@ -90,6 +90,9 @@ def classify(wkt):
     family = datum_family_from_values(dauth, vname, dname)
     if family in KNOWN_FAMILIES or family == "ELLIPSOIDAL":
         return family
+    if dauth:
+        authority = norm(dauth)
+        identity = f"{identity}:epsg{authority}" if identity else f"epsg{authority}"
     return f"OTHER:{identity}" if identity else "OTHER"
 
 

@@ -59,6 +59,56 @@ def test_survey_uses_shared_name_aliases_without_authority():
     }) == "GUVD04"
 
 
+def test_survey_classification_keeps_unresolved_authorities_distinct():
+    """Different unresolved authority codes are not collapsed together."""
+    wkt_5101 = (
+        'VERT_CS["Unknown",VERT_DATUM["Unknown",5101,'
+        'AUTHORITY["EPSG","5101"]]]'
+    )
+    wkt_5104 = (
+        'VERT_CS["Unknown",VERT_DATUM["Unknown",5104,'
+        'AUTHORITY["EPSG","5104"]]]'
+    )
+
+    assert svc.classify(wkt_5101) != svc.classify(wkt_5104)
+    assert svc.classify(wkt_5101) == svc.classify(wkt_5101)
+
+
+def test_survey_dataset_reports_mixed_distinct_unresolved_authorities(
+        monkeypatch):
+    """survey_dataset keeps both unresolved authorities as mixed classes."""
+    wkts = [
+        'VERT_CS["Unknown",VERT_DATUM["Unknown",5101,'
+        'AUTHORITY["EPSG","5101"]]]',
+        'VERT_CS["Unknown",VERT_DATUM["Unknown",5104,'
+        'AUTHORITY["EPSG","5104"]]]',
+    ]
+
+    def fake_get(url, timeout=None):
+        if "list-type=2" in url:
+            return FakeResponse(
+                text="<ListBucketResult><Key>foo/ept-sources/source.json"
+                     "</Key></ListBucketResult>")
+        return FakeResponse(payload={
+            "layers": {"0": {
+                "readers.las": {
+                    "comp_spatialreference": wkts[0]},
+                "readers.las_1": {
+                    "comp_spatialreference": wkts[1]},
+            }}
+        })
+
+    monkeypatch.setattr(svc.S, "get", fake_get)
+
+    row = svc.survey_dataset("foo")
+
+    assert row["status"] == "ok"
+    assert len(row["vertical_classes"]) == 2
+    assert row["vertical_class"].startswith("MIXED:")
+    record = bvi.classify(row)
+    assert record["mixed"] is True
+
+
 def test_collect_wkts_finds_nested_metadata_wkts():
     """Manifest metadata can nest comp_spatialreference in lists/dicts."""
     metadata = {
