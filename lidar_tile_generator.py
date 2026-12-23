@@ -414,8 +414,33 @@ def _load_lambda_vertical_index(names):
         s3.put_object(**put_kwargs)
         logger.info("Uploaded fresh vertical index to S3 cache")
     except Exception as e:
+        if _is_catalog_write_conflict(e):
+            logger.warning(
+                "Vertical index upload conflicted with another refresh; "
+                "loading the accepted S3 catalog: %s", e)
+            try:
+                obj = s3.get_object(
+                    Bucket=BUCKET_NAME, Key=VERTICAL_INDEX_CACHE_KEY)
+                accepted_index = json.loads(
+                    obj['Body'].read().decode('utf-8'))
+                return _validate_vertical_index(accepted_index)
+            except Exception as read_error:
+                raise RuntimeError(
+                    "Vertical index upload conflicted and the accepted "
+                    f"catalog could not be loaded: {read_error}") from read_error
         logger.warning(f"Failed to upload vertical index to S3: {e}")
     return datasets
+
+
+def _is_catalog_write_conflict(error):
+    """Return whether an S3 PutObject failed because the ETag changed."""
+    if not isinstance(error, ClientError):
+        return False
+    response = error.response or {}
+    code = str(response.get('Error', {}).get('Code', ''))
+    status = response.get('ResponseMetadata', {}).get('HTTPStatusCode')
+    return status in (409, 412) or code in (
+        'ConditionalRequestConflict', 'PreconditionFailed', '409', '412')
 
 
 def get_vertical_record(name):

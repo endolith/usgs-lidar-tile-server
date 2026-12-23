@@ -499,8 +499,9 @@ def test_load_vertical_index_accepts_integer_target_epsg(generator, tmp_path):
 
 class FakeS3:
     def __init__(self, body=None, age=None, get_error=None, put_error=None,
-                 etag='"test-etag"'):
+                 etag='"test-etag"', get_bodies=None):
         self.body = body
+        self.body_sequence = list(get_bodies) if get_bodies is not None else None
         self.last_modified = (
             datetime.now(timezone.utc) - age if age is not None else None)
         self.get_error = get_error
@@ -513,8 +514,11 @@ class FakeS3:
         self.get_calls += 1
         if self.get_error is not None:
             raise self.get_error
+        body = self.body
+        if self.body_sequence is not None:
+            body = self.body_sequence.pop(0)
         return {
-            "Body": io.BytesIO(self.body),
+            "Body": io.BytesIO(body),
             "LastModified": self.last_modified,
             "ETag": self.etag,
         }
@@ -766,6 +770,65 @@ def test_lambda_vertical_index_continues_when_upload_fails(
         datasets = generator._load_lambda_vertical_index(["dataset-a"])
     assert datasets["dataset-a"]["kind"] == "navd88"
     assert "Failed to upload vertical index to S3" in caplog.text
+
+
+def test_lambda_vertical_index_adopts_accepted_catalog_on_conflict(
+        generator, monkeypatch):
+    """A worker that loses a conditional upload uses the accepted catalog."""
+    from botocore.exceptions import ClientError
+
+    stub_survey(monkeypatch)
+    stale = json.dumps(
+        {"datasets": {"dataset-a": {"target_epsg": 5703}}}).encode()
+    accepted = {
+        "datasets": {"dataset-a": {
+            "kind": "navd88",
+            "unit": "m",
+            "src_epsg": "6641",
+            "target_epsg": 5703,
+        }}
+    }
+    fake = FakeS3(
+        age=timedelta(hours=25),
+        get_bodies=[stale, json.dumps(accepted).encode()],
+        put_error=ClientError(
+            {"Error": {"Code": "PreconditionFailed"},
+             "ResponseMetadata": {"HTTPStatusCode": 412}}, "PutObject"))
+    monkeypatch.setattr(generator, "s3", fake)
+
+    datasets = generator._load_lambda_vertical_index(["dataset-a"])
+
+    assert datasets == accepted["datasets"]
+    assert fake.get_calls == 2
+    assert len(fake.put_calls) == 1
+
+
+def test_lambda_vertical_index_fails_if_conflict_reload_fails(
+        generator, monkeypatch):
+    """A losing worker does not serve its own catalog if reload fails."""
+    from botocore.exceptions import ClientError
+
+    stub_survey(monkeypatch)
+    stale = json.dumps(
+        {"datasets": {"dataset-a": {"target_epsg": 5703}}}).encode()
+    fake = FakeS3(
+        body=stale, age=timedelta(hours=25),
+        put_error=ClientError(
+            {"Error": {"Code": "PreconditionFailed"},
+             "ResponseMetadata": {"HTTPStatusCode": 412}}, "PutObject"))
+    original_get = fake.get_object
+
+    def get_then_fail(**kwargs):
+        if fake.get_calls == 0:
+            return original_get(**kwargs)
+        fake.get_calls += 1
+        raise OSError("read denied")
+
+    fake.get_object = get_then_fail
+    monkeypatch.setattr(generator, "s3", fake)
+
+    with pytest.raises(RuntimeError, match="accepted catalog could not be loaded"):
+        generator._load_lambda_vertical_index(["dataset-a"])
 
 
 def test_lambda_vertical_index_survey_failure_is_fatal(generator, monkeypatch):
