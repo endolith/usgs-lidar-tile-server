@@ -338,9 +338,11 @@ def _load_lambda_vertical_index(names):
     would silently mislabel heights.
     """
     existing = None
+    cache_etag = None
     try:
         obj = s3.get_object(
             Bucket=BUCKET_NAME, Key=VERTICAL_INDEX_CACHE_KEY)
+        cache_etag = obj.get('ETag')
         last_modified = obj['LastModified']
         index = json.loads(obj['Body'].read().decode('utf-8'))
         datasets = _validate_vertical_index(index)
@@ -399,11 +401,17 @@ def _load_lambda_vertical_index(names):
         len(datasets), len(preserved))
 
     try:
-        s3.put_object(
-            Bucket=BUCKET_NAME,
-            Key=VERTICAL_INDEX_CACHE_KEY,
-            Body=json.dumps(index, indent=1, sort_keys=True).encode('utf-8'),
-            ContentType='application/json')
+        put_kwargs = {
+            'Bucket': BUCKET_NAME,
+            'Key': VERTICAL_INDEX_CACHE_KEY,
+            'Body': json.dumps(index, indent=1, sort_keys=True).encode('utf-8'),
+            'ContentType': 'application/json',
+        }
+        if cache_etag is not None:
+            put_kwargs['IfMatch'] = cache_etag
+        else:
+            put_kwargs['IfNoneMatch'] = '*'
+        s3.put_object(**put_kwargs)
         logger.info("Uploaded fresh vertical index to S3 cache")
     except Exception as e:
         logger.warning(f"Failed to upload vertical index to S3: {e}")
@@ -1650,7 +1658,8 @@ def get_tile_filename(grid_method, zoom, x, y):
     return f'{base_path}/{grid_method}/{zoom}/{x}/{y}.jpg'
 
 
-def save_tile_jpg(high_pass_dsm, zoom, x, y, grid_method, tile_logger, tile_size=256):
+def save_tile_jpg(high_pass_dsm, zoom, x, y, grid_method, tile_logger,
+                  tile_size=256, filename=None):
     tile_logger.info("save_tile_jpg started")
 
     # The DSM data shape should now be consistent with the tile boundary
@@ -1669,7 +1678,7 @@ def save_tile_jpg(high_pass_dsm, zoom, x, y, grid_method, tile_logger, tile_size
         fig.subplots_adjust(left=0, right=1, top=1,
                             bottom=0, wspace=0, hspace=0)
 
-    tile_filename = get_tile_filename(grid_method, zoom, x, y)
+    tile_filename = filename or get_tile_filename(grid_method, zoom, x, y)
 
     # Ensure the directory structure exists
     os.makedirs(os.path.dirname(tile_filename), exist_ok=True)
@@ -1735,14 +1744,28 @@ def generate_tile(grid_method, zoom, x, y):
     with timed("Image processing", tile_logger):
         high_pass_dsm = process_dsm(dsm, grid_method, zoom, x, y, tile_logger)
 
-    with timed("Tile save", tile_logger):
-        tile_filename = save_tile_jpg(high_pass_dsm, zoom, x, y, grid_method, tile_logger, 256)
+    final_filename = get_tile_filename(grid_method, zoom, x, y)
+    temp_filename = f"{final_filename}.tmp-{os.getpid()}"
+    try:
+        with timed("Tile save", tile_logger):
+            saved_filename = save_tile_jpg(
+                high_pass_dsm, zoom, x, y, grid_method, tile_logger, 256,
+                filename=temp_filename)
 
-    # -------------------------------------------------------------------
-    # Embed metadata into the generated JPEG
-    # -------------------------------------------------------------------
-    with timed("Metadata embedding", tile_logger):
-        embed_metadata_jpg(tile_filename, meta_dict, tile_logger)
+        # -------------------------------------------------------------------
+        # Embed metadata into the generated JPEG
+        # -------------------------------------------------------------------
+        with timed("Metadata embedding", tile_logger):
+            embed_metadata_jpg(saved_filename, meta_dict, tile_logger)
+
+        os.replace(saved_filename, final_filename)
+        tile_filename = final_filename
+    except BaseException:
+        try:
+            os.remove(temp_filename)
+        except FileNotFoundError:
+            pass
+        raise
 
     # Read the generated tile
     with open(tile_filename, 'rb') as f:

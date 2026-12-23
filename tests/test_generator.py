@@ -498,12 +498,14 @@ def test_load_vertical_index_accepts_integer_target_epsg(generator, tmp_path):
 
 
 class FakeS3:
-    def __init__(self, body=None, age=None, get_error=None, put_error=None):
+    def __init__(self, body=None, age=None, get_error=None, put_error=None,
+                 etag='"test-etag"'):
         self.body = body
         self.last_modified = (
             datetime.now(timezone.utc) - age if age is not None else None)
         self.get_error = get_error
         self.put_error = put_error
+        self.etag = etag
         self.get_calls = 0
         self.put_calls = []
 
@@ -514,6 +516,7 @@ class FakeS3:
         return {
             "Body": io.BytesIO(self.body),
             "LastModified": self.last_modified,
+            "ETag": self.etag,
         }
 
     def put_object(self, **kwargs):
@@ -583,6 +586,12 @@ def test_lambda_vertical_index_rebuilds_when_s3_unusable(
     assert len(fake.put_calls) == 1
     put = fake.put_calls[0]
     assert put["Key"] == "cache/vertical_index.json"
+    if case == "missing":
+        assert put["IfNoneMatch"] == "*"
+        assert "IfMatch" not in put
+    else:
+        assert put["IfMatch"] == '"test-etag"'
+        assert "IfNoneMatch" not in put
     assert json.loads(put["Body"])["datasets"] == datasets
 
 
@@ -1032,6 +1041,36 @@ def test_process_dsm_high_passes_elevation_methods(generator, tmp_path):
     expected = direct_normalization(generator, dsm, 18, 77030, 97566)
 
     assert not np.allclose(result, expected)
+
+
+def test_generate_tile_removes_unannotated_jpeg_on_metadata_failure(
+        generator, monkeypatch, tmp_path):
+    """A JPEG is not left at the reusable path if EXIF embedding fails."""
+    import numpy as np
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(
+        generator, "get_3dep_data",
+        lambda *args: (np.ones((2, 2)), {"sources": []}))
+    monkeypatch.setattr(generator, "process_dsm", lambda *args: np.ones((2, 2)))
+
+    def fake_save(high_pass_dsm, zoom, x, y, grid_method, tile_logger,
+                  tile_size=256, filename=None):
+        Path(filename).parent.mkdir(parents=True, exist_ok=True)
+        Path(filename).write_bytes(b"jpeg")
+        return filename
+
+    monkeypatch.setattr(generator, "save_tile_jpg", fake_save)
+    monkeypatch.setattr(
+        generator, "embed_metadata_jpg",
+        lambda *args: (_ for _ in ()).throw(RuntimeError("EXIF failure")))
+
+    with pytest.raises(RuntimeError, match="EXIF failure"):
+        generator.generate_tile("mean", 18, 77030, 97566)
+
+    final_path = Path(generator.get_tile_filename("mean", 18, 77030, 97566))
+    assert not final_path.exists()
+    assert list(final_path.parent.glob("*.tmp-*")) == []
 
 
 def test_require_proj_grids_uses_only_proj_data_when_set(
