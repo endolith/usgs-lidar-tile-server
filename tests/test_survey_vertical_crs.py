@@ -1,3 +1,4 @@
+import json
 import time
 
 import pytest
@@ -56,3 +57,108 @@ def test_survey_uses_shared_name_aliases_without_authority():
         "vertical_name": "Guam",
         "vert_datum": "Unknown",
     }) == "GUVD04"
+
+
+def test_collect_wkts_finds_nested_metadata_wkts():
+    """Manifest metadata can nest comp_spatialreference in lists/dicts."""
+    metadata = {
+        "manifest": {
+            "entries": [
+                {"comp_spatialreference": "WKT_A"},
+                {"nested": {"comp_spatialreference": "WKT_B"}},
+            ]
+        }
+    }
+
+    assert svc.collect_wkts(metadata) == ["WKT_A", "WKT_B"]
+
+
+class FakeResponse:
+    def __init__(self, status_code=200, text="", payload=None, json_error=None):
+        self.status_code = status_code
+        self.text = text
+        self._payload = payload
+        self._json_error = json_error
+
+    def json(self):
+        if self._json_error is not None:
+            raise self._json_error
+        return self._payload
+
+
+def test_survey_dataset_parses_nested_wkt_and_declared_authority(monkeypatch):
+    """survey_dataset() uses first_source_key() and extracts nested WKT data."""
+    calls = []
+    wkt = (
+        'COMPD_CS["NAD83 + GUVD04",'
+        'VERT_CS["Guam Vertical Datum of 2004",'
+        'VERT_DATUM["Guam",5100,AUTHORITY["EPSG","1126"]]]]'
+    )
+
+    def fake_get(url, timeout=None):
+        calls.append(url)
+        if "list-type=2" in url:
+            return FakeResponse(
+                text="<ListBucketResult><Key>foo/ept-sources/source.json"
+                     "</Key></ListBucketResult>")
+        return FakeResponse(payload={
+            "layers": {"0": {
+                "readers.las": {"comp_spatialreference": wkt}}}
+        })
+
+    monkeypatch.setattr(svc.S, "get", fake_get)
+
+    row = svc.survey_dataset("foo")
+
+    assert row["status"] == "ok"
+    assert row["vertical_classes"] == ["GUVD04"]
+    assert row["vert_datum_epsg"] == "1126"
+    assert row["wkt"] == wkt
+    assert any("foo/ept-sources/source.json" in url for url in calls)
+
+
+@pytest.mark.parametrize("response_status, expected", [(503, "list 503")])
+def test_survey_dataset_reports_list_http_failure(
+        monkeypatch, response_status, expected):
+    """A failed source-list HTTP response produces an error status row."""
+    monkeypatch.setattr(
+        svc.S, "get",
+        lambda url, timeout=None: FakeResponse(status_code=response_status))
+
+    row = svc.survey_dataset("foo")
+
+    assert row["status"] == expected
+
+
+def test_survey_dataset_reports_metadata_http_failure(monkeypatch):
+    """A failed metadata HTTP response produces an error status row."""
+    def fake_get(url, timeout=None):
+        if "list-type=2" in url:
+            return FakeResponse(
+                text="<ListBucketResult><Key>foo/ept-sources/source.json"
+                     "</Key></ListBucketResult>")
+        return FakeResponse(status_code=500)
+
+    monkeypatch.setattr(svc.S, "get", fake_get)
+
+    row = svc.survey_dataset("foo")
+
+    assert row["status"] == "get 500"
+
+
+def test_survey_dataset_reports_json_decode_failure(monkeypatch):
+    """Malformed metadata JSON becomes an error row, not an exception."""
+    def fake_get(url, timeout=None):
+        if "list-type=2" in url:
+            return FakeResponse(
+                text="<ListBucketResult><Key>foo/ept-sources/source.json"
+                     "</Key></ListBucketResult>")
+        return FakeResponse(
+            json_error=json.JSONDecodeError("bad json", "", 0))
+
+    monkeypatch.setattr(svc.S, "get", fake_get)
+
+    row = svc.survey_dataset("foo")
+
+    assert row["status"] == "error"
+    assert "JSONDecodeError" in row["error"]
