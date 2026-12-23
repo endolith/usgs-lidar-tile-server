@@ -184,11 +184,6 @@ def datum_family(row):
         row.get('vert_datum'))
 
 
-def is_ellipsoidal(row):
-    blob = norm(row.get('vertical_name'))
-    return 'ellipsoid' in blob
-
-
 def classify(row):
     """Return an index record for one survey row."""
     wkt = row.get('wkt') or ''
@@ -213,7 +208,7 @@ def classify(row):
             'note': f'survey status: {status}',
         }
 
-    if family == 'ELLIPSOIDAL' or is_ellipsoidal(row):
+    if family == 'ELLIPSOIDAL':
         # Heights are ellipsoidal; the datum must be applied with a geoid
         # model, so no single vertical EPSG describes the source.
         return {
