@@ -1,4 +1,5 @@
 import json
+import os
 
 import pytest
 
@@ -120,6 +121,8 @@ def run_main(monkeypatch, survey_rows, out_path):
 
 def test_main_writes_world_readable_catalog(monkeypatch, tmp_path):
     """Atomic replacement keeps the catalog readable by the Lambda runtime."""
+    if os.name == "nt":
+        pytest.skip("POSIX permission bits are not represented on Windows")
     out_path = tmp_path / "vertical_index.json"
 
     run_main(monkeypatch, [GUAM_ROW], out_path)
