@@ -80,6 +80,7 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 
 import boto3
+from botocore.exceptions import BotoCoreError, ClientError
 import geopandas as gpd
 import mercantile
 import numpy as np
@@ -330,8 +331,10 @@ def _load_lambda_vertical_index(names):
     the next cold start can reuse it. Rebuilds preserve known records from the
     prior S3 catalog (even when stale), falling back to the bundled snapshot, so
     a successful metadata lookup without usable WKT cannot erase an established
-    datum. Survey/build failures are fatal: serving tiles with an untrusted
-    datum index would silently mislabel heights.
+    datum. Failed survey rows never publish a degraded catalog; if the existing
+    baseline already has known mappings for those datasets, it is served without
+    refreshing S3, otherwise startup fails: serving tiles with an untrusted datum
+    index would silently mislabel heights.
     """
     existing = None
     try:
@@ -347,7 +350,8 @@ def _load_lambda_vertical_index(names):
             return datasets
         existing = datasets
         logger.info("S3 cached vertical index is stale - rebuilding from EPT")
-    except Exception as e:
+    except (BotoCoreError, ClientError, OSError, ValueError, KeyError,
+            TypeError) as e:
         logger.info(f"No usable S3 vertical index cache found: {e}")
 
     if existing is None:
@@ -373,6 +377,16 @@ def _load_lambda_vertical_index(names):
             for row in shown)
         if len(failed) > len(shown):
             details += f"; and {len(failed) - len(shown)} more"
+        known_baseline = all(
+            row.get('name') in existing
+            and not existing[row['name']].get('assume')
+            for row in failed)
+        if known_baseline:
+            logger.warning(
+                "Vertical CRS survey failed for %d dataset(s) (%s); serving "
+                "the existing vertical catalog without refreshing S3",
+                len(failed), details)
+            return existing
         raise RuntimeError(
             f"Vertical CRS survey failed for {len(failed)} dataset(s): "
             f"{details}")
@@ -698,6 +712,9 @@ def build_pdal_pipeline(extent_epsg3857, usgs_3dep_dataset_names,
         pipeline_stages.append(reader)
 
         if via_ellipsoid:
+            if src_epsg == 3855:
+                require_vertical_conversion(
+                    reader_srs, "EPSG:4979", name, sample_points_3857)
             require_vertical_conversion(
                 "EPSG:4979", branch_out_srs, name, sample_points_3857)
             pipeline_stages.append({
