@@ -312,6 +312,39 @@ def test_build_pdal_pipeline_samples_extent_corners(
     }
 
 
+def test_build_pdal_pipeline_validates_egm2008_first_leg(
+        generator, monkeypatch):
+    """EGM2008 sources validate both grid conversion legs."""
+    calls = []
+
+    def conversion_error(src_srs, target_srs, sample_points_3857):
+        calls.append((src_srs, target_srs))
+        return None
+
+    monkeypatch.setattr(generator, "_vertical_conversion_error", conversion_error)
+    record = {
+        "kind": "egm2008",
+        "unit": "m",
+        "src_epsg": 3855,
+        "assume": False,
+        "mixed": False,
+        "target_epsg": 5703,
+    }
+    generator.build_pdal_pipeline(
+        EXTENT_3857,
+        ["dataset-a"],
+        0.5,
+        filterNoise=False,
+        reclassify=False,
+        savePointCloud=False,
+        vertical_records=[record],
+        target_epsg=5703,
+    )
+
+    assert ("EPSG:3857+3855", "EPSG:4979") in calls
+    assert ("EPSG:4979", "EPSG:3857+5703") in calls
+
+
 def test_get_3dep_data_passes_wkt_extent_to_pipeline(
         generator, monkeypatch, tmp_path):
     """get_3dep_data() uses its WKT expanded AOI without AttributeError."""
@@ -433,7 +466,7 @@ def test_lambda_vertical_index_rebuilds_when_s3_unusable(
             {"datasets": {"dataset-a": {"target_epsg": 5703}}}).encode()
         fake = FakeS3(body=fresh_body, age=timedelta(hours=25))
     elif case == "missing":
-        fake = FakeS3(head_error=RuntimeError("404"))
+        fake = FakeS3(head_error=OSError("404"))
     elif case == "corrupt":
         fake = FakeS3(body=b"{not json", age=timedelta(hours=1))
     else:
@@ -520,12 +553,60 @@ def test_lambda_vertical_index_falls_back_to_bundled_baseline(
     assert datasets[name]["assume"] is False
 
 
+def test_lambda_vertical_index_unexpected_cache_error_propagates(
+        generator, monkeypatch):
+    """Programming errors are not disguised as an absent S3 cache."""
+    fake = FakeS3(head_error=RuntimeError("programming bug"))
+    monkeypatch.setattr(generator, "s3", fake)
+
+    with pytest.raises(RuntimeError, match="programming bug"):
+        generator._load_lambda_vertical_index(["dataset-a"])
+
+
+def test_lambda_vertical_index_serves_known_baseline_when_survey_fails(
+        generator, monkeypatch, caplog):
+    """A failed lookup falls back to known records without publishing a rebuild."""
+    import survey_vertical_crs
+
+    known = {
+        "dataset-a": {
+            "kind": "ellipsoidal",
+            "unit": "m",
+            "src_epsg": None,
+            "assume": False,
+            "mixed": False,
+            "note": "ellipsoidal heights; needs a geoid model",
+            "target_epsg": 5703,
+        }
+    }
+    fake = FakeS3(
+        body=json.dumps({"datasets": known}).encode(),
+        age=timedelta(hours=25),
+    )
+    monkeypatch.setattr(generator, "s3", fake)
+    monkeypatch.setattr(
+        "survey_vertical_crs.survey_names",
+        lambda names, workers=16: [{
+            "name": name,
+            "status": "error",
+            "error": "metadata timed out",
+        } for name in names],
+    )
+
+    with caplog.at_level(logging.WARNING):
+        datasets = generator._load_lambda_vertical_index(["dataset-a"])
+
+    assert datasets == known
+    assert fake.put_calls == []
+    assert "serving the existing vertical catalog" in caplog.text
+
+
 def test_lambda_vertical_index_continues_when_upload_fails(
         generator, monkeypatch, caplog):
     """A failed cache upload warns but still serves the rebuilt index."""
     stub_survey(monkeypatch)
     fake = FakeS3(
-        head_error=RuntimeError("404"), put_error=RuntimeError("denied"))
+        head_error=OSError("404"), put_error=RuntimeError("denied"))
     monkeypatch.setattr(generator, "s3", fake)
 
     with caplog.at_level(logging.WARNING):
@@ -538,7 +619,7 @@ def test_lambda_vertical_index_survey_failure_is_fatal(generator, monkeypatch):
     """An exception during the survey stops startup without uploading."""
     import survey_vertical_crs
 
-    fake = FakeS3(head_error=RuntimeError("404"))
+    fake = FakeS3(head_error=OSError("404"))
     monkeypatch.setattr(generator, "s3", fake)
 
     def fail(names, workers=16):
@@ -555,7 +636,7 @@ def test_lambda_vertical_index_failed_survey_row_is_fatal(
     """A non-ok survey row fails startup instead of caching an assumed datum."""
     import survey_vertical_crs
 
-    fake = FakeS3(head_error=RuntimeError("404"))
+    fake = FakeS3(head_error=OSError("404"))
     monkeypatch.setattr(generator, "s3", fake)
 
     def failed_row(names, workers=16):
