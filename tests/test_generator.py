@@ -528,9 +528,10 @@ def test_load_vertical_index_accepts_integer_target_epsg(generator, tmp_path):
 
 class FakeS3:
     def __init__(self, body=None, age=None, get_error=None, put_error=None,
-                 etag='"test-etag"', get_bodies=None):
+                 etag='"test-etag"', get_bodies=None, get_ages=None):
         self.body = body
         self.body_sequence = list(get_bodies) if get_bodies is not None else None
+        self.age_sequence = list(get_ages) if get_ages is not None else None
         self.last_modified = (
             datetime.now(timezone.utc) - age if age is not None else None)
         self.get_error = get_error
@@ -546,6 +547,11 @@ class FakeS3:
         body = self.body
         if self.body_sequence is not None:
             body = self.body_sequence.pop(0)
+        if self.age_sequence is not None:
+            age = self.age_sequence.pop(0)
+            self.last_modified = (
+                datetime.now(timezone.utc) - age
+                if age is not None else None)
         return {
             "Body": io.BytesIO(body),
             "LastModified": self.last_modified,
@@ -821,6 +827,7 @@ def test_lambda_vertical_index_adopts_accepted_catalog_on_conflict(
     fake = FakeS3(
         age=timedelta(hours=25),
         get_bodies=[stale, json.dumps(accepted).encode()],
+        get_ages=[timedelta(hours=25), timedelta(hours=1)],
         put_error=ClientError(
             {"Error": {"Code": "PreconditionFailed"},
              "ResponseMetadata": {"HTTPStatusCode": 412}}, "PutObject"))
@@ -832,6 +839,39 @@ def test_lambda_vertical_index_adopts_accepted_catalog_on_conflict(
     assert fake.get_calls == 2
     assert len(fake.put_calls) == 1
     assert generator.VERTICAL_INDEX_ACCEPTED is True
+
+
+def test_lambda_vertical_index_withholds_publication_for_stale_conflict(
+        generator, monkeypatch, caplog):
+    """A stale conflict winner does not become the accepted catalog."""
+    from botocore.exceptions import ClientError
+
+    stub_survey(monkeypatch)
+    stale = {"datasets": {"dataset-a": vertical_record(
+        kind="ellipsoidal", src_epsg=None, note="stale")}}
+    fake = FakeS3(
+        body=json.dumps(stale).encode(), age=timedelta(hours=25),
+        put_error=ClientError(
+            {"Error": {"Code": "PreconditionFailed"},
+             "ResponseMetadata": {"HTTPStatusCode": 412}}, "PutObject"))
+    original_get = fake.get_object
+
+    def first_fail_then_get(**kwargs):
+        if fake.get_calls == 0:
+            fake.get_calls += 1
+            raise OSError("initial read failed")
+        return original_get(**kwargs)
+
+    fake.get_object = first_fail_then_get
+    monkeypatch.setattr(generator, "s3", fake)
+
+    with caplog.at_level(logging.WARNING):
+        datasets = generator._load_lambda_vertical_index(["dataset-a"])
+
+    assert datasets["dataset-a"]["kind"] == "navd88"
+    assert generator.VERTICAL_INDEX_ACCEPTED is False
+    assert fake.get_calls == 2
+    assert "existing S3 catalog is stale" in caplog.text
 
 
 def test_lambda_vertical_index_fails_if_conflict_reload_fails(

@@ -443,12 +443,20 @@ def _load_lambda_vertical_index(names):
                 "Vertical index upload conflicted with another refresh; "
                 "loading the accepted S3 catalog: %s", e)
             try:
-                obj = s3.get_object(
+                accepted_obj = s3.get_object(
                     Bucket=BUCKET_NAME, Key=VERTICAL_INDEX_CACHE_KEY)
                 accepted_index = json.loads(
-                    obj['Body'].read().decode('utf-8'))
-                datasets = _validate_vertical_index(accepted_index)
-                VERTICAL_INDEX_ACCEPTED = True
+                    accepted_obj['Body'].read().decode('utf-8'))
+                accepted_datasets = _validate_vertical_index(accepted_index)
+                accepted_age = (
+                    datetime.now(timezone.utc)
+                    - accepted_obj['LastModified'])
+                if accepted_age < VERTICAL_INDEX_MAX_AGE:
+                    VERTICAL_INDEX_ACCEPTED = True
+                    return accepted_datasets
+                logger.warning(
+                    "Vertical index upload conflicted but the existing S3 "
+                    "catalog is stale; withholding shared tile publication")
                 return datasets
             except Exception as read_error:
                 raise RuntimeError(
