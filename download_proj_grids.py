@@ -14,7 +14,7 @@ also contain PROJ's ``proj.db``; normally that is the environment's existing
 ``share/proj`` directory (find it with ``pyproj.datadir.get_data_dir()``), not
 a new grid-only directory:
 
-    python download_proj_grids.py --proj-dir "$(python -c 'import pyproj; print(pyproj.datadir.get_data_dir())')"
+    python download_proj_grids.py --proj-dir "$(python -c 'import os, pyproj; print(next(p for p in pyproj.datadir.get_data_dir().split(os.pathsep) if os.path.isfile(os.path.join(p, "proj.db"))))')"
 
 The expected byte size of each grid is checked after download so a truncated
 file fails the build instead of producing wrong heights later.

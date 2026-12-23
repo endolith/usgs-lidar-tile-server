@@ -47,7 +47,7 @@ This generates tiles directly without Docker, testing the complete pipeline with
 **Height conversion needs the PROJ grids and PROJ database.** The generator converts every dataset's heights to one vertical datum (see README, "Vertical Datums"). That needs geoid/EGM2008/VERTCON grid files and `proj.db` from PROJ. Download the grids into the environment's existing PROJ data directory so they sit beside `proj.db`; find that directory with pyproj and pass it to the download script:
 
 ```bash
-python download_proj_grids.py --proj-dir "$(python -c 'import pyproj; print(pyproj.datadir.get_data_dir())')"
+python download_proj_grids.py --proj-dir "$(python -c 'import os, pyproj; print(next(p for p in pyproj.datadir.get_data_dir().split(os.pathsep) if os.path.isfile(os.path.join(p, "proj.db"))))')"
 ```
 
 No `PROJ_DATA` override is needed when that is pyproj's default directory. If you use a separate directory instead, copy `proj.db` from the environment's `share/proj` into it and set `PROJ_DATA` to that one directory; a grid-only directory without `proj.db` is rejected at startup. Verify a grid-backed height conversion with:
