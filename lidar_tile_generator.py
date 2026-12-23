@@ -1850,6 +1850,9 @@ def lambda_handler(event, context):
 
     # Start timing the entire request
     logger.info("Lambda handler started")
+    cache_headers = dict(TILE_HEADERS)
+    if not VERTICAL_INDEX_ACCEPTED:
+        cache_headers['Cache-Control'] = 'no-store'
 
     try:
         # Extract parameters from API Gateway event
@@ -1927,8 +1930,7 @@ def lambda_handler(event, context):
                     'body': '',
                     'headers': {
                         'Location': no_data_url,
-                        'Cache-Control': 'public, max-age=86400',  # Cache for 24 hours
-                        **TILE_HEADERS
+                        **cache_headers
                     }
                 }
             else:
@@ -1957,10 +1959,8 @@ def lambda_handler(event, context):
         headers = {
             'Content-Type': content_type,
             'Content-Encoding': 'base64',
-            **TILE_HEADERS
+            **cache_headers
         }
-        if not VERTICAL_INDEX_ACCEPTED:
-            headers['Cache-Control'] = 'no-store'
         return {
             'statusCode': 200,
             'body': base64.b64encode(tile_data).decode('utf-8'),

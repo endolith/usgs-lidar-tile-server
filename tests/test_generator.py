@@ -1045,6 +1045,22 @@ def test_lambda_handler_withholds_tile_publication_for_unaccepted_index(
     assert base64.b64decode(response["body"]) == b"tile bytes"
 
 
+def test_lambda_handler_withholds_cache_for_unaccepted_no_data(
+        generator, monkeypatch, tmp_path):
+    """A runtime-only catalog cannot publicly cache a no-data redirect."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("CLOUDFRONT_DOMAIN", "example.cloudfront.net")
+    monkeypatch.setattr(generator, "VERTICAL_INDEX_ACCEPTED", False)
+    monkeypatch.setattr(
+        generator, "get_3dep_data", lambda *args, **kwargs: (None, {}))
+
+    response = generator.lambda_handler(
+        event_from_url("/min/18/131072/87176.jpg"), None)
+
+    assert response["statusCode"] == 302
+    assert response["headers"]["Cache-Control"] == "no-store"
+
+
 def test_lambda_handler_redirects_uncached_tile_with_no_data(
     generator, monkeypatch, tmp_path
 ):
@@ -1057,6 +1073,7 @@ def test_lambda_handler_redirects_uncached_tile_with_no_data(
     """
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("CLOUDFRONT_DOMAIN", "example.cloudfront.net")
+    monkeypatch.setattr(generator, "VERTICAL_INDEX_ACCEPTED", True)
     monkeypatch.setattr(
         generator, "get_3dep_data", lambda *args, **kwargs: (None, {})
     )

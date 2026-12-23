@@ -188,7 +188,7 @@ Source: `tileRequestValidator.js` in this repo.
 1. **Path pattern**: `Default (*)`
 2. **Origin**: `LIDAR-Tiles-With-Lambda`
 3. **Viewer protocol policy**: `HTTP and HTTPS`
-4. **Cache policy**: `Managed-CachingOptimized`
+4. **Cache policy**: use a cache policy with **Minimum TTL: 0** instead of `Managed-CachingOptimized`. Managed-CachingOptimized's positive minimum TTL overrides `Cache-Control: no-store` from workers serving an unaccepted catalog. Keep caching enabled: accepted responses send `Cache-Control: public, max-age=86400`.
 
 ## Step 9: Test the Deployment
 
