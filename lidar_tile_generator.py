@@ -70,6 +70,7 @@ For ease-of-use, it is suggested to launch and execute these notebooks on <a hre
 import base64
 import json
 import logging
+import math
 import os
 import pickle
 import sys
@@ -411,28 +412,43 @@ def choose_target_epsg(records):
     return max(pool, key=lambda epsg: (counts[epsg], epsg))
 
 
-def _vertical_conversion_error(src_srs, target_srs):
-    """Return why PROJ cannot do a real vertical conversion, or None."""
+def _vertical_conversion_error(src_srs, target_srs, sample_xy_3857):
+    """Return why PROJ cannot convert a source at the tile, or None."""
     from pyproj import Transformer
     from pyproj.exceptions import CRSError, ProjError
 
     try:
-        Transformer.from_crs(
+        transformer = Transformer.from_crs(
             src_srs, target_srs, always_xy=True, allow_ballpark=False)
+        x, y = sample_xy_3857
+        if src_srs == 'EPSG:4979':
+            lon, lat = Transformer.from_crs(
+                'EPSG:3857', 'EPSG:4326', always_xy=True).transform(x, y)
+            coords = transformer.transform(lon, lat, 0.0)
+        else:
+            coords = transformer.transform(x, y, 0.0)
     except (CRSError, ProjError) as e:
         return e
+    if not all(math.isfinite(value) for value in coords):
+        return RuntimeError(
+            f"PROJ transformation from {src_srs} to {target_srs} returned "
+            f"non-finite coordinates at {sample_xy_3857}")
     return None
 
 
-def require_vertical_conversion(src_srs, target_srs, dataset_name):
+def require_vertical_conversion(src_srs, target_srs, dataset_name,
+                                sample_xy_3857):
     """Reject a vertical conversion PROJ can only do as a ballpark no-op.
 
     PROJ can still return a transform for two vertical CRSs when the required
     grid is absent or no real transformation exists; it silently applies a
     ballpark (zero or approximate) vertical shift. That would label heights
     with the target datum while leaving them unchanged, so fail loudly instead.
+    Also transform a representative point at the tile because PROJ may defer
+    operation selection (or report missing coverage as non-finite output)
+    until transformation.
     """
-    error = _vertical_conversion_error(src_srs, target_srs)
+    error = _vertical_conversion_error(src_srs, target_srs, sample_xy_3857)
     if error is not None:
         raise RuntimeError(
             f"Dataset {dataset_name!r} cannot be converted from {src_srs} to "
@@ -452,7 +468,8 @@ def _source_vertical_srs(record):
     return f"EPSG:3857+{src_epsg}"
 
 
-def _convertible_dataset_indices(names, records, target_epsg, tile_logger):
+def _convertible_dataset_indices(names, records, target_epsg, tile_logger,
+                                 sample_xy_3857):
     """Drop sources whose vertical datum PROJ cannot convert to the target.
 
     A tile can overlap a local-tidal-datum survey and a dataset mislabeled or
@@ -470,7 +487,8 @@ def _convertible_dataset_indices(names, records, target_epsg, tile_logger):
         if src_srs is None or src_srs == target_srs:
             kept.append(i)
             continue
-        if _vertical_conversion_error(src_srs, target_srs) is None:
+        if _vertical_conversion_error(
+                src_srs, target_srs, sample_xy_3857) is None:
             kept.append(i)
             continue
         tile_logger.warning(
@@ -479,7 +497,8 @@ def _convertible_dataset_indices(names, records, target_epsg, tile_logger):
         skipped.append((name, src_srs))
     if not kept:
         name, src_srs = skipped[0]
-        require_vertical_conversion(src_srs, target_srs, name)
+        require_vertical_conversion(
+            src_srs, target_srs, name, sample_xy_3857)
     return kept
 
 
@@ -519,6 +538,13 @@ def require_proj_grids():
             "PROJ_DATA/PROJ_LIB did not resolve to any directory. Set a "
             "nonempty PROJ_DATA (or PROJ_LIB when PROJ_DATA is unset) or run "
             "download_proj_grids.py --proj-dir <dir>.")
+    if not any(os.path.exists(os.path.join(d, 'proj.db')) for d in proj_dirs):
+        raise RuntimeError(
+            "PROJ data directory %s does not contain proj.db. Point "
+            "PROJ_DATA at the environment's PROJ share directory (which holds "
+            "proj.db), or copy proj.db alongside the downloaded grids and run "
+            "download_proj_grids.py --proj-dir <dir>."
+            % os.pathsep.join(proj_dirs))
     missing = [name for name in PROJ_GRIDS
                if not any(os.path.exists(os.path.join(d, name))
                           for d in proj_dirs)]
@@ -603,6 +629,8 @@ def build_pdal_pipeline(extent_epsg3857, usgs_3dep_dataset_names,
     branch_out_crs = 3857 if reclassify else outCRS
     branch_out_srs = f"EPSG:{branch_out_crs}+{target_epsg}"
     final_out_srs = f"EPSG:{outCRS}+{target_epsg}"
+    sample_xy_3857 = (
+        extent_epsg3857.centroid.x, extent_epsg3857.centroid.y)
     for i, (name, record) in enumerate(zip(usgs_3dep_dataset_names,
                                            vertical_records)):
         # dsg9qw31ql1tp.cloudfront.net is our own cloudfront distribution that
@@ -641,7 +669,7 @@ def build_pdal_pipeline(extent_epsg3857, usgs_3dep_dataset_names,
 
         if via_ellipsoid:
             require_vertical_conversion(
-                "EPSG:4979", branch_out_srs, name)
+                "EPSG:4979", branch_out_srs, name, sample_xy_3857)
             pipeline_stages.append({
                 "type": "filters.reprojection",
                 "in_srs": reader_srs,
@@ -674,7 +702,8 @@ def build_pdal_pipeline(extent_epsg3857, usgs_3dep_dataset_names,
             # skip only when both already match.
             if src_epsg is not None and src_epsg != target_epsg:
                 require_vertical_conversion(
-                    f"EPSG:3857+{src_epsg}", branch_out_srs, name)
+                    f"EPSG:3857+{src_epsg}", branch_out_srs, name,
+                    sample_xy_3857)
             pipeline_stages.append({
                 "type": "filters.reprojection",
                 "in_srs": f"EPSG:3857+{src_epsg}",
@@ -1219,8 +1248,11 @@ def get_3dep_data(zoom, x, y, grid_method, tile_logger):
                 f"Dataset {name} reports mixed vertical datums; treating all "
                 f"of its points as {record.get('kind')}.")
     target_epsg = choose_target_epsg(vertical_records)
+    sample_xy_3857 = (
+        AOI_EPSG3857_original.centroid.x, AOI_EPSG3857_original.centroid.y)
     keep = _convertible_dataset_indices(
-        usgs_3dep_datasets, vertical_records, target_epsg, tile_logger)
+        usgs_3dep_datasets, vertical_records, target_epsg, tile_logger,
+        sample_xy_3857)
     usgs_3dep_datasets = [usgs_3dep_datasets[i] for i in keep]
     vertical_records = [vertical_records[i] for i in keep]
     number_pts_est = [number_pts_est[i] for i in keep]

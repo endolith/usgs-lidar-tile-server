@@ -9,9 +9,12 @@ spikes reported in issue #63.
 
 This script fetches the grid files from https://cdn.proj.org into a PROJ data
 directory. It is run while building the Docker image (see Dockerfile) and can
-also be run locally to prepare a test environment:
+also be run locally to prepare a test environment. The target directory must
+also contain PROJ's ``proj.db``; normally that is the environment's existing
+``share/proj`` directory (find it with ``pyproj.datadir.get_data_dir()``), not
+a new grid-only directory:
 
-    python download_proj_grids.py --proj-dir /home/you/proj-share
+    python download_proj_grids.py --proj-dir "$(python -c 'import pyproj; print(pyproj.datadir.get_data_dir())')"
 
 The expected byte size of each grid is checked after download so a truncated
 file fails the build instead of producing wrong heights later.
@@ -108,7 +111,8 @@ def download_grid(name, expected_size, proj_dir):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--proj-dir', required=True,
-                        help='PROJ data directory to download the grids into')
+                        help='PROJ data directory (containing proj.db) to '
+                             'download the grids into')
     args = parser.parse_args()
 
     os.makedirs(args.proj_dir, exist_ok=True)

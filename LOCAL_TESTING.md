@@ -44,12 +44,19 @@ python test_multiple_methods.py
 
 This generates tiles directly without Docker, testing the complete pipeline with real LIDAR data.
 
-**Height conversion needs the PROJ grids.** The generator converts every dataset's heights to one vertical datum (see README, "Vertical Datums"). That needs geoid/EGM2008/VERTCON grid files. Download them once into a directory and point PROJ at it. `PROJ_DATA` takes precedence over `PROJ_LIB` when nonempty; both accept a path-separated list of directories. `PROJ_LIB` is used only when `PROJ_DATA` is unset; setting `PROJ_DATA` to an empty value suppresses `PROJ_LIB`, and startup fails rather than falling back. Startup also fails if any required grid file is missing from the directories it resolves, because PROJ would otherwise leave heights unconverted; only when neither variable is set and pyproj raises while finding its default directory does the check log a warning and skip.
+**Height conversion needs the PROJ grids and PROJ database.** The generator converts every dataset's heights to one vertical datum (see README, "Vertical Datums"). That needs geoid/EGM2008/VERTCON grid files and `proj.db` from PROJ. Download the grids into the environment's existing PROJ data directory so they sit beside `proj.db`; find that directory with pyproj and pass it to the download script:
 
 ```bash
-python download_proj_grids.py --proj-dir /path/to/proj-share
-export PROJ_DATA=/path/to/proj-share
+python download_proj_grids.py --proj-dir "$(python -c 'import pyproj; print(pyproj.datadir.get_data_dir())')"
 ```
+
+No `PROJ_DATA` override is needed when that is pyproj's default directory. If you use a separate directory instead, copy `proj.db` from the environment's `share/proj` into it and set `PROJ_DATA` to that one directory; a grid-only directory without `proj.db` is rejected at startup. Verify a grid-backed height conversion with:
+
+```bash
+python -c "from pyproj import Transformer; t = Transformer.from_crs('EPSG:3857+7968', 'EPSG:3857+5703', always_xy=True, allow_ballpark=False); print(t.transform(-8237642.3, 4968191.9, 0.0))"
+```
+
+For a coordinate in the conterminous US this prints a finite, non-zero elevation shift (for example about -0.34 m); an error or `inf` means PROJ did not load the grids and `proj.db`. `PROJ_DATA` takes precedence over `PROJ_LIB` when nonempty. `PROJ_LIB` is used only when `PROJ_DATA` is unset; setting `PROJ_DATA` to an empty value suppresses `PROJ_LIB`, and startup fails rather than falling back. Startup also fails if `proj.db` or any required grid file is missing from the directories it resolves, because PROJ would otherwise leave heights unconverted or fail during transformation; only when neither variable is set and pyproj raises while finding its default directory does the check log a warning and skip.
 
 ### What it tests
 

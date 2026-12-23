@@ -195,10 +195,30 @@ def test_build_pdal_pipeline_rejects_ballpark_vertical_conversion(
     )]
 
 
+def test_vertical_conversion_error_rejects_non_finite_result(
+        generator, monkeypatch):
+    """A transform returning infinity at the tile cannot be accepted."""
+    import pyproj
+
+    class FakeTransformer:
+        @staticmethod
+        def from_crs(src_srs, target_srs, **kwargs):
+            return FakeTransformer()
+
+        def transform(self, *args):
+            return (float("inf"), float("inf"), float("inf"))
+
+    monkeypatch.setattr(pyproj, "Transformer", FakeTransformer)
+    error = generator._vertical_conversion_error(
+        "EPSG:3857+7968", "EPSG:3857+5703", (-8237642.0, 4968191.0))
+    assert error is not None
+    assert "non-finite" in str(error)
+
+
 def test_convertible_dataset_indices_skips_unconvertible_source(
         generator, monkeypatch):
     """A mixed-datum tile skips an unconvertible source instead of failing."""
-    def conversion_error(src_srs, target_srs):
+    def conversion_error(src_srs, target_srs, sample_xy_3857):
         if (src_srs, target_srs) == ("EPSG:3857+5703", "EPSG:3857+6641"):
             return RuntimeError("no real NAVD88 to PRVD02 transformation")
         return None
@@ -211,7 +231,7 @@ def test_convertible_dataset_indices_skips_unconvertible_source(
     ]
 
     kept = generator._convertible_dataset_indices(
-        names, records, 6641, logging.getLogger(__name__))
+        names, records, 6641, logging.getLogger(__name__), (0.0, 0.0))
 
     assert kept == [0]
 
@@ -222,18 +242,21 @@ def test_convertible_dataset_indices_fails_when_none_convertible(
     monkeypatch.setattr(
         generator,
         "_vertical_conversion_error",
-        lambda src_srs, target_srs: RuntimeError("no transformation"),
+        lambda src_srs, target_srs, sample_xy_3857: RuntimeError(
+            "no transformation"),
     )
     record = {"kind": "navd88", "src_epsg": 5703, "target_epsg": 5703}
 
     with pytest.raises(RuntimeError, match="cannot be converted"):
         generator._convertible_dataset_indices(
-            ["navd88-dataset"], [record], 6641, logging.getLogger(__name__))
+            ["navd88-dataset"], [record], 6641, logging.getLogger(__name__),
+            (0.0, 0.0))
 
 
 @pytest.mark.parametrize("target_epsg", ["5703", None, 5703.0, True])
 def test_load_vertical_index_rejects_non_integer_target_epsg(
         generator, tmp_path, target_epsg):
+    """Malformed target EPSG values are rejected before serving tiles."""
     index_path = tmp_path / "vertical_index.json"
     index_path.write_text(json.dumps({
         "datasets": {"dataset-a": {"target_epsg": target_epsg}}
@@ -244,6 +267,7 @@ def test_load_vertical_index_rejects_non_integer_target_epsg(
 
 
 def test_load_vertical_index_accepts_integer_target_epsg(generator, tmp_path):
+    """A valid integer target EPSG loads from the vertical index."""
     datasets = {"dataset-a": {"target_epsg": 6644}}
     index_path = tmp_path / "vertical_index.json"
     index_path.write_text(json.dumps({"datasets": datasets}))
@@ -299,6 +323,7 @@ def stub_survey(monkeypatch, calls=None):
 
 
 def test_lambda_vertical_index_uses_fresh_s3_cache(generator, monkeypatch):
+    """A fresh S3 cache avoids an EPT survey and upload."""
     index = {"datasets": {"dataset-a": {"target_epsg": 6644}}}
     fake = FakeS3(body=json.dumps(index).encode(), age=timedelta(hours=1))
     monkeypatch.setattr(generator, "s3", fake)
@@ -314,6 +339,7 @@ def test_lambda_vertical_index_uses_fresh_s3_cache(generator, monkeypatch):
 @pytest.mark.parametrize("case", ["stale", "missing", "corrupt", "invalid"])
 def test_lambda_vertical_index_rebuilds_when_s3_unusable(
         generator, monkeypatch, case):
+    """Missing, stale, corrupt, or invalid caches trigger a rebuild."""
     calls = []
     stub_survey(monkeypatch, calls)
     if case == "stale":
@@ -340,6 +366,7 @@ def test_lambda_vertical_index_rebuilds_when_s3_unusable(
 
 def test_lambda_vertical_index_continues_when_upload_fails(
         generator, monkeypatch, caplog):
+    """A failed cache upload warns but still serves the rebuilt index."""
     stub_survey(monkeypatch)
     fake = FakeS3(
         head_error=RuntimeError("404"), put_error=RuntimeError("denied"))
@@ -352,6 +379,7 @@ def test_lambda_vertical_index_continues_when_upload_fails(
 
 
 def test_lambda_vertical_index_survey_failure_is_fatal(generator, monkeypatch):
+    """An exception during the survey stops startup without uploading."""
     import survey_vertical_crs
 
     fake = FakeS3(head_error=RuntimeError("404"))
@@ -368,6 +396,7 @@ def test_lambda_vertical_index_survey_failure_is_fatal(generator, monkeypatch):
 
 def test_lambda_vertical_index_failed_survey_row_is_fatal(
         generator, monkeypatch):
+    """A non-ok survey row fails startup instead of caching an assumed datum."""
     import survey_vertical_crs
 
     fake = FakeS3(head_error=RuntimeError("404"))
@@ -626,13 +655,16 @@ def test_process_dsm_high_passes_elevation_methods(generator, tmp_path):
 
 def test_require_proj_grids_uses_only_proj_data_when_set(
         generator, monkeypatch, tmp_path):
+    """PROJ_DATA controls grid lookup and an empty value is fatal."""
     proj_data = tmp_path / "proj-data"
     proj_data.mkdir()
+    (proj_data / "proj.db").touch()
     from download_proj_grids import PROJ_GRIDS
     for grid_name in PROJ_GRIDS:
         (proj_data / grid_name).touch()
     proj_lib = tmp_path / "proj-lib"
     proj_lib.mkdir()
+    (proj_lib / "proj.db").touch()
     for grid_name in PROJ_GRIDS:
         (proj_lib / grid_name).touch()
 
@@ -645,10 +677,26 @@ def test_require_proj_grids_uses_only_proj_data_when_set(
         generator.require_proj_grids()
 
 
+def test_require_proj_grids_rejects_missing_proj_database(
+        generator, monkeypatch, tmp_path):
+    """A grid-only PROJ_DATA directory is rejected before transformations run."""
+    proj_data = tmp_path / "proj-data"
+    proj_data.mkdir()
+    from download_proj_grids import PROJ_GRIDS
+    for grid_name in PROJ_GRIDS:
+        (proj_data / grid_name).touch()
+
+    monkeypatch.setenv("PROJ_DATA", str(proj_data))
+    with pytest.raises(RuntimeError, match="proj.db"):
+        generator.require_proj_grids()
+
+
 def test_require_proj_grids_falls_back_to_proj_lib_only_when_proj_data_unset(
         generator, monkeypatch, tmp_path):
+    """PROJ_LIB is consulted only when PROJ_DATA is entirely unset."""
     proj_lib = tmp_path / "proj-lib"
     proj_lib.mkdir()
+    (proj_lib / "proj.db").touch()
     from download_proj_grids import PROJ_GRIDS
     for grid_name in PROJ_GRIDS:
         (proj_lib / grid_name).touch()
