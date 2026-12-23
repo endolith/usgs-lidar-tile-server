@@ -7,6 +7,7 @@ import survey_vertical_crs as svc
 
 
 def test_survey_names_preserves_input_order(monkeypatch):
+    """Parallel survey output stays aligned with the requested name order."""
     def fake_survey(name):
         if name == "first":
             time.sleep(0.05)
@@ -37,6 +38,7 @@ def test_survey_names_preserves_input_order(monkeypatch):
      "ELLIPSOIDAL"),
 ])
 def test_survey_classification_matches_index_families(wkt, expected):
+    """The survey and builder share datum-family names for known WKTs."""
     assert svc.classify(wkt) == expected
     assert bvi.datum_family({
         "vert_datum_epsg": "",
@@ -46,6 +48,7 @@ def test_survey_classification_matches_index_families(wkt, expected):
 
 
 def test_survey_uses_shared_name_aliases_without_authority():
+    """Name aliases classify a datum when the WKT has no authority code."""
     wkt = 'VERT_CS["Guam",VERT_DATUM["Unknown",5100]]'
     assert svc.classify(wkt) == "GUVD04"
     assert bvi.datum_family({
