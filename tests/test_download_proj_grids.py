@@ -35,6 +35,7 @@ def run_main(monkeypatch, tmp_path, urlopen, expected_size):
 @pytest.mark.parametrize("failure", ["connect", "read"])
 def test_network_timeout_is_reported_as_download_error(
         monkeypatch, tmp_path, capsys, failure):
+    """Network timeouts become a clean error and leave no partial grid."""
     def fake_urlopen(*args, **kwargs):
         if failure == "connect":
             raise TimeoutError("connection timed out")
@@ -49,6 +50,7 @@ def test_network_timeout_is_reported_as_download_error(
 
 def test_truncated_download_fails_and_removes_partial(
         monkeypatch, tmp_path, capsys):
+    """A truncated grid fails the size check and cleans up the partial file."""
     def fake_urlopen(*args, **kwargs):
         return FakeResponse(payload=b"1234")
 
@@ -61,6 +63,7 @@ def test_truncated_download_fails_and_removes_partial(
 
 def test_filesystem_timeout_propagates_instead_of_being_reported_as_download(
         monkeypatch, tmp_path, capsys):
+    """Local filesystem errors propagate instead of looking like CDN errors."""
     def fake_urlopen(*args, **kwargs):
         return FakeResponse(payload=b"1234")
 
