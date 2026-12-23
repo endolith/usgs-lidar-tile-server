@@ -332,9 +332,10 @@ def _load_lambda_vertical_index(names):
     prior S3 catalog (even when stale), falling back to the bundled snapshot, so
     a successful metadata lookup without usable WKT cannot erase an established
     datum. Failed survey rows never publish a degraded catalog; if the existing
-    baseline already has known mappings for those datasets, it is served without
-    refreshing S3, otherwise startup fails: serving tiles with an untrusted datum
-    index would silently mislabel heights.
+    baseline already has known mappings for those datasets, a catalog rebuilt
+    from successful rows and that known baseline is served without refreshing
+    S3, otherwise startup fails: serving tiles with an untrusted datum index
+    would silently mislabel heights.
     """
     existing = None
     try:
@@ -382,11 +383,14 @@ def _load_lambda_vertical_index(names):
             and not existing[row['name']].get('assume')
             for row in failed)
         if known_baseline:
+            index, counts, preserved = build_index(rows, existing=existing)
+            datasets = _validate_vertical_index(index)
             logger.warning(
                 "Vertical CRS survey failed for %d dataset(s) (%s); serving "
-                "the existing vertical catalog without refreshing S3",
+                "a rebuilt catalog from successful rows and the known baseline "
+                "without refreshing S3",
                 len(failed), details)
-            return existing
+            return datasets
         raise RuntimeError(
             f"Vertical CRS survey failed for {len(failed)} dataset(s): "
             f"{details}")
@@ -532,16 +536,25 @@ def _convertible_dataset_indices(names, records, target_epsg, tile_logger,
         if src_srs is None or src_srs == target_srs:
             kept.append(i)
             continue
-        if _vertical_conversion_error(
-                src_srs, target_srs, sample_points_3857) is None:
+        error = None
+        if record.get('src_epsg') == 3855:
+            error = _vertical_conversion_error(
+                "EPSG:3857+3855", "EPSG:4979", sample_points_3857)
+        if error is None:
+            error = _vertical_conversion_error(
+                src_srs, target_srs, sample_points_3857)
+        if error is None:
             kept.append(i)
             continue
         tile_logger.warning(
             f"Skipping dataset {name}: no non-ballpark vertical conversion "
-            f"from {src_srs} to {target_srs} for this tile")
-        skipped.append((name, src_srs))
+            f"from {src_srs} to {target_srs} for this tile ({error})")
+        skipped.append((name, src_srs, record))
     if not kept:
-        name, src_srs = skipped[0]
+        name, src_srs, record = skipped[0]
+        if record.get('src_epsg') == 3855:
+            require_vertical_conversion(
+                "EPSG:3857+3855", "EPSG:4979", name, sample_points_3857)
         require_vertical_conversion(
             src_srs, target_srs, name, sample_points_3857)
     return kept
