@@ -118,6 +118,15 @@ def run_main(monkeypatch, survey_rows, out_path):
     bvi.main()
 
 
+def test_main_writes_world_readable_catalog(monkeypatch, tmp_path):
+    """Atomic replacement keeps the catalog readable by the Lambda runtime."""
+    out_path = tmp_path / "vertical_index.json"
+
+    run_main(monkeypatch, [GUAM_ROW], out_path)
+
+    assert out_path.stat().st_mode & 0o777 == 0o644
+
+
 def test_main_preserves_known_record_when_survey_lookup_fails(
         monkeypatch, tmp_path, capsys):
     """A failed rebuild keeps known records when the existing index has them."""

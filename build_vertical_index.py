@@ -388,6 +388,7 @@ def main():
             tmp.write('\n')
             tmp.flush()
             os.fsync(tmp.fileno())
+        os.chmod(tmp_path, 0o644)
         os.replace(tmp_path, args.out)
     except BaseException:
         try:

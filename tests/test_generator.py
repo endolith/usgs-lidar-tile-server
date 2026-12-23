@@ -409,6 +409,26 @@ def test_find_proj_db_supports_path_separated_directories(tmp_path):
     assert find_proj_db(data_dir) == second / "proj.db"
 
 
+def test_metadata_comment_includes_vertical_epsg(generator):
+    """Published tile statistics name the actual vertical reference."""
+    n_datasets, comment = generator._format_metadata_comment({
+        "sources": [{
+            "name": "dataset-a",
+            "num_points": 1000,
+            "density_pts_m2": 1.2,
+        }],
+        "density_pts_m2": 1.2,
+        "z_range": [10.0, 20.0],
+        "z_median": 15.0,
+        "vertical_epsg": 6641,
+        "grid_method": "mean",
+    })
+
+    assert n_datasets == 1
+    assert "- Vertical CRS: EPSG:6641" in comment
+    assert "- Elevation Range:" in comment
+
+
 def test_get_3dep_data_falls_back_when_territory_target_is_unusable(
         generator, monkeypatch, tmp_path, caplog):
     """A failed territory target retries in NAVD88 when a source is usable."""
@@ -478,23 +498,23 @@ def test_load_vertical_index_accepts_integer_target_epsg(generator, tmp_path):
 
 
 class FakeS3:
-    def __init__(self, body=None, age=None, head_error=None, put_error=None):
+    def __init__(self, body=None, age=None, get_error=None, put_error=None):
         self.body = body
         self.last_modified = (
             datetime.now(timezone.utc) - age if age is not None else None)
-        self.head_error = head_error
+        self.get_error = get_error
         self.put_error = put_error
         self.get_calls = 0
         self.put_calls = []
 
-    def head_object(self, **kwargs):
-        if self.head_error is not None:
-            raise self.head_error
-        return {"LastModified": self.last_modified}
-
     def get_object(self, **kwargs):
         self.get_calls += 1
-        return {"Body": io.BytesIO(self.body)}
+        if self.get_error is not None:
+            raise self.get_error
+        return {
+            "Body": io.BytesIO(self.body),
+            "LastModified": self.last_modified,
+        }
 
     def put_object(self, **kwargs):
         self.put_calls.append(kwargs)
@@ -549,7 +569,7 @@ def test_lambda_vertical_index_rebuilds_when_s3_unusable(
             {"datasets": {"dataset-a": {"target_epsg": 5703}}}).encode()
         fake = FakeS3(body=fresh_body, age=timedelta(hours=25))
     elif case == "missing":
-        fake = FakeS3(head_error=OSError("404"))
+        fake = FakeS3(get_error=OSError("404"))
     elif case == "corrupt":
         fake = FakeS3(body=b"{not json", age=timedelta(hours=1))
     else:
@@ -639,7 +659,7 @@ def test_lambda_vertical_index_falls_back_to_bundled_baseline(
 def test_lambda_vertical_index_unexpected_cache_error_propagates(
         generator, monkeypatch):
     """Programming errors are not disguised as an absent S3 cache."""
-    fake = FakeS3(head_error=RuntimeError("programming bug"))
+    fake = FakeS3(get_error=RuntimeError("programming bug"))
     monkeypatch.setattr(generator, "s3", fake)
 
     with pytest.raises(RuntimeError, match="programming bug"):
@@ -730,7 +750,7 @@ def test_lambda_vertical_index_continues_when_upload_fails(
     """A failed cache upload warns but still serves the rebuilt index."""
     stub_survey(monkeypatch)
     fake = FakeS3(
-        head_error=OSError("404"), put_error=RuntimeError("denied"))
+        get_error=OSError("404"), put_error=RuntimeError("denied"))
     monkeypatch.setattr(generator, "s3", fake)
 
     with caplog.at_level(logging.WARNING):
@@ -743,7 +763,7 @@ def test_lambda_vertical_index_survey_failure_is_fatal(generator, monkeypatch):
     """An exception during the survey stops startup without uploading."""
     import survey_vertical_crs
 
-    fake = FakeS3(head_error=OSError("404"))
+    fake = FakeS3(get_error=OSError("404"))
     monkeypatch.setattr(generator, "s3", fake)
 
     def fail(names, workers=16):
@@ -760,7 +780,7 @@ def test_lambda_vertical_index_failed_survey_row_is_fatal(
     """A non-ok survey row fails startup instead of caching an assumed datum."""
     import survey_vertical_crs
 
-    fake = FakeS3(head_error=OSError("404"))
+    fake = FakeS3(get_error=OSError("404"))
     monkeypatch.setattr(generator, "s3", fake)
 
     def failed_row(names, workers=16):

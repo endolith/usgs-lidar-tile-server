@@ -339,11 +339,9 @@ def _load_lambda_vertical_index(names):
     """
     existing = None
     try:
-        head = s3.head_object(
-            Bucket=BUCKET_NAME, Key=VERTICAL_INDEX_CACHE_KEY)
-        last_modified = head['LastModified']
         obj = s3.get_object(
             Bucket=BUCKET_NAME, Key=VERTICAL_INDEX_CACHE_KEY)
+        last_modified = obj['LastModified']
         index = json.loads(obj['Body'].read().decode('utf-8'))
         datasets = _validate_vertical_index(index)
         if datetime.now(timezone.utc) - last_modified < VERTICAL_INDEX_MAX_AGE:
@@ -1522,6 +1520,7 @@ def get_3dep_data(zoom, x, y, grid_method, tile_logger):
         "density_pts_m2": round(total_density, 1),
         "z_range": [z_min, z_max],
         "z_median": z_median,
+        "vertical_epsg": target_epsg,
         "grid_method": grid_method
     }
 
@@ -1902,14 +1901,10 @@ def lambda_handler(event, context):
 # ---------------------------------------------------------------------------
 
 
-def embed_metadata_jpg(jpg_path: str, metadata: dict, tile_logger):
-    """Embed simplified human-readable metadata into EXIF only (no XMP)."""
-
-    # ------------ Build strings ------------
+def _format_metadata_comment(metadata):
+    """Build the EXIF UserComment text for a published tile."""
     sources = metadata["sources"]
     n_datasets = len(sources)
-
-    img_desc = f"LIDAR Composite: {n_datasets} datasets"
 
     # Build plain text/markdown for UserComment
     def _format_points(num):
@@ -1934,6 +1929,8 @@ def embed_metadata_jpg(jpg_path: str, metadata: dict, tile_logger):
     lines.append("\nDetails:")
     lines.append(f"- GDAL Method: {metadata['grid_method']}")
     lines.append(f"- Avg Density: {metadata['density_pts_m2']} pts/m2")
+    vertical_epsg = metadata.get("vertical_epsg", DEFAULT_VERTICAL_EPSG)
+    lines.append(f"- Vertical CRS: EPSG:{vertical_epsg}")
     # Format elevation statistics with consistent sign display
     # All values can be positive or negative (relative to sea level)
     zmin_str = f"{zmin:+.0f}m" if zmin >= 0 else f"{zmin:.0f}m"
@@ -1943,7 +1940,15 @@ def embed_metadata_jpg(jpg_path: str, metadata: dict, tile_logger):
     lines.append(f"- Elevation Range: {zmin_str} to {zmax_str}")
     lines.append(f"- Median Elevation: {zmedian_str}")
 
-    user_comment = "\n".join(lines)
+    return n_datasets, "\n".join(lines)
+
+
+def embed_metadata_jpg(jpg_path: str, metadata: dict, tile_logger):
+    """Embed simplified human-readable metadata into EXIF only (no XMP)."""
+
+    # ------------ Build strings ------------
+    n_datasets, user_comment = _format_metadata_comment(metadata)
+    img_desc = f"LIDAR Composite: {n_datasets} datasets"
 
     # ------------ Write EXIF ------------
     exif_dict = piexif.load(jpg_path)
