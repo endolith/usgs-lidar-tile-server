@@ -1,9 +1,10 @@
 """Survey the vertical CRS of every 3DEP EPT dataset.
 
-For each dataset in resources.geojson, fetch one ept-sources/*.json (the per-LAZ
-sidecar written by the EPT converter) and read
-metadata["readers.las"]["comp_spatialreference"]. That WKT is the only place the
-source vertical datum survives; ept.json itself only carries srs.horizontal.
+For each dataset in resources.geojson, list and read every
+ept-sources/*.json metadata chunk (following S3 listing pagination) and collect
+metadata["readers.las"]["comp_spatialreference"] across all chunks. That WKT is
+the only place the source vertical datum survives; ept.json itself only carries
+srs.horizontal.
 
 Usage:
     python survey_vertical_crs.py [--limit N] [--workers N] [--out FILE]
@@ -18,9 +19,11 @@ https://www.usgs.gov/3d-elevation-program/3dep-spatial-metadata).
 """
 import argparse
 import concurrent.futures as cf
+import html
 import json
 import re
 import sys
+import urllib.parse
 
 import requests
 
@@ -28,7 +31,7 @@ from build_vertical_index import KNOWN_FAMILIES, datum_family_from_values
 
 BASE = "https://s3-us-west-2.amazonaws.com/usgs-lidar-public"
 S3 = "https://s3-us-west-2.amazonaws.com"
-LIST = S3 + "/usgs-lidar-public?list-type=2&prefix={prefix}&max-keys=20"
+LIST = S3 + "/usgs-lidar-public?list-type=2&prefix={prefix}&max-keys=1000"
 TIMEOUT = 30
 S = requests.Session()
 S.headers["User-Agent"] = "usgs-lidar-tile-server/vertical-crs-survey"
@@ -42,16 +45,33 @@ COMPD = re.compile(r'COMPD_CS\[\s*"([^"]*)"', re.I)
 AUTH_EPSG = re.compile(r'AUTHORITY\[\s*"EPSG"\s*,\s*"(\d+)"\s*\]', re.I)
 
 
-def first_source_key(name):
+def source_metadata_keys(name):
+    """List every metadata chunk for a dataset, following S3 pagination."""
     prefix = f"{name}/ept-sources/"
-    r = S.get(LIST.format(prefix=prefix), timeout=TIMEOUT)
-    if r.status_code != 200:
-        return None, f"list {r.status_code}"
-    keys = re.findall(r"<Key>([^<]+)</Key>", r.text)
-    js = [k for k in keys if k.endswith(".json")]
-    if not js:
+    keys = []
+    token = None
+    while True:
+        url = LIST.format(prefix=prefix)
+        if token is not None:
+            url += "&continuation-token=" + urllib.parse.quote(token, safe="")
+        r = S.get(url, timeout=TIMEOUT)
+        if r.status_code != 200:
+            return None, f"list {r.status_code}"
+        keys.extend(re.findall(r"<Key>([^<]+)</Key>", r.text))
+        match = re.search(
+            r"<NextContinuationToken>([^<]+)</NextContinuationToken>", r.text)
+        if match is None:
+            break
+        token = html.unescape(match.group(1))
+    chunks = []
+    for key in keys:
+        relative = key[len(prefix):] if key.startswith(prefix) else key
+        if re.fullmatch(r"\d+\.json", relative):
+            chunks.append(key)
+    if not chunks:
         return None, "no json"
-    return js[0], None
+    chunks.sort(key=lambda key: int(key.rsplit("/", 1)[-1].removesuffix(".json")))
+    return chunks, None
 
 
 def collect_wkts(obj):
@@ -99,16 +119,17 @@ def classify(wkt):
 def survey_dataset(name, dataset_id=None, count=None):
     out = {"name": name, "id": dataset_id, "count": count}
     try:
-        key, err = first_source_key(name)
+        keys, err = source_metadata_keys(name)
         if err:
             out["status"] = err
             return out
-        r = S.get(f"{S3}/usgs-lidar-public/{key}", timeout=TIMEOUT)
-        if r.status_code != 200:
-            out["status"] = f"get {r.status_code}"
-            return out
-        meta = r.json()
-        wkts = collect_wkts(meta)
+        wkts = []
+        for key in keys:
+            r = S.get(f"{S3}/usgs-lidar-public/{key}", timeout=TIMEOUT)
+            if r.status_code != 200:
+                out["status"] = f"get {r.status_code}"
+                return out
+            wkts.extend(collect_wkts(r.json()))
         classes = sorted({classify(w) for w in wkts}) or ["NO_WKT"]
         out["status"] = "ok"
         out["n_entries"] = len(wkts)

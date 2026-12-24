@@ -87,7 +87,7 @@ def test_survey_dataset_reports_mixed_distinct_unresolved_authorities(
     def fake_get(url, timeout=None):
         if "list-type=2" in url:
             return FakeResponse(
-                text="<ListBucketResult><Key>foo/ept-sources/source.json"
+                text="<ListBucketResult><Key>foo/ept-sources/0.json"
                      "</Key></ListBucketResult>")
         return FakeResponse(payload={
             "layers": {"0": {
@@ -107,6 +107,45 @@ def test_survey_dataset_reports_mixed_distinct_unresolved_authorities(
     assert row["vertical_class"].startswith("MIXED:")
     record = bvi.classify(row)
     assert record["mixed"] is True
+
+
+def test_survey_dataset_collects_all_paginated_metadata_chunks(monkeypatch):
+    """Classes come from every metadata chunk, including later listing pages."""
+    calls = []
+    wkts = {
+        "0.json": 'VERT_CS["NAVD88 height",VERT_DATUM["NAVD88",5103]]',
+        "100.json": 'VERT_CS["NGVD29 height",VERT_DATUM["NGVD29",5102]]',
+    }
+
+    def fake_get(url, timeout=None):
+        calls.append(url)
+        if "continuation-token=tok%2Bnext" in url:
+            return FakeResponse(
+                text="<ListBucketResult><Key>foo/ept-sources/100.json"
+                     "</Key></ListBucketResult>")
+        if "list-type=2" in url:
+            return FakeResponse(
+                text="<ListBucketResult><Key>foo/ept-sources/0.json</Key>"
+                     "<NextContinuationToken>tok+next"
+                     "</NextContinuationToken></ListBucketResult>")
+        for name, wkt in wkts.items():
+            if url.endswith("/" + name):
+                return FakeResponse(payload={
+                    "entries": [{"metadata": {
+                        "comp_spatialreference": wkt}}]
+                })
+        raise AssertionError(url)
+
+    monkeypatch.setattr(svc.S, "get", fake_get)
+
+    row = svc.survey_dataset("foo")
+
+    assert row["status"] == "ok"
+    assert row["n_entries"] == 2
+    assert row["vertical_classes"] == ["NAVD88", "NGVD29"]
+    assert row["vertical_class"].startswith("MIXED:")
+    assert any("continuation-token=tok%2Bnext" in url for url in calls)
+    assert bvi.classify(row)["mixed"] is True
 
 
 def test_collect_wkts_finds_nested_metadata_wkts():
@@ -137,7 +176,7 @@ class FakeResponse:
 
 
 def test_survey_dataset_parses_nested_wkt_and_declared_authority(monkeypatch):
-    """survey_dataset() uses first_source_key() and extracts nested WKT data."""
+    """survey_dataset() collects metadata and extracts nested WKT data."""
     calls = []
     wkt = (
         'COMPD_CS["NAD83 + GUVD04",'
@@ -149,7 +188,7 @@ def test_survey_dataset_parses_nested_wkt_and_declared_authority(monkeypatch):
         calls.append(url)
         if "list-type=2" in url:
             return FakeResponse(
-                text="<ListBucketResult><Key>foo/ept-sources/source.json"
+                text="<ListBucketResult><Key>foo/ept-sources/0.json"
                      "</Key></ListBucketResult>")
         return FakeResponse(payload={
             "layers": {"0": {
@@ -164,7 +203,7 @@ def test_survey_dataset_parses_nested_wkt_and_declared_authority(monkeypatch):
     assert row["vertical_classes"] == ["GUVD04"]
     assert row["vert_datum_epsg"] == "1126"
     assert row["wkt"] == wkt
-    assert any("foo/ept-sources/source.json" in url for url in calls)
+    assert any("foo/ept-sources/0.json" in url for url in calls)
 
 
 @pytest.mark.parametrize("response_status, expected", [(503, "list 503")])
@@ -185,7 +224,7 @@ def test_survey_dataset_reports_metadata_http_failure(monkeypatch):
     def fake_get(url, timeout=None):
         if "list-type=2" in url:
             return FakeResponse(
-                text="<ListBucketResult><Key>foo/ept-sources/source.json"
+                text="<ListBucketResult><Key>foo/ept-sources/0.json"
                      "</Key></ListBucketResult>")
         return FakeResponse(status_code=500)
 
@@ -201,7 +240,7 @@ def test_survey_dataset_reports_json_decode_failure(monkeypatch):
     def fake_get(url, timeout=None):
         if "list-type=2" in url:
             return FakeResponse(
-                text="<ListBucketResult><Key>foo/ept-sources/source.json"
+                text="<ListBucketResult><Key>foo/ept-sources/0.json"
                      "</Key></ListBucketResult>")
         return FakeResponse(
             json_error=json.JSONDecodeError("bad json", "", 0))
