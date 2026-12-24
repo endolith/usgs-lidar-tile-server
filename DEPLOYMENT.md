@@ -95,6 +95,7 @@ Invalid tile URL handling (CloudFront Function) is configured in **Step 6**.
    - `HOME`: `/tmp`
    - `S3_BUCKET_NAME`: `endolith-usgs-lidar-tiles`
    - `CLOUDFRONT_DOMAIN`: `your-cloudfront-domain.cloudfront.net` (replace with your CloudFront domain)
+   - `VERTICAL_INDEX_SURVEY_TIMEOUT_SECONDS`: optional positive deadline in seconds for the cold-start EPT metadata survey (default `30`)
 
 ## Step 5: Configure Lambda Permissions
 

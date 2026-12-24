@@ -1,4 +1,5 @@
 import json
+import threading
 import time
 
 import pytest
@@ -19,6 +20,29 @@ def test_survey_names_preserves_input_order(monkeypatch):
     rows = svc.survey_names(["first", "second", "third"], workers=3)
 
     assert [row["name"] for row in rows] == ["first", "second", "third"]
+
+
+def test_survey_names_bounds_total_time_and_marks_unfinished_rows(monkeypatch):
+    """Unfinished rows become timeout failures at the overall deadline."""
+    release = threading.Event()
+
+    def fake_survey(name, timeout=None):
+        if name == "slow":
+            release.wait(2)
+        return {"name": name, "status": "ok"}
+
+    monkeypatch.setattr(svc, "survey_dataset", fake_survey)
+    started = time.monotonic()
+    try:
+        rows = svc.survey_names(["slow", "fast"], workers=2, timeout=0.5)
+    finally:
+        release.set()
+
+    assert time.monotonic() - started < 1.5
+    assert [row["name"] for row in rows] == ["slow", "fast"]
+    assert rows[0]["status"] == "timeout"
+    assert "deadline" in rows[0]["error"]
+    assert rows[1]["status"] == "ok"
 
 
 @pytest.mark.parametrize("wkt, expected", [

@@ -294,6 +294,7 @@ VERTICAL_INDEX_FILE = os.path.join(
     os.path.dirname(os.path.abspath(__file__)), 'vertical_index.json')
 VERTICAL_INDEX_CACHE_KEY = 'cache/vertical_index.json'
 VERTICAL_INDEX_MAX_AGE = timedelta(hours=24)
+VERTICAL_INDEX_SURVEY_TIMEOUT_DEFAULT = 30.0
 VERTICAL_INDEX_ACCEPTED = True
 VERTICAL_INDEX_ETAG = None
 
@@ -378,6 +379,23 @@ def _load_vertical_index(path):
         return _validate_vertical_index(json.load(f))
 
 
+def _vertical_index_survey_timeout():
+    raw = os.environ.get('VERTICAL_INDEX_SURVEY_TIMEOUT_SECONDS')
+    if raw is None:
+        return VERTICAL_INDEX_SURVEY_TIMEOUT_DEFAULT
+    try:
+        timeout = float(raw)
+    except ValueError as e:
+        raise RuntimeError(
+            "VERTICAL_INDEX_SURVEY_TIMEOUT_SECONDS must be a positive "
+            f"number of seconds, got {raw!r}") from e
+    if not math.isfinite(timeout) or timeout <= 0:
+        raise RuntimeError(
+            "VERTICAL_INDEX_SURVEY_TIMEOUT_SECONDS must be a positive "
+            f"number of seconds, got {raw!r}")
+    return timeout
+
+
 def _load_lambda_vertical_index(names):
     """Load a fresh S3 vertical index or rebuild it from an EPT survey.
 
@@ -446,8 +464,11 @@ def _load_lambda_vertical_index(names):
     from build_vertical_index import build_index
     from survey_vertical_crs import survey_names
 
-    logger.info("Surveying 3DEP datasets for vertical CRS...")
-    rows = survey_names(list(names), workers=16)
+    timeout = _vertical_index_survey_timeout()
+    logger.info(
+        "Surveying 3DEP datasets for vertical CRS (deadline %.0fs)...",
+        timeout)
+    rows = survey_names(list(names), workers=16, timeout=timeout)
     failed = [row for row in rows if row.get('status') != 'ok']
     if failed:
         shown = failed[:5]

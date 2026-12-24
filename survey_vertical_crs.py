@@ -23,6 +23,7 @@ import html
 import json
 import re
 import sys
+import time
 import urllib.parse
 
 import requests
@@ -45,7 +46,7 @@ COMPD = re.compile(r'COMPD_CS\[\s*"([^"]*)"', re.I)
 AUTH_EPSG = re.compile(r'AUTHORITY\[\s*"EPSG"\s*,\s*"(\d+)"\s*\]', re.I)
 
 
-def source_metadata_keys(name):
+def source_metadata_keys(name, timeout=TIMEOUT):
     """List every metadata chunk for a dataset, following S3 pagination."""
     prefix = f"{name}/ept-sources/"
     keys = []
@@ -54,7 +55,7 @@ def source_metadata_keys(name):
         url = LIST.format(prefix=prefix)
         if token is not None:
             url += "&continuation-token=" + urllib.parse.quote(token, safe="")
-        r = S.get(url, timeout=TIMEOUT)
+        r = S.get(url, timeout=timeout)
         if r.status_code != 200:
             return None, f"list {r.status_code}"
         keys.extend(re.findall(r"<Key>([^<]+)</Key>", r.text))
@@ -116,16 +117,16 @@ def classify(wkt):
     return f"OTHER:{identity}" if identity else "OTHER"
 
 
-def survey_dataset(name, dataset_id=None, count=None):
+def survey_dataset(name, dataset_id=None, count=None, timeout=TIMEOUT):
     out = {"name": name, "id": dataset_id, "count": count}
     try:
-        keys, err = source_metadata_keys(name)
+        keys, err = source_metadata_keys(name, timeout=timeout)
         if err:
             out["status"] = err
             return out
         wkts = []
         for key in keys:
-            r = S.get(f"{S3}/usgs-lidar-public/{key}", timeout=TIMEOUT)
+            r = S.get(f"{S3}/usgs-lidar-public/{key}", timeout=timeout)
             if r.status_code != 200:
                 out["status"] = f"get {r.status_code}"
                 return out
@@ -163,11 +164,54 @@ def survey(feature):
         props["name"], props.get("id"), props.get("count"))
 
 
-def survey_names(names, workers=16):
-    """Survey the named datasets in parallel, preserving input order."""
+def survey_names(names, workers=16, timeout=None):
+    """Survey the named datasets in parallel, preserving input order.
+
+    When timeout is given it bounds the whole survey, not just one request.
+    Each worker's HTTP timeout is capped to the remaining budget, and any row
+    unfinished at the deadline becomes a failed timeout row so the caller's
+    known-baseline fallback can still run.
+    """
     names = list(names)
-    with cf.ThreadPoolExecutor(workers) as pool:
-        return list(pool.map(survey_dataset, names))
+    if timeout is None:
+        with cf.ThreadPoolExecutor(workers) as pool:
+            return list(pool.map(survey_dataset, names))
+    timeout = float(timeout)
+    deadline = time.monotonic() + max(0.0, timeout)
+
+    def bounded_survey(name):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return {
+                "name": name,
+                "status": "timeout",
+                "error": "vertical CRS survey deadline exceeded",
+            }
+        return survey_dataset(name, timeout=min(TIMEOUT, remaining))
+
+    rows = [None] * len(names)
+    pool = cf.ThreadPoolExecutor(workers)
+    futures = {
+        pool.submit(bounded_survey, name): (i, name)
+        for i, name in enumerate(names)
+    }
+    try:
+        done, pending = cf.wait(futures, timeout=max(0.0, timeout))
+        for future in done:
+            i, _ = futures[future]
+            rows[i] = future.result()
+        for future in pending:
+            future.cancel()
+            i, name = futures[future]
+            rows[i] = {
+                "name": name,
+                "status": "timeout",
+                "error": (
+                    f"vertical CRS survey exceeded {timeout:g}s deadline"),
+            }
+        return rows
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
 
 
 def main():

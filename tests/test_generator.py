@@ -748,7 +748,7 @@ SURVEY_ROW = {
 def stub_survey(monkeypatch, calls=None):
     import survey_vertical_crs
 
-    def fake_survey(names, workers=16):
+    def fake_survey(names, workers=16, timeout=None):
         if calls is not None:
             calls.append((list(names), workers))
         return [dict(SURVEY_ROW, name=name) for name in names]
@@ -871,7 +871,7 @@ def test_lambda_vertical_index_uses_bundled_records_missing_from_stale_s3(
     rows = [unknown_row(name), unknown_row(gap_name)]
     monkeypatch.setattr(
         "survey_vertical_crs.survey_names",
-        lambda names, workers=16: rows,
+        lambda names, workers=16, timeout=None: rows,
     )
 
     datasets = generator._load_lambda_vertical_index([name, gap_name])
@@ -917,7 +917,7 @@ def test_lambda_vertical_index_preserves_known_records_from_baseline(
     monkeypatch.setattr(generator, "s3", stale)
     monkeypatch.setattr(
         "survey_vertical_crs.survey_names",
-        lambda names, workers=16: [dict(row, name=name) for name in names],
+        lambda names, workers=16, timeout=None: [dict(row, name=name) for name in names],
     )
 
     datasets = generator._load_lambda_vertical_index(["dataset-a"])
@@ -943,7 +943,7 @@ def test_lambda_vertical_index_falls_back_to_bundled_baseline(
     monkeypatch.setattr(generator, "s3", fake)
     monkeypatch.setattr(
         "survey_vertical_crs.survey_names",
-        lambda names, workers=16: [dict(row, name=name)],
+        lambda names, workers=16, timeout=None: [dict(row, name=name)],
     )
 
     datasets = generator._load_lambda_vertical_index([name])
@@ -985,10 +985,87 @@ def test_lambda_vertical_index_serves_known_baseline_when_survey_fails(
     monkeypatch.setattr(generator, "s3", fake)
     monkeypatch.setattr(
         "survey_vertical_crs.survey_names",
-        lambda names, workers=16: [{
+        lambda names, workers=16, timeout=None: [{
             "name": name,
             "status": "error",
             "error": "metadata timed out",
+        } for name in names],
+    )
+
+    with caplog.at_level(logging.WARNING):
+        datasets = generator._load_lambda_vertical_index(["dataset-a"])
+
+    assert datasets["dataset-a"] == known["dataset-a"]
+    assert fake.put_calls == []
+    assert generator.VERTICAL_INDEX_ACCEPTED is False
+    assert "serving a rebuilt catalog" in caplog.text
+
+
+def test_lambda_vertical_index_passes_configured_survey_deadline(
+        generator, monkeypatch):
+    """The inventory survey receives a bounded, configurable total deadline."""
+    import survey_vertical_crs
+
+    monkeypatch.setenv("VERTICAL_INDEX_SURVEY_TIMEOUT_SECONDS", "7.5")
+    monkeypatch.setattr(generator, "s3", FakeS3(get_error=OSError("404")))
+    captured = {}
+
+    def fake_survey(names, workers=16, timeout=None):
+        captured["timeout"] = timeout
+        return [dict(SURVEY_ROW, name=name) for name in names]
+
+    monkeypatch.setattr(survey_vertical_crs, "survey_names", fake_survey)
+
+    generator._load_lambda_vertical_index(["dataset-a"])
+
+    assert captured["timeout"] == 7.5
+
+
+@pytest.mark.parametrize("raw", ["0", "-1", "not-a-number", "nan"])
+def test_lambda_vertical_index_rejects_invalid_survey_deadline(
+        generator, monkeypatch, raw):
+    """Invalid deadline configuration fails before starting the survey."""
+    import survey_vertical_crs
+
+    monkeypatch.setenv("VERTICAL_INDEX_SURVEY_TIMEOUT_SECONDS", raw)
+    monkeypatch.setattr(generator, "s3", FakeS3(get_error=OSError("404")))
+    monkeypatch.setattr(
+        survey_vertical_crs, "survey_names",
+        lambda *args, **kwargs: pytest.fail("survey should not run"))
+
+    with pytest.raises(
+            RuntimeError,
+            match="VERTICAL_INDEX_SURVEY_TIMEOUT_SECONDS must be a positive"):
+        generator._load_lambda_vertical_index(["dataset-a"])
+
+
+def test_lambda_vertical_index_serves_known_baseline_when_survey_times_out(
+        generator, monkeypatch, caplog):
+    """A timed-out survey row uses known mappings without publishing."""
+    import survey_vertical_crs
+
+    known = {
+        "dataset-a": {
+            "kind": "ellipsoidal",
+            "unit": "m",
+            "src_epsg": None,
+            "assume": False,
+            "mixed": False,
+            "note": "ellipsoidal heights; needs a geoid model",
+            "target_epsg": 5703,
+        }
+    }
+    fake = FakeS3(
+        body=json.dumps({"datasets": known}).encode(),
+        age=timedelta(hours=25),
+    )
+    monkeypatch.setattr(generator, "s3", fake)
+    monkeypatch.setattr(
+        "survey_vertical_crs.survey_names",
+        lambda names, workers=16, timeout=None: [{
+            "name": name,
+            "status": "timeout",
+            "error": "vertical CRS survey exceeded 30s deadline",
         } for name in names],
     )
 
@@ -1031,7 +1108,7 @@ def test_lambda_vertical_index_keeps_successful_rows_with_failed_baseline(
     ]
     monkeypatch.setattr(
         "survey_vertical_crs.survey_names",
-        lambda names, workers=16: rows,
+        lambda names, workers=16, timeout=None: rows,
     )
 
     datasets = generator._load_lambda_vertical_index(
@@ -1190,7 +1267,7 @@ def test_lambda_vertical_index_survey_failure_is_fatal(generator, monkeypatch):
     fake = FakeS3(get_error=OSError("404"))
     monkeypatch.setattr(generator, "s3", fake)
 
-    def fail(names, workers=16):
+    def fail(names, workers=16, timeout=None):
         raise RuntimeError("survey offline")
 
     monkeypatch.setattr(survey_vertical_crs, "survey_names", fail)
@@ -1207,7 +1284,7 @@ def test_lambda_vertical_index_failed_survey_row_is_fatal(
     fake = FakeS3(get_error=OSError("404"))
     monkeypatch.setattr(generator, "s3", fake)
 
-    def failed_row(names, workers=16):
+    def failed_row(names, workers=16, timeout=None):
         return [{
             "name": name,
             "status": "error",
