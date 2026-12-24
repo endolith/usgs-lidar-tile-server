@@ -134,7 +134,7 @@ docker build --platform linux/amd64 --provenance=false -t lidar-tile-generator .
 
 ```powershell
 # Use environment variables for AWS credentials (required for conda environments)
-docker run -d -v "$env:USERPROFILE\.aws-lambda-rie:/aws-lambda" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie -e AWS_ACCESS_KEY_ID=your_access_key_id -e AWS_SECRET_ACCESS_KEY=your_secret_access_key -e AWS_DEFAULT_REGION=us-east-2 -e CLOUDFRONT_DOMAIN=your-cloudfront-domain.cloudfront.net lidar-tile-generator conda run -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler
+docker run -d -v "$env:USERPROFILE\.aws-lambda-rie:/aws-lambda" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie -e AWS_ACCESS_KEY_ID=your_access_key_id -e AWS_SECRET_ACCESS_KEY=your_secret_access_key -e AWS_DEFAULT_REGION=us-east-2 -e CLOUDFRONT_DOMAIN=your-cloudfront-domain.cloudfront.net -e S3_BUCKET_NAME=your-test-bucket lidar-tile-generator conda run -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler
 ```
 
 **Note**:
@@ -142,6 +142,7 @@ docker run -d -v "$env:USERPROFILE\.aws-lambda-rie:/aws-lambda" -p 9000:8080 --e
 - Replace `your_access_key_id`, `your_secret_access_key`, and `your-cloudfront-domain.cloudfront.net` with your actual values
 - The conda environment requires environment variables for AWS credentials (file mounting and AWS_PROFILE don't work)
 - The Lambda function requires AWS credentials to access S3 for tile caching
+- Use a dedicated test bucket via `S3_BUCKET_NAME` rather than pointing a local smoke run at the production tile bucket
 
 #### Step 4: Test the Lambda function
 
@@ -151,7 +152,7 @@ python test_lambda_local.py
 
 This tests the **exact same Lambda function** that will run on AWS, using the Runtime Interface Emulator.
 
-**Note**: AWS credentials are mounted into the container for S3 access. The function will generate tiles and save them to S3 for caching.
+**Note**: AWS credentials are passed into the container for S3 access. The function generates tiles and saves them to the configured `S3_BUCKET_NAME` bucket for caching. `test_lambda_local.py` checks that each JPEG response is cacheable (`Cache-Control` is not `no-store`) and reads the newly written `{method}/{zoom}/{x}/{y}.jpg` object back from that bucket to confirm its bytes match the decoded response. A `no-store` response means the tile rendered but publication was withheld (for example because the worker's vertical catalog was not accepted), so the script reports a failure instead of counting the JPEG as a successful publish.
 
 ### Interactive Shell for Debugging
 

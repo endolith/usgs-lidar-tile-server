@@ -3,9 +3,36 @@
 Test script for local Lambda testing with Runtime Interface Emulator
 """
 
+import base64
 import json
+import os
 
+import boto3
 import requests
+
+
+BUCKET_NAME = os.environ.get('S3_BUCKET_NAME', 'endolith-usgs-lidar-tiles')
+
+
+def verify_published_tile(result, event):
+    """Require a cacheable response and a matching newly written S3 object."""
+    headers = {
+        key.lower(): value for key, value in (result.get("headers") or {}).items()
+    }
+    cache_control = headers.get("cache-control", "")
+    if "no-store" in cache_control.lower():
+        raise RuntimeError(
+            "Tile rendered but publication was withheld "
+            f"(Cache-Control: {cache_control})")
+    params = event["pathParameters"]
+    method = params["grid_method"]
+    zoom = params["zoom"]
+    x = params["x"]
+    y = params["y"].rsplit(".", 1)[0]
+    key = f"{method}/{zoom}/{x}/{y}.jpg"
+    stored = boto3.client("s3").get_object(
+        Bucket=BUCKET_NAME, Key=key)["Body"].read()
+    return key, stored
 
 
 def test_lambda_local():
@@ -52,6 +79,7 @@ def test_lambda_local():
         }
     })
 
+    failures = []
     for test_case in test_events:
         test_name = test_case["name"]
         test_event = test_case["event"]
@@ -77,15 +105,18 @@ def test_lambda_local():
 
                 if result.get('isBase64Encoded'):
                     print(f"✅ Response is base64 encoded (tile data)")
-                    # Decode and save the tile
-                    import base64
+                    # Decode and save the tile for visual inspection.
                     tile_data = base64.b64decode(result['body'])
-                    # Save with method name in filename
                     grid_method = test_event['pathParameters']['grid_method']
                     filename = f'test_lambda_tile_{grid_method}.jpg'
                     with open(filename, 'wb') as f:
                         f.write(tile_data)
+                    key, stored = verify_published_tile(result, test_event)
+                    if stored != tile_data:
+                        raise RuntimeError(
+                            f"S3 object {key} does not match rendered JPEG")
                     print(f"✅ Tile saved as {filename} ({len(tile_data)} bytes)")
+                    print(f"✅ Verified published S3 object s3://{BUCKET_NAME}/{key}")
                 elif result.get('statusCode') == 302:
                     print(f"✅ Redirect response (no data tile)")
                     print("Location: "
@@ -102,7 +133,12 @@ def test_lambda_local():
             print("Make sure the Lambda container is running with:")
             print("docker run -d -v \"$env:USERPROFILE\\.aws-lambda-rie:/aws-lambda\" -v \"$env:USERPROFILE\\.aws:/root/.aws\" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie lidar-tile-generator conda run -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler")
         except Exception as e:
+            failures.append(test_name)
             print(f"❌ Error testing Lambda function: {e}")
+
+    if failures:
+        raise SystemExit(
+            f"{len(failures)} smoke test case(s) failed: {', '.join(failures)}")
 
 
 if __name__ == "__main__":
