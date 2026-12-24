@@ -1454,7 +1454,18 @@ def get_3dep_data(zoom, x, y, grid_method, tile_logger):
             tile_logger.warning(
                 f"Dataset {name} reports mixed vertical datums; treating all "
                 f"of its points as {record.get('kind')}.")
-    target_epsg = choose_target_epsg(vertical_records)
+    # Buffer-only surveys keep tile edges seamless, but their datum must not
+    # choose the tile's target when a source actually covers the requested
+    # area. Fall back to all intersecting sources only when the requested area
+    # has no source of its own.
+    requested_indices = [
+        i for i, poly in enumerate(intersecting_polys)
+        if poly[2].intersects(AOI_EPSG3857_original)
+    ]
+    target_records = [
+        vertical_records[i] for i in requested_indices
+    ] or vertical_records
+    target_epsg = choose_target_epsg(target_records)
     sample_points_3857 = _sample_points_3857(AOI_EPSG3857_expanded)
     keep = _convertible_dataset_indices(
         usgs_3dep_datasets, vertical_records, target_epsg, tile_logger,
@@ -1470,6 +1481,22 @@ def get_3dep_data(zoom, x, y, grid_method, tile_logger):
             f"EPSG:{target_epsg}; falling back to NAVD88 metres "
             f"(EPSG:{fallback_epsg}) for this tile")
         target_epsg = fallback_epsg
+    if keep and requested_indices and not any(
+            i in requested_indices for i in keep):
+        # Conversion filtering removed every source covering the requested
+        # tile, leaving only buffer sources; reselect from what remains.
+        retry_target = choose_target_epsg(
+            [vertical_records[i] for i in keep])
+        if retry_target != target_epsg:
+            retry_keep = _convertible_dataset_indices(
+                usgs_3dep_datasets, vertical_records, retry_target,
+                tile_logger, sample_points_3857, require_any=False)
+            if retry_keep:
+                tile_logger.warning(
+                    "Retained sources cover only the buffer; selecting "
+                    f"their vertical datum EPSG:{retry_target}")
+                target_epsg = retry_target
+                keep = retry_keep
     usgs_3dep_datasets = [usgs_3dep_datasets[i] for i in keep]
     vertical_records = [vertical_records[i] for i in keep]
     number_pts_est = [number_pts_est[i] for i in keep]

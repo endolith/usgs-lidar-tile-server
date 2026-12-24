@@ -490,6 +490,116 @@ def test_get_3dep_data_falls_back_when_territory_target_is_unusable(
     assert "falling back to NAVD88" in caplog.text
 
 
+def test_get_3dep_data_chooses_target_from_requested_tile_sources(
+        generator, monkeypatch, tmp_path, caplog):
+    """A buffer-only territory survey must not set the requested tile datum."""
+    monkeypatch.chdir(tmp_path)
+    original = generator.tile_to_aoi(18, 77030, 97566, expand_factor=0)
+    expanded = generator.tile_to_aoi(
+        18, 77030, 97566, expand_factor=generator.TILE_EXPANSION_FACTOR)
+    tile_geom = box(*original.bounds)
+    buffer_geom = box(
+        expanded.bounds[0], expanded.bounds[1],
+        (expanded.bounds[0] + original.bounds[0]) / 2,
+        expanded.bounds[3])
+    names = ["requested-navd88", "buffer-territory"]
+    records = {
+        "requested-navd88": {
+            "kind": "navd88", "src_epsg": 5703, "assume": False,
+            "mixed": False, "target_epsg": 5703,
+        },
+        "buffer-territory": {
+            "kind": "prvd02", "src_epsg": 6641, "assume": False,
+            "mixed": False, "target_epsg": 6641,
+        },
+    }
+    monkeypatch.setattr(generator, "names", names)
+    monkeypatch.setattr(
+        generator, "geometries_GCS",
+        [box(-74, 40, -73, 41), box(-74, 40, -73, 41)])
+    monkeypatch.setattr(
+        generator, "geometries_EPSG3857", [tile_geom, buffer_geom])
+    monkeypatch.setattr(generator, "urls", names)
+    monkeypatch.setattr(generator, "num_points", [1000, 2000])
+    monkeypatch.setattr(generator, "get_vertical_record", records.get)
+    monkeypatch.setattr(
+        generator, "_vertical_conversion_error",
+        lambda *args: RuntimeError("required grid unavailable"))
+    captured = {}
+
+    def fake_pipeline(extent, dataset_names, *args, **kwargs):
+        captured["target_epsg"] = kwargs["target_epsg"]
+        captured["datasets"] = dataset_names
+        raise RuntimeError("stop after pipeline build")
+
+    monkeypatch.setattr(generator, "build_pdal_pipeline", fake_pipeline)
+
+    with caplog.at_level(logging.WARNING), pytest.raises(
+            RuntimeError, match="stop after pipeline build"):
+        generator.get_3dep_data(
+            18, 77030, 97566, "mean", logging.getLogger("test"))
+
+    assert captured["target_epsg"] == 5703
+    assert captured["datasets"] == ["requested-navd88"]
+    assert "Skipping dataset buffer-territory" in caplog.text
+
+
+def test_get_3dep_data_retries_target_when_only_buffer_sources_remain(
+        generator, monkeypatch, tmp_path, caplog):
+    """Dropped requested sources let retained buffer sources pick the datum."""
+    monkeypatch.chdir(tmp_path)
+    original = generator.tile_to_aoi(18, 77030, 97566, expand_factor=0)
+    expanded = generator.tile_to_aoi(
+        18, 77030, 97566, expand_factor=generator.TILE_EXPANSION_FACTOR)
+    tile_geom = box(*original.bounds)
+    buffer_geom = box(
+        expanded.bounds[0], expanded.bounds[1],
+        (expanded.bounds[0] + original.bounds[0]) / 2,
+        expanded.bounds[3])
+    names = ["requested-feet", "buffer-prvd02"]
+    records = {
+        "requested-feet": {
+            "kind": "navd88", "src_epsg": 5702, "assume": False,
+            "mixed": False, "target_epsg": 5703,
+        },
+        "buffer-prvd02": {
+            "kind": "prvd02", "src_epsg": 6641, "assume": False,
+            "mixed": False, "target_epsg": 6641,
+        },
+    }
+    monkeypatch.setattr(generator, "names", names)
+    monkeypatch.setattr(
+        generator, "geometries_GCS",
+        [box(-74, 40, -73, 41), box(-74, 40, -73, 41)])
+    monkeypatch.setattr(
+        generator, "geometries_EPSG3857", [tile_geom, buffer_geom])
+    monkeypatch.setattr(generator, "urls", names)
+    monkeypatch.setattr(generator, "num_points", [1000, 2000])
+    monkeypatch.setattr(generator, "get_vertical_record", records.get)
+    monkeypatch.setattr(
+        generator, "_vertical_conversion_error",
+        lambda src, target, points: (
+            RuntimeError("required grid unavailable")
+            if src.endswith("+5702") else None))
+    captured = {}
+
+    def fake_pipeline(extent, dataset_names, *args, **kwargs):
+        captured["target_epsg"] = kwargs["target_epsg"]
+        captured["datasets"] = dataset_names
+        raise RuntimeError("stop after pipeline build")
+
+    monkeypatch.setattr(generator, "build_pdal_pipeline", fake_pipeline)
+
+    with caplog.at_level(logging.WARNING), pytest.raises(
+            RuntimeError, match="stop after pipeline build"):
+        generator.get_3dep_data(
+            18, 77030, 97566, "mean", logging.getLogger("test"))
+
+    assert captured["target_epsg"] == 6641
+    assert captured["datasets"] == ["buffer-prvd02"]
+    assert "Retained sources cover only the buffer" in caplog.text
+
+
 @pytest.mark.parametrize("target_epsg", ["5703", None, 5703.0, True])
 def test_load_vertical_index_rejects_non_integer_target_epsg(
         generator, tmp_path, target_epsg):
