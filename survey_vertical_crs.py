@@ -46,16 +46,29 @@ COMPD = re.compile(r'COMPD_CS\[\s*"([^"]*)"', re.I)
 AUTH_EPSG = re.compile(r'AUTHORITY\[\s*"EPSG"\s*,\s*"(\d+)"\s*\]', re.I)
 
 
-def source_metadata_keys(name, timeout=TIMEOUT):
+def _request_timeout(timeout, deadline):
+    """Return a request timeout under the overall survey deadline, or None."""
+    if deadline is None:
+        return timeout
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        return None
+    return min(timeout, remaining)
+
+
+def source_metadata_keys(name, timeout=TIMEOUT, deadline=None):
     """List every metadata chunk for a dataset, following S3 pagination."""
     prefix = f"{name}/ept-sources/"
     keys = []
     token = None
     while True:
+        request_timeout = _request_timeout(timeout, deadline)
+        if request_timeout is None:
+            return None, "timeout"
         url = LIST.format(prefix=prefix)
         if token is not None:
             url += "&continuation-token=" + urllib.parse.quote(token, safe="")
-        r = S.get(url, timeout=timeout)
+        r = S.get(url, timeout=request_timeout)
         if r.status_code != 200:
             return None, f"list {r.status_code}"
         keys.extend(re.findall(r"<Key>([^<]+)</Key>", r.text))
@@ -117,16 +130,28 @@ def classify(wkt):
     return f"OTHER:{identity}" if identity else "OTHER"
 
 
-def survey_dataset(name, dataset_id=None, count=None, timeout=TIMEOUT):
+def survey_dataset(name, dataset_id=None, count=None, timeout=TIMEOUT,
+                   deadline=None):
     out = {"name": name, "id": dataset_id, "count": count}
     try:
-        keys, err = source_metadata_keys(name, timeout=timeout)
+        keys, err = source_metadata_keys(
+            name, timeout=timeout, deadline=deadline)
+        if err == "timeout":
+            out["status"] = "timeout"
+            out["error"] = "vertical CRS survey deadline exceeded"
+            return out
         if err:
             out["status"] = err
             return out
         wkts = []
         for key in keys:
-            r = S.get(f"{S3}/usgs-lidar-public/{key}", timeout=timeout)
+            request_timeout = _request_timeout(timeout, deadline)
+            if request_timeout is None:
+                out["status"] = "timeout"
+                out["error"] = "vertical CRS survey deadline exceeded"
+                return out
+            r = S.get(f"{S3}/usgs-lidar-public/{key}",
+                      timeout=request_timeout)
             if r.status_code != 200:
                 out["status"] = f"get {r.status_code}"
                 return out
@@ -187,7 +212,8 @@ def survey_names(names, workers=16, timeout=None):
                 "status": "timeout",
                 "error": "vertical CRS survey deadline exceeded",
             }
-        return survey_dataset(name, timeout=min(TIMEOUT, remaining))
+        return survey_dataset(
+            name, timeout=min(TIMEOUT, remaining), deadline=deadline)
 
     rows = [None] * len(names)
     pool = cf.ThreadPoolExecutor(workers)

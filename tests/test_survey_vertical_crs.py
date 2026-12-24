@@ -26,7 +26,7 @@ def test_survey_names_bounds_total_time_and_marks_unfinished_rows(monkeypatch):
     """Unfinished rows become timeout failures at the overall deadline."""
     release = threading.Event()
 
-    def fake_survey(name, timeout=None):
+    def fake_survey(name, timeout=None, deadline=None):
         if name == "slow":
             release.wait(2)
         return {"name": name, "status": "ok"}
@@ -197,6 +197,47 @@ class FakeResponse:
         if self._json_error is not None:
             raise self._json_error
         return self._payload
+
+
+def test_survey_deadline_stops_listing_and_metadata_requests(monkeypatch):
+    """Expired deadlines stop further listing pages and chunk downloads."""
+    class Clock:
+        now = 10.0
+
+        def monotonic(self):
+            return self.now
+
+    clock = Clock()
+    monkeypatch.setattr(svc, "time", clock)
+    monkeypatch.setattr(
+        svc.S, "get", lambda *args, **kwargs: pytest.fail("request issued"))
+
+    assert svc.source_metadata_keys("foo", deadline=10.0) == (None, "timeout")
+
+    calls = []
+    timeouts = []
+
+    def fake_get(url, timeout=None):
+        calls.append(url)
+        timeouts.append(timeout)
+        clock.now += 1
+        return FakeResponse(payload={"entries": [{"metadata": {
+            "comp_spatialreference": (
+                'VERT_CS["NAVD88 height",VERT_DATUM["NAVD88",5103]]')
+        }}]})
+
+    monkeypatch.setattr(
+        svc, "source_metadata_keys",
+        lambda name, timeout=svc.TIMEOUT, deadline=None: (
+            ["foo/ept-sources/0.json", "foo/ept-sources/1.json"], None))
+    monkeypatch.setattr(svc.S, "get", fake_get)
+
+    row = svc.survey_dataset("foo", timeout=30, deadline=10.5)
+
+    assert row["status"] == "timeout"
+    assert "deadline" in row["error"]
+    assert len(calls) == 1
+    assert timeouts == [0.5]
 
 
 def test_survey_dataset_parses_nested_wkt_and_declared_authority(monkeypatch):
