@@ -295,6 +295,7 @@ VERTICAL_INDEX_FILE = os.path.join(
 VERTICAL_INDEX_CACHE_KEY = 'cache/vertical_index.json'
 VERTICAL_INDEX_MAX_AGE = timedelta(hours=24)
 VERTICAL_INDEX_ACCEPTED = True
+VERTICAL_INDEX_ETAG = None
 
 
 def _validate_vertical_index(index):
@@ -397,8 +398,9 @@ def _load_lambda_vertical_index(names):
     conditional upload fails for any reason, read S3 back and accept it only
     when it contains a fresh valid catalog; never retry an overwrite.
     """
-    global VERTICAL_INDEX_ACCEPTED
+    global VERTICAL_INDEX_ACCEPTED, VERTICAL_INDEX_ETAG
     VERTICAL_INDEX_ACCEPTED = False
+    VERTICAL_INDEX_ETAG = None
     existing = None
     cache_etag = None
     cached_object_unusable = False
@@ -412,6 +414,7 @@ def _load_lambda_vertical_index(names):
         if datetime.now(timezone.utc) - last_modified < VERTICAL_INDEX_MAX_AGE:
             logger.info("Using cached vertical index from S3 (fresh)")
             VERTICAL_INDEX_ACCEPTED = True
+            VERTICAL_INDEX_ETAG = obj.get('ETag')
             return datasets
         cache_etag = obj.get('ETag')
         existing = datasets
@@ -494,9 +497,11 @@ def _load_lambda_vertical_index(names):
             put_kwargs['IfMatch'] = cache_etag
         else:
             put_kwargs['IfNoneMatch'] = '*'
-        s3.put_object(**put_kwargs)
+        put_response = s3.put_object(**put_kwargs)
         logger.info("Uploaded fresh vertical index to S3 cache")
         VERTICAL_INDEX_ACCEPTED = True
+        VERTICAL_INDEX_ETAG = (
+            put_response.get('ETag') if put_response else None)
     except Exception as e:
         conflict = _is_catalog_write_conflict(e)
         if conflict:
@@ -529,6 +534,7 @@ def _load_lambda_vertical_index(names):
                     "Vertical index upload result was uncertain; S3 now "
                     "contains an accepted catalog")
             VERTICAL_INDEX_ACCEPTED = True
+            VERTICAL_INDEX_ETAG = accepted_obj.get('ETag')
             return accepted_datasets
         if conflict:
             logger.warning(
@@ -1943,14 +1949,75 @@ def tile_exists_in_s3(key):
         return False
 
 
+def _publication_catalog_is_current(tile_logger):
+    """Return whether the loaded catalog still matches S3 before publishing.
+
+    Warm workers load the vertical catalog only at initialization. Another
+    worker can legitimately refresh S3 while this one stays warm, leaving the
+    old worker with a valid local cache marker and an accepted startup flag.
+    Compare S3's catalog ETag immediately before a shared tile write; on a
+    change, withhold the tile generated under the old catalog and reload the
+    accepted mapping so subsequent requests use it.
+    """
+    global VERTICAL_INDEX, VERTICAL_INDEX_ETAG
+    if not VERTICAL_INDEX_ACCEPTED:
+        return False
+    local_etag = VERTICAL_INDEX_ETAG
+    if local_etag is None:
+        tile_logger.warning(
+            "Cannot verify the accepted vertical catalog before publishing "
+            "(no S3 ETag recorded); withholding shared tile publication")
+        return False
+    try:
+        head = s3.head_object(
+            Bucket=BUCKET_NAME, Key=VERTICAL_INDEX_CACHE_KEY)
+    except Exception as e:
+        tile_logger.warning(
+            "Could not verify the accepted vertical catalog before "
+            f"publishing ({e}); withholding shared tile publication")
+        return False
+    current_etag = head.get('ETag')
+    if current_etag == local_etag:
+        return True
+    tile_logger.warning(
+        "Accepted vertical catalog changed in S3 (loaded ETag %s, current "
+        "%s); withholding this tile generated under the old catalog",
+        local_etag, current_etag)
+    try:
+        obj = s3.get_object(
+            Bucket=BUCKET_NAME, Key=VERTICAL_INDEX_CACHE_KEY)
+        accepted_index = json.loads(obj['Body'].read().decode('utf-8'))
+        accepted_datasets = _validate_vertical_index(accepted_index)
+        accepted_etag = obj.get('ETag')
+        if accepted_etag != current_etag or accepted_etag is None:
+            tile_logger.warning(
+                "Accepted vertical catalog changed again while reloading; "
+                "keeping this worker fenced for later requests")
+            return False
+    except Exception as e:
+        tile_logger.warning(
+            "Could not reload the new accepted vertical catalog (%s); "
+            "keeping this worker fenced for later requests", e)
+        return False
+    VERTICAL_INDEX = accepted_datasets
+    VERTICAL_INDEX_ETAG = accepted_etag
+    tile_logger.info(
+        "Reloaded accepted vertical catalog from S3; later tiles will use "
+        "the new mappings and regenerate local caches")
+    return False
+
+
 def save_tile_to_s3(tile_data, key):
-    """Save tile data to S3."""
+    """Save tile data to S3 only while the loaded catalog is still accepted."""
+    if not _publication_catalog_is_current(logger):
+        return False
     s3.put_object(
         Bucket=BUCKET_NAME,
         Key=key,
         Body=tile_data,
         ContentType='image/jpeg'
     )
+    return True
 
 
 def lambda_handler(event, context):
@@ -2056,13 +2123,22 @@ def lambda_handler(event, context):
         # is the shared accepted catalog; otherwise workers with different
         # unaccepted rebuilds could overwrite the same canonical tile.
         tile_key = f"{grid_method}/{zoom}/{x}/{y}.jpg"
+        published = False
         if VERTICAL_INDEX_ACCEPTED:
-            save_tile_to_s3(tile_data, tile_key)
-            logger.info(f"Lambda: Saved tile {tile_key} to S3")
+            published = save_tile_to_s3(tile_data, tile_key)
+            if published is False:
+                logger.warning(
+                    "Vertical index is no longer the accepted S3 catalog; "
+                    f"withholding shared tile publication for {tile_key}")
+            else:
+                published = True
+                logger.info(f"Lambda: Saved tile {tile_key} to S3")
         else:
             logger.warning(
                 "Vertical index was not accepted by S3; withholding shared "
                 f"tile publication for {tile_key}")
+        if not published:
+            cache_headers['Cache-Control'] = 'no-store'
 
         # Return the tile as base64 encoded data
         headers = {

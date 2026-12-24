@@ -596,6 +596,32 @@ class FakeS3:
         self.put_calls.append(kwargs)
         if self.put_error is not None:
             raise self.put_error
+        return {"ETag": '"uploaded-etag"'}
+
+
+class PublicationS3:
+    def __init__(self, head_etag, catalog):
+        self.head_etag = head_etag
+        self.catalog = catalog
+        self.head_calls = []
+        self.get_calls = 0
+        self.put_calls = []
+
+    def head_object(self, **kwargs):
+        self.head_calls.append(kwargs)
+        return {"ETag": self.head_etag}
+
+    def get_object(self, **kwargs):
+        self.get_calls += 1
+        return {
+            "Body": io.BytesIO(json.dumps(self.catalog).encode()),
+            "LastModified": datetime.now(timezone.utc),
+            "ETag": self.head_etag,
+        }
+
+    def put_object(self, **kwargs):
+        self.put_calls.append(kwargs)
+        return {"ETag": '"tile-etag"'}
 
 
 SURVEY_ROW = {
@@ -633,6 +659,7 @@ def test_lambda_vertical_index_uses_fresh_s3_cache(generator, monkeypatch):
     assert fake.get_calls == 1
     assert fake.put_calls == []
     assert generator.VERTICAL_INDEX_ACCEPTED is True
+    assert generator.VERTICAL_INDEX_ETAG == '"test-etag"'
 
 
 @pytest.mark.parametrize("case", ["stale", "missing", "corrupt", "invalid"])
@@ -982,6 +1009,7 @@ def test_lambda_vertical_index_adopts_accepted_catalog_on_conflict(
     assert fake.get_calls == 2
     assert len(fake.put_calls) == 1
     assert generator.VERTICAL_INDEX_ACCEPTED is True
+    assert generator.VERTICAL_INDEX_ETAG == '"test-etag"'
 
 
 def test_lambda_vertical_index_withholds_publication_for_stale_conflict(
@@ -1227,6 +1255,96 @@ def test_lambda_handler_withholds_tile_publication_for_unaccepted_index(
     assert response["headers"]["Cache-Control"] == "no-store"
     assert saved == []
     assert base64.b64decode(response["body"]) == b"tile bytes"
+
+
+def test_lambda_handler_publishes_when_catalog_etag_matches(
+        generator, monkeypatch):
+    """A worker may publish while S3 still names its loaded catalog."""
+    fake = PublicationS3('"same-etag"', {"datasets": {}})
+    monkeypatch.setattr(generator, "s3", fake)
+    monkeypatch.setattr(generator, "VERTICAL_INDEX_ACCEPTED", True)
+    monkeypatch.setattr(generator, "VERTICAL_INDEX_ETAG", '"same-etag"')
+    monkeypatch.setattr(
+        generator, "generate_tile",
+        lambda *args: (b"new tile", "image/jpeg", 200))
+
+    response = generator.lambda_handler(
+        event_from_url("/mean/18/77030/97566.jpg"), None)
+
+    assert response["statusCode"] == 200
+    assert response["headers"]["Cache-Control"] == "public, max-age=86400"
+    assert fake.get_calls == 0
+    assert len(fake.put_calls) == 1
+    assert fake.put_calls[0]["Key"] == "mean/18/77030/97566.jpg"
+    assert fake.put_calls[0]["Body"] == b"new tile"
+
+
+def test_lambda_handler_fences_warm_worker_after_catalog_refresh(
+        generator, monkeypatch, caplog):
+    """A refreshed S3 catalog withholds an older worker's tile and reloads it."""
+    old_index = {
+        "dataset-a": vertical_record()
+    }
+    new_index = {
+        "dataset-a": vertical_record(
+            kind="prvd02", src_epsg=6641, target_epsg=5703)
+    }
+    fake = PublicationS3('"new-etag"', {"datasets": new_index})
+    monkeypatch.setattr(generator, "s3", fake)
+    monkeypatch.setattr(generator, "VERTICAL_INDEX", old_index)
+    monkeypatch.setattr(generator, "VERTICAL_INDEX_ACCEPTED", True)
+    monkeypatch.setattr(generator, "VERTICAL_INDEX_ETAG", '"old-etag"')
+    monkeypatch.setattr(
+        generator, "generate_tile",
+        lambda *args: (b"old tile", "image/jpeg", 200))
+
+    with caplog.at_level(logging.INFO):
+        response = generator.lambda_handler(
+            event_from_url("/mean/18/77030/97566.jpg"), None)
+
+    assert response["statusCode"] == 200
+    assert response["headers"]["Cache-Control"] == "no-store"
+    assert fake.put_calls == []
+    assert fake.head_calls == [{
+        "Bucket": generator.BUCKET_NAME,
+        "Key": generator.VERTICAL_INDEX_CACHE_KEY,
+    }]
+    assert fake.get_calls == 1
+    assert generator.VERTICAL_INDEX == new_index
+    assert generator.VERTICAL_INDEX_ETAG == '"new-etag"'
+    assert "Accepted vertical catalog changed in S3" in caplog.text
+    assert "Reloaded accepted vertical catalog from S3" in caplog.text
+
+
+def test_lambda_handler_fences_when_catalog_reload_fails(
+        generator, monkeypatch, caplog):
+    """A changed catalog that cannot be adopted still withholds publication."""
+    old_index = {"dataset-a": vertical_record()}
+    fake = PublicationS3('"new-etag"', {"datasets": {}})
+
+    def fail_read(**kwargs):
+        fake.get_calls += 1
+        raise OSError("read denied")
+
+    fake.get_object = fail_read
+    monkeypatch.setattr(generator, "s3", fake)
+    monkeypatch.setattr(generator, "VERTICAL_INDEX", old_index)
+    monkeypatch.setattr(generator, "VERTICAL_INDEX_ACCEPTED", True)
+    monkeypatch.setattr(generator, "VERTICAL_INDEX_ETAG", '"old-etag"')
+    monkeypatch.setattr(
+        generator, "generate_tile",
+        lambda *args: (b"old tile", "image/jpeg", 200))
+
+    with caplog.at_level(logging.WARNING):
+        response = generator.lambda_handler(
+            event_from_url("/mean/18/77030/97566.jpg"), None)
+
+    assert response["headers"]["Cache-Control"] == "no-store"
+    assert fake.put_calls == []
+    assert fake.get_calls == 1
+    assert generator.VERTICAL_INDEX == old_index
+    assert generator.VERTICAL_INDEX_ETAG == '"old-etag"'
+    assert "Could not reload the new accepted vertical catalog" in caplog.text
 
 
 def test_lambda_handler_withholds_cache_for_unaccepted_no_data(
