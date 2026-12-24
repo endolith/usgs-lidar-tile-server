@@ -323,6 +323,11 @@ def _validate_vertical_index(index):
                 not isinstance(src_epsg, int) or isinstance(src_epsg, bool)):
             raise ValueError(f"dataset {name!r} has an invalid 'src_epsg': "
                              f"{src_epsg!r}")
+        if (src_epsg is None and record['kind'] != 'ellipsoidal'
+                and not record['assume']):
+            raise ValueError(
+                f"dataset {name!r} has no source EPSG and is not flagged as "
+                "assumed")
         if not isinstance(record['assume'], bool):
             raise ValueError(f"dataset {name!r} has an invalid 'assume'")
         if not isinstance(record['mixed'], bool):
@@ -1882,8 +1887,10 @@ def lambda_handler(event, context):
     # Start timing the entire request
     logger.info("Lambda handler started")
     cache_headers = dict(TILE_HEADERS)
+    error_headers = {'Content-Type': 'text/plain', **ERROR_HEADERS}
     if not VERTICAL_INDEX_ACCEPTED:
         cache_headers['Cache-Control'] = 'no-store'
+        error_headers['Cache-Control'] = 'no-store'
 
     try:
         # Extract parameters from API Gateway event
@@ -1899,8 +1906,7 @@ def lambda_handler(event, context):
                 'statusCode': 400,
                 'body': 'Missing file extension. Expected: /{grid_method}/{zoom}/{x}/{y}.jpg',
                 'headers': {
-                    'Content-Type': 'text/plain',
-                    **ERROR_HEADERS
+                    **error_headers
                 }
             }
 
@@ -1914,8 +1920,7 @@ def lambda_handler(event, context):
                 'statusCode': 400,
                 'body': 'Invalid y coordinate. Must be a number.',
                 'headers': {
-                    'Content-Type': 'text/plain',
-                    **ERROR_HEADERS
+                    **error_headers
                 }
             }
 
@@ -1927,8 +1932,7 @@ def lambda_handler(event, context):
                 'statusCode': 400,
                 'body': f'Unsupported file format: .{extension}. Currently only .jpg is supported.',
                 'headers': {
-                    'Content-Type': 'text/plain',
-                    **ERROR_HEADERS
+                    **error_headers
                 }
             }
 
@@ -1969,8 +1973,7 @@ def lambda_handler(event, context):
                     'statusCode': status_code,
                     'body': content_type,
                     'headers': {
-                        'Content-Type': 'text/plain',
-                        **ERROR_HEADERS
+                        **error_headers
                     }
                 }
 
@@ -2005,8 +2008,7 @@ def lambda_handler(event, context):
             'statusCode': 500,
             'body': f'Internal server error: {str(e)}',
             'headers': {
-                'Content-Type': 'text/plain',
-                **ERROR_HEADERS
+                **error_headers
             }
         }
 

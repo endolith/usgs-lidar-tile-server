@@ -118,7 +118,7 @@ Invalid tile URL handling (CloudFront Function) is configured in **Step 6**.
    }
    ```
 
-   Catalog refresh requires `s3:GetObject` and `s3:PutObject` on `cache/vertical_index.json`; tile serving requires read/write access to tile keys. A worker that can read an existing catalog and write JPEGs but cannot update the catalog key will only serve local rebuilds without publishing shared tiles. Verify the effective key-scoped grants for each environment, and keep test credentials scoped to test resources rather than reusing production access.
+   Catalog refresh requires `s3:GetObject` and `s3:PutObject` on `cache/vertical_index.json`; tile serving requires read/write access to tile keys. A worker can accept a fresh, valid S3 catalog and publish tiles without catalog write permission; when it must rebuild, inability to update the catalog key leaves it serving local rebuilds without publishing shared tiles. Verify the effective key-scoped grants for each environment, and keep test credentials scoped to test resources rather than reusing production access.
 
 ## Step 6: CloudFront Function — invalid tile URLs
 

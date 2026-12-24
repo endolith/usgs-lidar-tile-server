@@ -526,6 +526,29 @@ def test_load_vertical_index_accepts_integer_target_epsg(generator, tmp_path):
     assert generator._load_vertical_index(index_path) == datasets
 
 
+def test_load_vertical_index_rejects_known_record_without_source_epsg(
+        generator, tmp_path):
+    """A known non-ellipsoidal record needs a source datum to convert."""
+    record = vertical_record(kind="navd88", src_epsg=None, assume=False)
+    index_path = tmp_path / "vertical_index.json"
+    index_path.write_text(json.dumps({"datasets": {"dataset-a": record}}))
+
+    with pytest.raises(ValueError, match="no source EPSG"):
+        generator._load_vertical_index(index_path)
+
+
+def test_load_vertical_index_accepts_ellipsoidal_without_source_epsg(
+        generator, tmp_path):
+    """Ellipsoidal heights legitimately have no source vertical EPSG."""
+    datasets = {
+        "dataset-a": vertical_record(kind="ellipsoidal", src_epsg=None)
+    }
+    index_path = tmp_path / "vertical_index.json"
+    index_path.write_text(json.dumps({"datasets": datasets}))
+
+    assert generator._load_vertical_index(index_path) == datasets
+
+
 class FakeS3:
     def __init__(self, body=None, age=None, get_error=None, put_error=None,
                  etag='"test-etag"', get_bodies=None, get_ages=None):
@@ -1174,6 +1197,36 @@ def test_lambda_handler_withholds_cache_for_unaccepted_no_data(
 
     assert response["statusCode"] == 302
     assert response["headers"]["Cache-Control"] == "no-store"
+
+
+@pytest.mark.parametrize("accepted", [True, False])
+@pytest.mark.parametrize("case", ["validation", "unsupported_zoom", "exception"])
+def test_lambda_handler_error_cache_headers(
+        generator, monkeypatch, tmp_path, accepted, case):
+    """Error responses use no-store only when the catalog is unaccepted."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(generator, "VERTICAL_INDEX_ACCEPTED", accepted)
+    if case == "validation":
+        url = "/mean/18/77030/not-a-number.jpg"
+    else:
+        url = "/mean/18/77030/97566.jpg"
+        if case == "unsupported_zoom":
+            monkeypatch.setattr(
+                generator, "generate_tile",
+                lambda *args: (None, "Zoom level not supported", 400))
+        else:
+            def fail_tile(*args):
+                raise RuntimeError("boom")
+
+            monkeypatch.setattr(generator, "generate_tile", fail_tile)
+
+    response = generator.lambda_handler(event_from_url(url), None)
+
+    assert response["headers"]["Content-Type"] == "text/plain"
+    if accepted:
+        assert "Cache-Control" not in response["headers"]
+    else:
+        assert response["headers"]["Cache-Control"] == "no-store"
 
 
 def test_lambda_handler_redirects_uncached_tile_with_no_data(
