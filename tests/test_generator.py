@@ -1313,6 +1313,9 @@ def test_lambda_handler_handles_shared_tile_urls(
     monkeypatch.setenv("CLOUDFRONT_DOMAIN", "example.cloudfront.net")
     monkeypatch.setattr(generator, "save_tile_to_s3", lambda *args: None)
     monkeypatch.setattr(generator, "VERTICAL_INDEX_ACCEPTED", True)
+    monkeypatch.setattr(
+        generator, "s3", PublicationS3('"same-etag"', {"datasets": {}}))
+    monkeypatch.setattr(generator, "VERTICAL_INDEX_ETAG", '"same-etag"')
 
     expected = case["python"]
     fake_tile_bytes = b"fake jpeg tile"
@@ -1473,6 +1476,36 @@ def test_lambda_handler_withholds_cache_for_unaccepted_no_data(
     assert response["headers"]["Cache-Control"] == "no-store"
 
 
+def test_lambda_handler_fences_no_data_redirect_after_catalog_refresh(
+        generator, monkeypatch, tmp_path):
+    """A warm worker must not cache a no-data redirect under an old catalog."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("CLOUDFRONT_DOMAIN", "example.cloudfront.net")
+    old_index = {"dataset-a": vertical_record()}
+    new_index = {
+        "dataset-a": vertical_record(
+            kind="prvd02", src_epsg=6641, target_epsg=5703)
+    }
+    fake = PublicationS3('"new-etag"', {"datasets": new_index})
+    monkeypatch.setattr(generator, "s3", fake)
+    monkeypatch.setattr(generator, "VERTICAL_INDEX", old_index)
+    monkeypatch.setattr(generator, "VERTICAL_INDEX_ACCEPTED", True)
+    monkeypatch.setattr(generator, "VERTICAL_INDEX_ETAG", '"old-etag"')
+    monkeypatch.setattr(
+        generator, "generate_tile",
+        lambda *args: (None, "NO_DATA", 200))
+
+    response = generator.lambda_handler(
+        event_from_url("/min/18/131072/87176.jpg"), None)
+
+    assert response["statusCode"] == 302
+    assert response["headers"]["Cache-Control"] == "no-store"
+    assert fake.put_calls == []
+    assert fake.get_calls == 1
+    assert generator.VERTICAL_INDEX == new_index
+    assert generator.VERTICAL_INDEX_ETAG == '"new-etag"'
+
+
 @pytest.mark.parametrize("accepted", [True, False])
 @pytest.mark.parametrize("case", ["validation", "unsupported_zoom", "exception"])
 def test_lambda_handler_error_cache_headers(
@@ -1516,6 +1549,9 @@ def test_lambda_handler_redirects_uncached_tile_with_no_data(
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("CLOUDFRONT_DOMAIN", "example.cloudfront.net")
     monkeypatch.setattr(generator, "VERTICAL_INDEX_ACCEPTED", True)
+    monkeypatch.setattr(
+        generator, "s3", PublicationS3('"same-etag"', {"datasets": {}}))
+    monkeypatch.setattr(generator, "VERTICAL_INDEX_ETAG", '"same-etag"')
     monkeypatch.setattr(
         generator, "get_3dep_data", lambda *args, **kwargs: (None, {})
     )

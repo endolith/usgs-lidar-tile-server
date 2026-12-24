@@ -2129,6 +2129,14 @@ def lambda_handler(event, context):
                         "Configuration > Environment variables, or set locally: "
                         "export CLOUDFRONT_DOMAIN=your-domain.cloudfront.net")
                 no_data_url = f"https://{cloudfront_domain}/no_data.jpg"
+                if not _publication_catalog_is_current(logger):
+                    # Whether a source is skipped as unconvertible depends on
+                    # this catalog, so an old worker can also cache a false
+                    # no-data redirect. Fence negative responses like tiles.
+                    cache_headers['Cache-Control'] = 'no-store'
+                    logger.warning(
+                        "Vertical index is not the current accepted catalog; "
+                        "withholding shared caching of the no-data redirect")
                 return {
                     'statusCode': 302,
                     'body': '',
