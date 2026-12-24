@@ -537,6 +537,17 @@ def test_load_vertical_index_rejects_known_record_without_source_epsg(
         generator._load_vertical_index(index_path)
 
 
+def test_load_vertical_index_rejects_assumed_record_without_source_epsg(
+        generator, tmp_path):
+    """An assumed record cannot publish unverified heights under a target."""
+    record = vertical_record(kind="unknown", src_epsg=None, assume=True)
+    index_path = tmp_path / "vertical_index.json"
+    index_path.write_text(json.dumps({"datasets": {"dataset-a": record}}))
+
+    with pytest.raises(ValueError, match="no source EPSG"):
+        generator._load_vertical_index(index_path)
+
+
 def test_load_vertical_index_accepts_ellipsoidal_without_source_epsg(
         generator, tmp_path):
     """Ellipsoidal heights legitimately have no source vertical EPSG."""

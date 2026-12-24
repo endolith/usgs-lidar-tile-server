@@ -301,11 +301,9 @@ def validate_index(index):
                 not isinstance(src_epsg, int) or isinstance(src_epsg, bool)):
             raise ValueError(f"dataset {name!r} has an invalid 'src_epsg': "
                              f"{src_epsg!r}")
-        if (src_epsg is None and record['kind'] != 'ellipsoidal'
-                and not record['assume']):
+        if src_epsg is None and record['kind'] != 'ellipsoidal':
             raise ValueError(
-                f"dataset {name!r} has no source EPSG and is not flagged as "
-                "assumed")
+                f"dataset {name!r} has no source EPSG and is not ellipsoidal")
         if not isinstance(record['assume'], bool):
             raise ValueError(f"dataset {name!r} has an invalid 'assume'")
         if not isinstance(record['mixed'], bool):
