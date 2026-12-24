@@ -356,19 +356,19 @@ def build_index(rows, existing=None):
         # malformed baseline up front with the offending dataset name.
         validate_index({'datasets': existing})
     datasets = {}
-    counts = {}
     preserved = []
     surveyed = set()
     for row in rows:
         surveyed.add(row['name'])
         rec = classify(row)
-        previous = existing.get(row['name'])
+        previous = datasets.get(row['name'], existing.get(row['name']))
         if rec.get('assume') and previous and not previous.get('assume'):
             # A failed or unknown survey lookup should not erase a datum
-            # that was successfully established on an earlier run. Record the
-            # current survey's mixed-datum evidence (or keep the old flag for
-            # a failed row that carried no class evidence), and report the
-            # incoming row's assumption note rather than the replaced record.
+            # that was already established on an earlier run or by an earlier
+            # row for the same dataset in this survey. Record the current
+            # survey's mixed-datum evidence (or keep the old flag for a failed
+            # row that carried no class evidence), and report the incoming
+            # row's assumption note rather than the replaced record.
             incoming_note = rec.get('note')
             if row.get('status') == 'ok' or row.get('vertical_classes'):
                 new_mixed = rec.get('mixed', False)
@@ -381,8 +381,6 @@ def build_index(rows, existing=None):
         else:
             rec['target_epsg'] = target_epsg(row['name'], rec)
         datasets[row['name']] = rec
-        key = (rec['kind'], rec['unit'], rec['assume'])
-        counts[key] = counts.get(key, 0) + 1
 
     # A limited or interrupted survey must not drop established mappings for
     # datasets it did not cover. Copy those records forward unchanged.
@@ -392,9 +390,12 @@ def build_index(rows, existing=None):
         rec = dict(previous)
         rec['target_epsg'] = target_epsg(name, rec)
         datasets[name] = rec
+        preserved.append((name, 'omitted from survey'))
+
+    counts = {}
+    for rec in datasets.values():
         key = (rec['kind'], rec['unit'], rec['assume'])
         counts[key] = counts.get(key, 0) + 1
-        preserved.append((name, 'omitted from survey'))
 
     index = {
         '_meta': {

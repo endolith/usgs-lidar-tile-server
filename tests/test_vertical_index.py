@@ -292,3 +292,28 @@ def test_main_rejects_malformed_preserved_record_before_rebuild(
         run_main(monkeypatch, [GUAM_ROW], out_path)
 
     assert out_path.read_text() == json.dumps(malformed)
+
+
+def test_build_index_preserves_known_duplicate_survey_row():
+    """A repeated failed row cannot replace a known datum from the same file."""
+    failed = dict(
+        GUAM_ROW,
+        status="error",
+        vert_datum_epsg="",
+        vertical_name="",
+        vert_datum="",
+        wkt="",
+        vertical_classes=[],
+    )
+
+    index, counts, preserved = bvi.build_index([GUAM_ROW, failed])
+
+    record = index["datasets"]["USGS_LPC_Guam"]
+    assert record["kind"] == "guvd04"
+    assert record["assume"] is False
+    assert [name for name, _ in preserved] == ["USGS_LPC_Guam"]
+    assert index["_meta"]["n_datasets"] == 1
+    assert sum(counts.values()) == 1
+    assert counts == {
+        (record["kind"], record["unit"], record["assume"]): 1,
+    }
