@@ -191,7 +191,30 @@ def test_main_preserves_mixed_flag_when_known_record_is_kept(
 
 
 def test_main_ok_row_clears_stale_mixed_flag(monkeypatch, tmp_path):
-    """A successful row with no mixed classes clears an old mixed flag."""
+    """A successful row with usable single-datum evidence clears an old flag."""
+    out_path = tmp_path / "vertical_index.json"
+    run_main(monkeypatch, [GUAM_ROW], out_path)
+    index = json.loads(out_path.read_text())
+    index["datasets"]["USGS_LPC_Guam"]["mixed"] = True
+    out_path.write_text(json.dumps(index))
+
+    run_main(
+        monkeypatch,
+        [dict(GUAM_ROW, vert_datum_epsg="",
+              vertical_name="Local Mean Sea Level",
+              vert_datum="Local Mean Sea Level",
+              wkt='VERT_CS["LMSL height",UNIT["metre",1.0]]',
+              vertical_classes=["LMSL"])],
+        out_path,
+    )
+
+    record = json.loads(out_path.read_text())["datasets"]["USGS_LPC_Guam"]
+    assert record["kind"] == "guvd04"
+    assert record["mixed"] is False
+
+
+def test_main_missing_wkt_keeps_stale_mixed_flag(monkeypatch, tmp_path):
+    """A successful row without usable metadata preserves the mixed flag."""
     out_path = tmp_path / "vertical_index.json"
     run_main(monkeypatch, [GUAM_ROW], out_path)
     index = json.loads(out_path.read_text())
@@ -201,12 +224,13 @@ def test_main_ok_row_clears_stale_mixed_flag(monkeypatch, tmp_path):
     run_main(
         monkeypatch,
         [dict(GUAM_ROW, vert_datum_epsg="", vertical_name="", vert_datum="",
-              wkt="", vertical_classes=[])],
+              wkt="", vertical_classes=["NO_WKT"])],
         out_path,
     )
 
     record = json.loads(out_path.read_text())["datasets"]["USGS_LPC_Guam"]
-    assert record["mixed"] is False
+    assert record["kind"] == "guvd04"
+    assert record["mixed"] is True
 
 
 def test_main_failed_row_without_classes_keeps_previous_mixed_flag(

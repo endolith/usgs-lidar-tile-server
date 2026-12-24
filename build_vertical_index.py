@@ -370,7 +370,9 @@ def build_index(rows, existing=None):
             # row that carried no class evidence), and report the incoming
             # row's assumption note rather than the replaced record.
             incoming_note = rec.get('note')
-            if row.get('status') == 'ok' or row.get('vertical_classes'):
+            classes = set(row.get('vertical_classes') or [])
+            if (row.get('status') == 'ok'
+                    and classes - {'NO_WKT', 'NO_VERTICAL'}):
                 new_mixed = rec.get('mixed', False)
             else:
                 new_mixed = rec.get('mixed', False) or previous.get('mixed', False)
