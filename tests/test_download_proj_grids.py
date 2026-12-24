@@ -49,6 +49,11 @@ def test_network_timeout_is_reported_as_download_error(
     assert not (tmp_path / "grid.tif.part").exists()
 
 
+def test_proj_grids_include_asvd02_geoid_models():
+    """American Samoa conversions have the geoid grids PROJ selects."""
+    assert {"us_noaa_g2012bs0.tif", "us_noaa_g2009s01.tif"} <= set(dpg.PROJ_GRIDS)
+
+
 def test_truncated_download_fails_and_removes_partial(
         monkeypatch, tmp_path, capsys):
     """A truncated grid fails the size check and cleans up the partial file."""

@@ -41,6 +41,10 @@ PROJ_GRIDS = {
     'us_noaa_nadcon5_gu63_nad83_1993_guamcnmi.tif': 16_246,
     'us_noaa_nadcon5_nad83_1993_nad83_2002_guamcnmi.tif': 7_143,
     'us_noaa_nadcon5_nad83_2002_nad83_ma11_guamcnmi.tif': 96_703,
+    # American Samoa (ASVD02): geoid models PROJ selects for ellipsoidal
+    # heights -> ASVD02 (6643).
+    'us_noaa_g2012bs0.tif': 286_060,
+    'us_noaa_g2009s01.tif': 286_662,
     # Global EGM2008 geoid: the one EGM2008 dataset, and EGM2008 <-> NAVD88.
     'us_nga_egm08_25.tif': 80_585_622,
     # VERTCON: NGVD29 (US survey feet) -> NAVD88, split east/central/west.
