@@ -1594,6 +1594,54 @@ def test_get_3dep_data_renders_dsm_when_stale_pointcloud_is_locked(
     assert "skipping the point-cloud cache" in caplog.text
 
 
+def test_get_3dep_data_renders_dsm_when_pointcloud_write_fails(
+        generator, monkeypatch, tmp_path, caplog):
+    """Failing to replace a discarded LAZ must not block DSM rendering."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("AWS_LAMBDA_FUNCTION_NAME", raising=False)
+    tile = generator.tile_to_aoi(18, 77030, 97566, expand_factor=1)
+    dataset_geom = box(*tile.bounds)
+    monkeypatch.setattr(generator, "names", ["dataset-a"])
+    monkeypatch.setattr(
+        generator, "geometries_GCS", [box(-74, 40, -73, 41)])
+    monkeypatch.setattr(
+        generator, "geometries_EPSG3857", [dataset_geom])
+    monkeypatch.setattr(generator, "urls", ["dataset-a"])
+    monkeypatch.setattr(generator, "num_points", [1000])
+    monkeypatch.setattr(
+        generator, "get_vertical_record", lambda name: vertical_record())
+    monkeypatch.setattr(
+        generator, "_vertical_conversion_error", lambda *args: None)
+    monkeypatch.setattr(generator, "VERTICAL_INDEX", {
+        "dataset-a": vertical_record(),
+    })
+
+    pc_path = Path("pointclouds/18/77030/97566.laz")
+    pc_path.parent.mkdir(parents=True, exist_ok=True)
+    pc_path.write_bytes(b"unmarked stale points")
+    monkeypatch.setattr(generator, "build_pdal_pipeline",
+                        lambda *args, **kwargs: {"pipeline": []})
+    pipeline_calls = []
+
+    def fail_pc_then_stop_at_dsm(payload):
+        pipeline_calls.append(json.loads(payload))
+        if len(pipeline_calls) == 1:
+            raise RuntimeError("disk full writing LAZ")
+        raise RuntimeError("stop after DSM pipeline creation")
+
+    monkeypatch.setattr(generator.pdal, "Pipeline",
+                        fail_pc_then_stop_at_dsm)
+
+    with pytest.raises(RuntimeError, match="stop after DSM pipeline"):
+        generator.get_3dep_data(
+            18, 77030, 97566, "mean", logging.getLogger("test"))
+
+    assert len(pipeline_calls) == 2
+    assert not pc_path.exists()
+    assert "Could not refresh cached point cloud" in caplog.text
+    assert "disk full writing LAZ" in caplog.text
+
+
 def test_require_proj_grids_uses_only_proj_data_when_set(
         generator, monkeypatch, tmp_path):
     """PROJ_DATA controls grid lookup and an empty value is fatal."""

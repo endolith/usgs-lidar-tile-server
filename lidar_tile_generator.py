@@ -1516,64 +1516,77 @@ def get_3dep_data(zoom, x, y, grid_method, tile_logger):
     else:
         tile_logger.debug("Fetching point cloud data from AWS and saving "
                           f"as: {pc_filename}")
-        # Ensure directory exists before saving
-        with timed("Directory creation", tile_logger):
-            os.makedirs(os.path.dirname(pc_filename), exist_ok=True)
+        try:
+            # Ensure directory exists before saving
+            with timed("Directory creation", tile_logger):
+                os.makedirs(os.path.dirname(pc_filename), exist_ok=True)
+        except OSError as e:
+            tile_logger.warning(
+                f"Could not prepare cached point cloud directory for "
+                f"{pc_filename}; skipping it and rendering the DSM from EPT: "
+                f"{e}")
+            pc_pipeline = None
+        else:
+            # Build the PDAL pipeline
+            with timed("Pointcloud pipeline configuration", tile_logger):
+                pc_pipeline = build_pdal_pipeline(
+                    AOI_EPSG3857_wkt, usgs_3dep_datasets, pointcloud_resolution,
+                    filterNoise=False, reclassify=reclassify, savePointCloud=True,
+                    outCRS=3857, pc_outName=pc_filename[:-4], pc_outType='laz',
+                    vertical_records=vertical_records, target_epsg=target_epsg)
 
-        # Build the PDAL pipeline
-        with timed("Pointcloud pipeline configuration", tile_logger):
-            pc_pipeline = build_pdal_pipeline(
-                AOI_EPSG3857_wkt, usgs_3dep_datasets, pointcloud_resolution,
-                filterNoise=False, reclassify=reclassify, savePointCloud=True,
-                outCRS=3857, pc_outName=pc_filename[:-4], pc_outType='laz',
-                vertical_records=vertical_records, target_epsg=target_epsg)
-
-            # Enable PDAL threading for point cloud processing
-            # With 10GB Lambda memory, we have significant CPU resources available
-            # This will parallelize filters, reprojection, and other PDAL operations
-            pc_pipeline['threads'] = 8  # Use 8 threads for point cloud processing
+                # Enable PDAL threading for point cloud processing
+                # With 10GB Lambda memory, we have significant CPU resources available
+                # This will parallelize filters, reprojection, and other PDAL operations
+                pc_pipeline['threads'] = 8  # Use 8 threads for point cloud processing
 
     # SMRF reclassification needs every point in memory, so those runs use
     # execute(); otherwise execute_streaming() keeps memory use bounded.
     tile_logger.info("Executing pointcloud pipeline")
     if pc_pipeline is not None:
-        with timed("Point cloud pipeline", tile_logger):
-            if not pc_cached:
-                # Create PDAL pipeline object
-                with timed("PDAL pipeline creation", tile_logger):
-                    pipeline = pdal.Pipeline(json.dumps(pc_pipeline))
+        if not pc_cached:
+            try:
+                with timed("Point cloud pipeline", tile_logger):
+                    # Create PDAL pipeline object
+                    with timed("PDAL pipeline creation", tile_logger):
+                        pipeline = pdal.Pipeline(json.dumps(pc_pipeline))
 
-                # Execute the pipeline
-                pipeline_execution_start = time.time()
-                if reclassify:
-                    pipeline.execute()
-                else:
-                    pipeline.execute_streaming(chunk_size=1000000)
-                _mark_artifact_vertical_index(pc_filename, tile_logger)
-                pipeline_execution_time = time.time() - pipeline_execution_start
-                tile_logger.info(f"PDAL pipeline execution: {pipeline_execution_time:.3f}s")
+                    # Execute the pipeline
+                    pipeline_execution_start = time.time()
+                    if reclassify:
+                        pipeline.execute()
+                    else:
+                        pipeline.execute_streaming(chunk_size=1000000)
+                    _mark_artifact_vertical_index(pc_filename, tile_logger)
+                    pipeline_execution_time = time.time() - pipeline_execution_start
+                    tile_logger.info(f"PDAL pipeline execution: {pipeline_execution_time:.3f}s")
 
-                # Check file size to estimate data transfer and point count
-                try:
-                    file_size = os.path.getsize(pc_filename)
-                    file_size_mb = file_size / 1e6
-                    tile_logger.info(f"Point cloud file size: {file_size_mb:.1f} MB")
+                    # Check file size to estimate data transfer and point count
+                    try:
+                        file_size = os.path.getsize(pc_filename)
+                        file_size_mb = file_size / 1e6
+                        tile_logger.info(f"Point cloud file size: {file_size_mb:.1f} MB")
 
-                    # Estimate point count from file size (LAS/LAZ files are ~20-30 bytes per point)
-                    # TODO: Why can't we count the actual number of points?
-                    estimated_points = int(file_size / 25)  # Rough estimate
-                    tile_logger.info(f"Estimated points from file size: {estimated_points:,}")
+                        # Estimate point count from file size (LAS/LAZ files are ~20-30 bytes per point)
+                        # TODO: Why can't we count the actual number of points?
+                        estimated_points = int(file_size / 25)  # Rough estimate
+                        tile_logger.info(f"Estimated points from file size: {estimated_points:,}")
 
-                    if pipeline_execution_time > 0:
-                        transfer_rate = file_size_mb / pipeline_execution_time
-                        tile_logger.info(f"Effective transfer rate: {transfer_rate:.1f} MB/s")
-                except Exception as e:
-                    tile_logger.debug(f"Could not get file size: {e}")
+                        if pipeline_execution_time > 0:
+                            transfer_rate = file_size_mb / pipeline_execution_time
+                            tile_logger.info(f"Effective transfer rate: {transfer_rate:.1f} MB/s")
+                    except Exception as e:
+                        tile_logger.debug(f"Could not get file size: {e}")
 
-                # Note: PDAL Python API doesn't provide detailed stats like the command-line version
-                # The pipeline execution time above includes all operations (download + processing)
-                tile_logger.info("Pipeline execution includes: downloading from AWS S3, filtering, reprojection, and saving")
-            else:
+                    # Note: PDAL Python API doesn't provide detailed stats like the command-line version
+                    # The pipeline execution time above includes all operations (download + processing)
+                    tile_logger.info("Pipeline execution includes: downloading from AWS S3, filtering, reprojection, and saving")
+            except Exception as e:
+                tile_logger.warning(
+                    f"Could not refresh cached point cloud {pc_filename}; "
+                    f"skipping it and rendering the DSM from EPT: {e}")
+        else:
+            with timed("Point cloud pipeline", tile_logger):
                 tile_logger.info("Using cached point cloud file")
                 # Get info about cached file
                 try:
