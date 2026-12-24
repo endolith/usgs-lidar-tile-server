@@ -80,6 +80,9 @@ FAMILY_EPSG = {
     'egm2008': 3855,
 }
 KNOWN_FAMILIES = frozenset(family.upper() for family in FAMILY_EPSG)
+# Survey classes that mean the metadata lacked a usable vertical definition,
+# not that the dataset contains a distinct vertical datum.
+MISSING_DATUM_CLASSES = frozenset({'NO_WKT', 'NO_VERTICAL'})
 
 # Territories have no NAVD88. Converting their heights to NAVD88 would be a
 # ballpark guess, so we keep the local tidal datum as the target instead.
@@ -202,7 +205,7 @@ def classify(row):
     # cannot split them; fall back to the representative and mark it. Repeated
     # records for the same datum are not mixed.
     classes = row.get('vertical_classes') or []
-    mixed = len(set(classes)) > 1
+    mixed = len(set(classes) - MISSING_DATUM_CLASSES) > 1
 
     status = row.get('status')
     if status != 'ok':
@@ -372,7 +375,7 @@ def build_index(rows, existing=None):
             incoming_note = rec.get('note')
             classes = set(row.get('vertical_classes') or [])
             if (row.get('status') == 'ok'
-                    and classes - {'NO_WKT', 'NO_VERTICAL'}):
+                    and classes - MISSING_DATUM_CLASSES):
                 new_mixed = rec.get('mixed', False)
             else:
                 new_mixed = rec.get('mixed', False) or previous.get('mixed', False)

@@ -109,6 +109,17 @@ GUAM_ROW = {
 }
 
 
+@pytest.mark.parametrize("classes, mixed", [
+    (["NO_WKT"], False),
+    (["NO_WKT", "NO_VERTICAL"], False),
+    (["GUVD04", "NO_WKT"], False),
+    (["GUVD04", "NAVD88", "NO_WKT"], True),
+])
+def test_classify_mixed_flag_ignores_missing_metadata(classes, mixed):
+    """Missing WKT classes do not count as a second vertical datum."""
+    assert bvi.classify(dict(GUAM_ROW, vertical_classes=classes))["mixed"] is mixed
+
+
 def run_main(monkeypatch, survey_rows, out_path):
     survey_path = out_path.with_suffix(".jsonl")
     survey_path.write_text(
