@@ -69,7 +69,13 @@ timeout /t 5 /nobreak >nul
 echo.
 echo Step 7: Testing Lambda function...
 REM This runs our test script that sends API Gateway events to the Lambda function
+set TEST_FAILED=0
 python test_lambda_local.py
+if errorlevel 1 (
+    set TEST_FAILED=1
+    echo.
+    echo ERROR: Local Lambda verification failed - see output above.
+)
 
 echo.
 echo Step 8: Showing container logs...
@@ -84,6 +90,12 @@ echo.
 docker logs lidar-tile-generator-container
 
 echo.
+if "%TEST_FAILED%"=="1" (
+    echo ========================================
+    echo Testing FAILED!
+    echo ========================================
+    exit /b 1
+)
 echo ========================================
 echo Testing complete!
 echo ========================================
