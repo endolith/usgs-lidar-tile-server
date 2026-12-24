@@ -73,6 +73,7 @@ REM -e AWS_ACCESS_KEY_ID=... passes AWS credentials as environment variables
 REM    Required because conda environment doesn't read mounted credential files properly
 REM -e AWS_DEFAULT_REGION=us-east-2 sets the AWS region
 REM -e CLOUDFRONT_DOMAIN=... sets CloudFront domain for no-data redirects
+REM -e AWS_LAMBDA_FUNCTION_NAME=test ensures Lambda catalog initialization runs under local RIE
 REM IMAGE_ID is the immutable image built in Step 4
 REM -e S3_BUCKET_NAME=... passes the same test bucket the host verifier reads
 REM conda run --no-capture-output -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler
@@ -81,7 +82,7 @@ REM    Runs Python in the conda environment with the Lambda handler
 REM
 REM IMPORTANT: Replace the AWS credentials and CloudFront domain with your actual values
 REM You can also set these as environment variables and use %AWS_ACCESS_KEY_ID% etc.
-docker run -d --name lidar-tile-generator-container -v "%USERPROFILE%\.aws-lambda-rie:/aws-lambda" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie -e AWS_ACCESS_KEY_ID=%AWS_ACCESS_KEY_ID% -e AWS_SECRET_ACCESS_KEY=%AWS_SECRET_ACCESS_KEY% -e AWS_DEFAULT_REGION=us-east-2 -e CLOUDFRONT_DOMAIN=%CLOUDFRONT_DOMAIN% -e S3_BUCKET_NAME=%S3_BUCKET_NAME% %IMAGE_ID% conda run --no-capture-output -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler
+docker run -d --name lidar-tile-generator-container -v "%USERPROFILE%\.aws-lambda-rie:/aws-lambda" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie -e AWS_ACCESS_KEY_ID=%AWS_ACCESS_KEY_ID% -e AWS_SECRET_ACCESS_KEY=%AWS_SECRET_ACCESS_KEY% -e AWS_DEFAULT_REGION=us-east-2 -e CLOUDFRONT_DOMAIN=%CLOUDFRONT_DOMAIN% -e AWS_LAMBDA_FUNCTION_NAME=test -e S3_BUCKET_NAME=%S3_BUCKET_NAME% %IMAGE_ID% conda run --no-capture-output -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler
 if errorlevel 1 (
     echo ERROR: Failed to start the Lambda container with the candidate image.
     exit /b 1

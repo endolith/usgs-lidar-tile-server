@@ -134,7 +134,7 @@ docker build --platform linux/amd64 --provenance=false -t lidar-tile-generator .
 
 ```powershell
 # Use environment variables for AWS credentials (required for conda environments)
-docker run -d -v "$env:USERPROFILE\.aws-lambda-rie:/aws-lambda" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie -e AWS_ACCESS_KEY_ID=your_access_key_id -e AWS_SECRET_ACCESS_KEY=your_secret_access_key -e AWS_DEFAULT_REGION=us-east-2 -e CLOUDFRONT_DOMAIN=your-cloudfront-domain.cloudfront.net -e S3_BUCKET_NAME=your-test-bucket lidar-tile-generator conda run -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler
+docker run -d -v "$env:USERPROFILE\.aws-lambda-rie:/aws-lambda" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie -e AWS_ACCESS_KEY_ID=your_access_key_id -e AWS_SECRET_ACCESS_KEY=your_secret_access_key -e AWS_DEFAULT_REGION=us-east-2 -e CLOUDFRONT_DOMAIN=your-cloudfront-domain.cloudfront.net -e AWS_LAMBDA_FUNCTION_NAME=test -e S3_BUCKET_NAME=your-test-bucket lidar-tile-generator conda run -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler
 ```
 
 **Note**:
@@ -143,6 +143,8 @@ docker run -d -v "$env:USERPROFILE\.aws-lambda-rie:/aws-lambda" -p 9000:8080 --e
 - The conda environment requires environment variables for AWS credentials (file mounting and AWS_PROFILE don't work)
 - The Lambda function requires AWS credentials to access S3 for tile caching
 - Use a dedicated test bucket via `S3_BUCKET_NAME` rather than pointing a local smoke run at the production tile bucket
+- Set `AWS_LAMBDA_FUNCTION_NAME=test` (as shown) so RIE runs the same Lambda catalog initialization path as deployed, including the S3 catalog ETag used to fence publication; do not rely on RIE injecting it
+- Test identities must be denied writes to production tile keys as well as `cache/vertical_index.json`; a local run that can write a candidate JPEG to live keys cannot undo it by stopping the container
 
 #### Step 4: Test the Lambda function
 
@@ -164,6 +166,8 @@ This tests the **exact same Lambda function** that will run on AWS, using the Ru
 
 ```bash
 # Get an interactive shell in the same container
+# Set S3_BUCKET_NAME in your shell to a dedicated test bucket first; compose
+# refuses to start without it instead of defaulting to production.
 docker-compose run shell
 
 # Inside the container, you can:
@@ -362,7 +366,7 @@ If you get import errors:
 # Make sure you're in the right directory
 cd "LIDAR tile server"
 
-# Try the interactive shell for debugging
+# Try the interactive shell for debugging (set S3_BUCKET_NAME first)
 docker-compose run shell
 ```
 
