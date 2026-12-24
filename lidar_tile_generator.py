@@ -68,6 +68,7 @@ For ease-of-use, it is suggested to launch and execute these notebooks on <a hre
 """
 
 import base64
+import hashlib
 import json
 import logging
 import math
@@ -297,49 +298,71 @@ VERTICAL_INDEX_ACCEPTED = True
 
 
 def _validate_vertical_index(index):
-    # `{"datasets": null}` parses fine, so validate before VERTICAL_INDEX is
-    # published; otherwise the first tile lookup raises and returns HTTP 500.
-    if not isinstance(index, dict):
-        raise ValueError(
-            f"vertical index must be an object, not {type(index).__name__}")
-    datasets = index.get('datasets')
-    if not isinstance(datasets, dict):
-        raise ValueError(
-            f"'datasets' must be an object, not {type(datasets).__name__}")
-    for name, record in datasets.items():
-        if not isinstance(record, dict):
-            raise ValueError(f"dataset {name!r} is not an object")
-        missing = {'kind', 'unit', 'src_epsg', 'assume', 'mixed', 'note',
-                   'target_epsg'} - record.keys()
-        if missing:
-            raise ValueError(
-                f"dataset {name!r} is missing fields: {sorted(missing)}")
-        if not isinstance(record['kind'], str) or not record['kind']:
-            raise ValueError(f"dataset {name!r} has an invalid 'kind'")
-        if record['unit'] is not None and not isinstance(record['unit'], str):
-            raise ValueError(f"dataset {name!r} has an invalid 'unit'")
-        src_epsg = record['src_epsg']
-        if src_epsg is not None and (
-                not isinstance(src_epsg, int) or isinstance(src_epsg, bool)):
-            raise ValueError(f"dataset {name!r} has an invalid 'src_epsg': "
-                             f"{src_epsg!r}")
-        if (src_epsg is None and record['kind'] != 'ellipsoidal'
-                and not record['assume']):
-            raise ValueError(
-                f"dataset {name!r} has no source EPSG and is not flagged as "
-                "assumed")
-        if not isinstance(record['assume'], bool):
-            raise ValueError(f"dataset {name!r} has an invalid 'assume'")
-        if not isinstance(record['mixed'], bool):
-            raise ValueError(f"dataset {name!r} has an invalid 'mixed'")
-        if not isinstance(record['note'], str):
-            raise ValueError(f"dataset {name!r} has an invalid 'note'")
-        target_epsg = record['target_epsg']
-        if not isinstance(target_epsg, int) or isinstance(target_epsg, bool):
-            raise ValueError(
-                f"dataset {name!r} has a non-integer 'target_epsg': "
-                f"{target_epsg!r}")
-    return datasets
+    # Validation lives in the builder so the Lambda adoption paths and the
+    # standalone CLI reject the same malformed catalog records.
+    from build_vertical_index import validate_index
+    return validate_index(index)
+
+
+def _vertical_index_fingerprint():
+    """Return a stable identity for the vertical catalog currently loaded."""
+    payload = json.dumps(
+        VERTICAL_INDEX, sort_keys=True, separators=(',', ':')
+    ).encode('utf-8')
+    return hashlib.sha256(payload).hexdigest()
+
+
+def _artifact_marker_path(filename):
+    return f"{filename}.vertical-index"
+
+
+def _artifact_matches_vertical_index(filename):
+    try:
+        with open(_artifact_marker_path(filename)) as f:
+            return f.read().strip() == _vertical_index_fingerprint()
+    except OSError:
+        return False
+
+
+def _mark_artifact_vertical_index(filename, tile_logger=None):
+    """Record which catalog produced a locally cached artifact."""
+    marker = _artifact_marker_path(filename)
+    try:
+        os.makedirs(os.path.dirname(marker) or '.', exist_ok=True)
+        with open(marker, 'w') as f:
+            f.write(_vertical_index_fingerprint() + '\n')
+    except OSError as e:
+        message = (
+            f"Could not record vertical index fingerprint for {filename}: "
+            f"{e}; cached artifact will not be reused"
+        )
+        if tile_logger is not None:
+            tile_logger.warning(message)
+        else:
+            logger.warning(message)
+
+
+def _cached_artifact_is_current(filename, tile_logger):
+    """Return whether a local artifact was built by the loaded catalog.
+
+    Lambda can retain ``/tmp`` files across invocation resets. An artifact
+    from a worker serving a different or unaccepted rebuild must not be reused
+    by a later accepted worker, so no marker (or a mismatched marker) means
+    the file is discarded before regeneration.
+    """
+    if not os.path.exists(filename):
+        return False
+    if _artifact_matches_vertical_index(filename):
+        return True
+    tile_logger.warning(
+        f"Discarding cached artifact {filename} created with a different or "
+        "unknown vertical index")
+    for path in (filename, _artifact_marker_path(filename)):
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            pass
+    return False
 
 
 def _load_vertical_index(path):
@@ -1468,7 +1491,7 @@ def get_3dep_data(zoom, x, y, grid_method, tile_logger):
     pc_filename = f"{base_path}/pointclouds/{zoom}/{x}/{y}.laz"
     dsm_filename = f"{base_path}/dsms/{grid_method}/{zoom}/{x}/{y}.tif"
 
-    if os.path.exists(pc_filename):
+    if _cached_artifact_is_current(pc_filename, tile_logger):
         tile_logger.debug(f"Using existing point cloud data: {pc_filename}")
         pc_pipeline = {
             "pipeline": [
@@ -1502,7 +1525,7 @@ def get_3dep_data(zoom, x, y, grid_method, tile_logger):
     # execute(); otherwise execute_streaming() keeps memory use bounded.
     tile_logger.info("Executing pointcloud pipeline")
     with timed("Point cloud pipeline", tile_logger):
-        if not os.path.exists(pc_filename):
+        if not _cached_artifact_is_current(pc_filename, tile_logger):
             # Create PDAL pipeline object
             with timed("PDAL pipeline creation", tile_logger):
                 pipeline = pdal.Pipeline(json.dumps(pc_pipeline))
@@ -1513,6 +1536,7 @@ def get_3dep_data(zoom, x, y, grid_method, tile_logger):
                 pipeline.execute()
             else:
                 pipeline.execute_streaming(chunk_size=1000000)
+            _mark_artifact_vertical_index(pc_filename, tile_logger)
             pipeline_execution_time = time.time() - pipeline_execution_start
             tile_logger.info(f"PDAL pipeline execution: {pipeline_execution_time:.3f}s")
 
@@ -1820,7 +1844,7 @@ def generate_tile(grid_method, zoom, x, y):
     tile_filename = get_tile_filename(grid_method, zoom, x, y)
     tile_logger.info(f"Checking for existing tile: {tile_filename}")
 
-    if os.path.exists(tile_filename):
+    if _cached_artifact_is_current(tile_filename, tile_logger):
         tile_logger.info("Using existing tile from cache")
         with open(tile_filename, 'rb') as f:
             return f.read(), 'image/jpeg', 200
@@ -1863,6 +1887,7 @@ def generate_tile(grid_method, zoom, x, y):
             embed_metadata_jpg(saved_filename, meta_dict, tile_logger)
 
         os.replace(saved_filename, final_filename)
+        _mark_artifact_vertical_index(final_filename, tile_logger)
         tile_filename = final_filename
     except BaseException:
         try:

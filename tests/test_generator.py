@@ -1178,6 +1178,7 @@ def test_lambda_handler_handles_shared_tile_urls(
         tile_path = Path(tile_filename)
         tile_path.parent.mkdir(parents=True, exist_ok=True)
         tile_path.write_bytes(fake_tile_bytes)
+        generator._mark_artifact_vertical_index(tile_filename)
 
     response = generator.lambda_handler(event_from_url(case["url"]), None)
 
@@ -1407,6 +1408,118 @@ def test_generate_tile_removes_unannotated_jpeg_on_metadata_failure(
     final_path = Path(generator.get_tile_filename("mean", 18, 77030, 97566))
     assert not final_path.exists()
     assert list(final_path.parent.glob("*.tmp-*")) == []
+
+
+def test_generate_tile_reuses_cached_jpeg_for_same_vertical_index(
+        generator, monkeypatch, tmp_path):
+    """A marked tile from the loaded catalog is still served from cache."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(generator, "VERTICAL_INDEX", {
+        "dataset-a": vertical_record(),
+    })
+    tile_path = Path(generator.get_tile_filename("mean", 18, 77030, 97566))
+    tile_path.parent.mkdir(parents=True, exist_ok=True)
+    tile_path.write_bytes(b"cached tile")
+    generator._mark_artifact_vertical_index(str(tile_path))
+    monkeypatch.setattr(
+        generator, "get_3dep_data",
+        lambda *args: pytest.fail("cached tile should not regenerate"))
+
+    data, content_type, status = generator.generate_tile(
+        "mean", 18, 77030, 97566)
+
+    assert (data, content_type, status) == (
+        b"cached tile", "image/jpeg", 200)
+
+
+def test_generate_tile_discards_jpeg_from_different_vertical_index(
+        generator, monkeypatch, tmp_path):
+    """A tile from a different catalog must not be reused or republished."""
+    import numpy as np
+
+    monkeypatch.chdir(tmp_path)
+    tile_path = Path(generator.get_tile_filename("mean", 18, 77030, 97566))
+    tile_path.parent.mkdir(parents=True, exist_ok=True)
+    tile_path.write_bytes(b"stale tile")
+    monkeypatch.setattr(generator, "VERTICAL_INDEX", {
+        "dataset-a": vertical_record(),
+    })
+    generator._mark_artifact_vertical_index(str(tile_path))
+    assert generator._artifact_matches_vertical_index(str(tile_path))
+    monkeypatch.setattr(generator, "VERTICAL_INDEX", {
+        "dataset-a": vertical_record(),
+        "dataset-b": vertical_record(),
+    })
+    regenerated = []
+
+    def fake_get_3dep_data(*args):
+        regenerated.append(True)
+        return np.ones((2, 2)), {"sources": []}
+
+    def fake_save(high_pass_dsm, zoom, x, y, grid_method, tile_logger,
+                  tile_size=256, filename=None):
+        Path(filename).write_bytes(b"fresh tile")
+        return filename
+
+    monkeypatch.setattr(generator, "get_3dep_data", fake_get_3dep_data)
+    monkeypatch.setattr(
+        generator, "process_dsm", lambda *args: np.ones((2, 2)))
+    monkeypatch.setattr(generator, "save_tile_jpg", fake_save)
+    monkeypatch.setattr(generator, "embed_metadata_jpg", lambda *args: None)
+
+    data, content_type, status = generator.generate_tile(
+        "mean", 18, 77030, 97566)
+
+    assert (data, content_type, status) == (b"fresh tile", "image/jpeg", 200)
+    assert regenerated == [True]
+    assert tile_path.read_bytes() == b"fresh tile"
+    assert generator._artifact_matches_vertical_index(str(tile_path))
+
+
+def test_get_3dep_data_discards_pointcloud_from_different_vertical_index(
+        generator, monkeypatch, tmp_path):
+    """A cached point cloud built under another catalog is regenerated."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("AWS_LAMBDA_FUNCTION_NAME", raising=False)
+    tile = generator.tile_to_aoi(18, 77030, 97566, expand_factor=1)
+    dataset_geom = box(*tile.bounds)
+    monkeypatch.setattr(generator, "names", ["dataset-a"])
+    monkeypatch.setattr(
+        generator, "geometries_GCS", [box(-74, 40, -73, 41)])
+    monkeypatch.setattr(
+        generator, "geometries_EPSG3857", [dataset_geom])
+    monkeypatch.setattr(generator, "urls", ["dataset-a"])
+    monkeypatch.setattr(generator, "num_points", [1000])
+    monkeypatch.setattr(
+        generator, "get_vertical_record", lambda name: vertical_record())
+    monkeypatch.setattr(
+        generator, "_vertical_conversion_error", lambda *args: None)
+
+    pc_path = Path("pointclouds/18/77030/97566.laz")
+    pc_path.parent.mkdir(parents=True, exist_ok=True)
+    pc_path.write_bytes(b"stale points")
+    monkeypatch.setattr(generator, "VERTICAL_INDEX", {
+        "dataset-a": vertical_record(),
+    })
+    generator._mark_artifact_vertical_index(str(pc_path))
+    monkeypatch.setattr(generator, "VERTICAL_INDEX", {
+        "dataset-a": vertical_record(),
+        "dataset-b": vertical_record(),
+    })
+    build_calls = []
+
+    def stop_after_build(*args, **kwargs):
+        build_calls.append(kwargs.get("pc_outName"))
+        raise RuntimeError("stop after pointcloud pipeline build")
+
+    monkeypatch.setattr(generator, "build_pdal_pipeline", stop_after_build)
+
+    with pytest.raises(RuntimeError, match="stop after pointcloud"):
+        generator.get_3dep_data(
+            18, 77030, 97566, "mean", logging.getLogger("test"))
+
+    assert build_calls == ["./pointclouds/18/77030/97566"]
+    assert not pc_path.exists()
 
 
 def test_require_proj_grids_uses_only_proj_data_when_set(
