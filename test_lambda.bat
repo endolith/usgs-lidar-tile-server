@@ -18,6 +18,15 @@ if errorlevel 1 (
 echo Docker Desktop is ready!
 
 echo.
+echo Step 1b: Checking S3_BUCKET_NAME...
+rem Check before stopping any container or starting Lambda so the verifier and
+rem container share one explicit test bucket and production is never defaulted.
+if not defined S3_BUCKET_NAME (
+    echo ERROR: Set S3_BUCKET_NAME to the dedicated test bucket before running this script.
+    exit /b 1
+)
+
+echo.
 echo Step 2: Stopping and removing any existing containers...
 REM Stop and remove container by name to avoid conflicts
 docker stop lidar-tile-generator-container 2>nul
@@ -33,9 +42,22 @@ echo.
 echo Step 4: Building container...
 REM --platform linux/amd64 required because mercantile/geopandas only support x86_64 (GDAL/PDAL support ARM64 but Python wrappers don't)
 REM --provenance=false tells Docker not to add extra metadata that Lambda doesn't like
-REM -t lidar-tile-generator tags the image with our name
+REM -t %IMAGE_TAG% tags the built image with its commit before resolving its immutable ID
 REM --build-arg SERVER_VERSION=%GIT_COMMIT% passes the git commit hash as build argument
-docker build --platform linux/amd64 --provenance=false --build-arg SERVER_VERSION=%GIT_COMMIT% -t lidar-tile-generator .
+set IMAGE_TAG=lidar-tile-generator:%GIT_COMMIT%
+docker build --platform linux/amd64 --provenance=false --build-arg SERVER_VERSION=%GIT_COMMIT% -t %IMAGE_TAG% .
+if errorlevel 1 (
+    echo ERROR: Docker build failed - refusing to launch a previous image.
+    exit /b 1
+)
+rem Resolve the built tag to its immutable image ID and launch that exact ID.
+set IMAGE_ID=
+for /f "tokens=*" %%i in ('docker image inspect --format "{{.Id}}" %IMAGE_TAG%') do set IMAGE_ID=%%i
+if not defined IMAGE_ID (
+    echo ERROR: Could not resolve the built image ID for %IMAGE_TAG%.
+    exit /b 1
+)
+echo Built immutable image ID: %IMAGE_ID%
 
 echo.
 echo Step 5: Starting Lambda container with RIE...
@@ -51,14 +73,26 @@ REM -e AWS_ACCESS_KEY_ID=... passes AWS credentials as environment variables
 REM    Required because conda environment doesn't read mounted credential files properly
 REM -e AWS_DEFAULT_REGION=us-east-2 sets the AWS region
 REM -e CLOUDFRONT_DOMAIN=... sets CloudFront domain for no-data redirects
-REM lidar-tile-generator is our image name
+REM IMAGE_ID is the immutable image built in Step 4
+REM -e S3_BUCKET_NAME=... passes the same test bucket the host verifier reads
 REM conda run --no-capture-output -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler
 REM    --no-capture-output allows Python logs to flow through conda to Docker logs
 REM    Runs Python in the conda environment with the Lambda handler
 REM
 REM IMPORTANT: Replace the AWS credentials and CloudFront domain with your actual values
 REM You can also set these as environment variables and use %AWS_ACCESS_KEY_ID% etc.
-docker run -d --name lidar-tile-generator-container -v "%USERPROFILE%\.aws-lambda-rie:/aws-lambda" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie -e AWS_ACCESS_KEY_ID=%AWS_ACCESS_KEY_ID% -e AWS_SECRET_ACCESS_KEY=%AWS_SECRET_ACCESS_KEY% -e AWS_DEFAULT_REGION=us-east-2 -e CLOUDFRONT_DOMAIN=%CLOUDFRONT_DOMAIN% lidar-tile-generator conda run --no-capture-output -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler
+docker run -d --name lidar-tile-generator-container -v "%USERPROFILE%\.aws-lambda-rie:/aws-lambda" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie -e AWS_ACCESS_KEY_ID=%AWS_ACCESS_KEY_ID% -e AWS_SECRET_ACCESS_KEY=%AWS_SECRET_ACCESS_KEY% -e AWS_DEFAULT_REGION=us-east-2 -e CLOUDFRONT_DOMAIN=%CLOUDFRONT_DOMAIN% -e S3_BUCKET_NAME=%S3_BUCKET_NAME% %IMAGE_ID% conda run --no-capture-output -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler
+if errorlevel 1 (
+    echo ERROR: Failed to start the Lambda container with the candidate image.
+    exit /b 1
+)
+set RUNNING_IMAGE_ID=
+for /f "tokens=*" %%i in ('docker inspect --format "{{.Image}}" lidar-tile-generator-container') do set RUNNING_IMAGE_ID=%%i
+if not "%RUNNING_IMAGE_ID%"=="%IMAGE_ID%" (
+    echo ERROR: Running container image %RUNNING_IMAGE_ID% does not match built image %IMAGE_ID%.
+    exit /b 1
+)
+echo Verified running container uses image ID: %RUNNING_IMAGE_ID%
 
 echo.
 echo Step 6: Waiting for container to start...

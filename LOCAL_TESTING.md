@@ -303,7 +303,7 @@ conda run --no-capture-output -n lidar python -m awslambdaric lidar_tile_generat
 
 (the `--no-capture-output` flag) the logs stream directly to the AWS Lambda Runtime Interface Emulator and end up in `docker logs`.
 
-The supplied `test_lambda.bat` shows the last 200 lines of logs after each test so you can review timing and any other diagnostic information.
+The supplied `test_lambda.bat` requires `S3_BUCKET_NAME` before stopping or starting any container, aborts on Docker build/launch failures, launches the exact image ID built for the run, forwards that test bucket into the container, propagates verifier failures, and shows container logs so you can review timing and any other diagnostic information.
 
 If you want real-time streaming logs instead, start the container interactively:
 

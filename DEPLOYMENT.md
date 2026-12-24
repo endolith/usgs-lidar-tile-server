@@ -208,6 +208,7 @@ Before deploying, test locally using the Runtime Interface Emulator:
    $env:AWS_ACCESS_KEY_ID="your_access_key_id"
    $env:AWS_SECRET_ACCESS_KEY="your_secret_access_key"
    $env:CLOUDFRONT_DOMAIN="your-cloudfront-domain.cloudfront.net"
+   $env:S3_BUCKET_NAME="your-test-bucket"
    ```
 
 2. **Run local test**:
