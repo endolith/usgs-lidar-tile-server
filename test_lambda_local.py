@@ -11,11 +11,15 @@ import boto3
 import requests
 
 
-BUCKET_NAME = os.environ.get('S3_BUCKET_NAME', 'endolith-usgs-lidar-tiles')
+BUCKET_NAME = os.environ.get('S3_BUCKET_NAME')
 
 
-def verify_published_tile(result, event):
+def verify_published_tile(result, event, bucket_name):
     """Require a cacheable response and a matching newly written S3 object."""
+    if not bucket_name:
+        raise RuntimeError(
+            "S3_BUCKET_NAME must be set in the host shell to the same test "
+            "bucket used by the Lambda container")
     headers = {
         key.lower(): value for key, value in (result.get("headers") or {}).items()
     }
@@ -31,7 +35,7 @@ def verify_published_tile(result, event):
     y = params["y"].rsplit(".", 1)[0]
     key = f"{method}/{zoom}/{x}/{y}.jpg"
     stored = boto3.client("s3").get_object(
-        Bucket=BUCKET_NAME, Key=key)["Body"].read()
+        Bucket=bucket_name, Key=key)["Body"].read()
     return key, stored
 
 
@@ -111,7 +115,8 @@ def test_lambda_local():
                     filename = f'test_lambda_tile_{grid_method}.jpg'
                     with open(filename, 'wb') as f:
                         f.write(tile_data)
-                    key, stored = verify_published_tile(result, test_event)
+                    key, stored = verify_published_tile(
+                        result, test_event, BUCKET_NAME)
                     if stored != tile_data:
                         raise RuntimeError(
                             f"S3 object {key} does not match rendered JPEG")

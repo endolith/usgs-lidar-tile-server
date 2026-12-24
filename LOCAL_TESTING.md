@@ -146,13 +146,19 @@ docker run -d -v "$env:USERPROFILE\.aws-lambda-rie:/aws-lambda" -p 9000:8080 --e
 
 #### Step 4: Test the Lambda function
 
+Before running the verifier on the host, set `S3_BUCKET_NAME` in the host shell to the same dedicated test bucket used in Step 3, and configure host AWS credentials that can read that bucket (the verifier runs on the host, outside the container):
+
+```powershell
+$env:S3_BUCKET_NAME="your-test-bucket"
+```
+
 ```bash
 python test_lambda_local.py
 ```
 
 This tests the **exact same Lambda function** that will run on AWS, using the Runtime Interface Emulator.
 
-**Note**: AWS credentials are passed into the container for S3 access. The function generates tiles and saves them to the configured `S3_BUCKET_NAME` bucket for caching. `test_lambda_local.py` checks that each JPEG response is cacheable (`Cache-Control` is not `no-store`) and reads the newly written `{method}/{zoom}/{x}/{y}.jpg` object back from that bucket to confirm its bytes match the decoded response. A `no-store` response means the tile rendered but publication was withheld (for example because the worker's vertical catalog was not accepted), so the script reports a failure instead of counting the JPEG as a successful publish.
+**Note**: AWS credentials are passed into the container for S3 access. The function generates tiles and saves them to the configured `S3_BUCKET_NAME` bucket for caching. `test_lambda_local.py` checks that each JPEG response is cacheable (`Cache-Control` is not `no-store`) and reads the newly written `{method}/{zoom}/{x}/{y}.jpg` object back from that same test bucket to confirm its bytes match the decoded response. The script refuses to run when `S3_BUCKET_NAME` is unset in the host environment, rather than defaulting to the production bucket. A `no-store` response means the tile rendered but publication was withheld (for example because the worker's vertical catalog was not accepted), so the script reports a failure instead of counting the JPEG as a successful publish.
 
 ### Interactive Shell for Debugging
 
