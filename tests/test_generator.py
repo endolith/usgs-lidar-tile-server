@@ -1626,6 +1626,7 @@ def test_get_3dep_data_renders_dsm_when_pointcloud_write_fails(
     def fail_pc_then_stop_at_dsm(payload):
         pipeline_calls.append(json.loads(payload))
         if len(pipeline_calls) == 1:
+            pc_path.write_bytes(b"partial LAZ output")
             raise RuntimeError("disk full writing LAZ")
         raise RuntimeError("stop after DSM pipeline creation")
 

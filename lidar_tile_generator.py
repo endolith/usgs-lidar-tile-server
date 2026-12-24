@@ -357,6 +357,11 @@ def _cached_artifact_is_current(filename, tile_logger):
     tile_logger.warning(
         f"Discarding cached artifact {filename} created with a different or "
         "unknown vertical index")
+    _discard_cached_artifact(filename, tile_logger)
+    return False
+
+
+def _discard_cached_artifact(filename, tile_logger):
     for path in (filename, _artifact_marker_path(filename)):
         try:
             os.remove(path)
@@ -365,7 +370,6 @@ def _cached_artifact_is_current(filename, tile_logger):
         except OSError as e:
             tile_logger.warning(
                 f"Could not discard cached artifact {path}: {e}")
-    return False
 
 
 def _load_vertical_index(path):
@@ -1582,6 +1586,9 @@ def get_3dep_data(zoom, x, y, grid_method, tile_logger):
                     # The pipeline execution time above includes all operations (download + processing)
                     tile_logger.info("Pipeline execution includes: downloading from AWS S3, filtering, reprojection, and saving")
             except Exception as e:
+                # A partial LAZ can consume the shared /tmp space needed by
+                # the DSM/JPEG, so remove it before continuing rasterization.
+                _discard_cached_artifact(pc_filename, tile_logger)
                 tile_logger.warning(
                     f"Could not refresh cached point cloud {pc_filename}; "
                     f"skipping it and rendering the DSM from EPT: {e}")
