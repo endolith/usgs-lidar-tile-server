@@ -191,6 +191,7 @@ Source: `tileRequestValidator.js` in this repo.
 2. **Origin**: `LIDAR-Tiles-With-Lambda`
 3. **Viewer protocol policy**: `HTTP and HTTPS`
 4. **Cache policy**: use a cache policy with **Minimum TTL: 0** instead of `Managed-CachingOptimized`. Managed-CachingOptimized's positive minimum TTL overrides `Cache-Control: no-store` from workers serving an unaccepted catalog. Keep caching enabled: accepted responses send `Cache-Control: public, max-age=86400`.
+5. **Custom error response for HTTP 500**: set **HTTP error code** to `500` and **Error caching minimum TTL** to `0`. CloudFront ignores `Cache-Control: no-store` for cached error responses and defaults this separate TTL to 10 seconds, which would keep serving a transient failure after generation recovers. Keep normal caching enabled for successful responses.
 
 ## Step 9: Test the Deployment
 
