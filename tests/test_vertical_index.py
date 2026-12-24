@@ -275,3 +275,20 @@ def test_main_keeps_existing_index_when_replace_fails(monkeypatch, tmp_path):
 
     assert out_path.read_text() == before
     assert list(tmp_path.glob(".vertical_index.json.*.tmp")) == []
+
+
+def test_main_rejects_malformed_preserved_record_before_rebuild(
+        monkeypatch, tmp_path):
+    """A malformed baseline record fails with its name and stays untouched."""
+    out_path = tmp_path / "vertical_index.json"
+    malformed = {
+        "datasets": {
+            "bad-dataset": {"target_epsg": 5703},
+        }
+    }
+    out_path.write_text(json.dumps(malformed))
+
+    with pytest.raises(SystemExit, match="bad-dataset.*missing fields"):
+        run_main(monkeypatch, [GUAM_ROW], out_path)
+
+    assert out_path.read_text() == json.dumps(malformed)

@@ -270,6 +270,56 @@ def target_epsg(name, record):
     return DEFAULT_TARGET
 
 
+def validate_index(index):
+    """Validate the catalog schema and return its ``datasets`` mapping.
+
+    Lambda adoption and the standalone builder both use this check, so a
+    malformed preservation baseline is rejected before rebuild code tries to
+    read fields such as ``kind`` from its records.
+    """
+    if not isinstance(index, dict):
+        raise ValueError(
+            f"vertical index must be an object, not {type(index).__name__}")
+    datasets = index.get('datasets')
+    if not isinstance(datasets, dict):
+        raise ValueError(
+            f"'datasets' must be an object, not {type(datasets).__name__}")
+    for name, record in datasets.items():
+        if not isinstance(record, dict):
+            raise ValueError(f"dataset {name!r} is not an object")
+        missing = {'kind', 'unit', 'src_epsg', 'assume', 'mixed', 'note',
+                   'target_epsg'} - record.keys()
+        if missing:
+            raise ValueError(
+                f"dataset {name!r} is missing fields: {sorted(missing)}")
+        if not isinstance(record['kind'], str) or not record['kind']:
+            raise ValueError(f"dataset {name!r} has an invalid 'kind'")
+        if record['unit'] is not None and not isinstance(record['unit'], str):
+            raise ValueError(f"dataset {name!r} has an invalid 'unit'")
+        src_epsg = record['src_epsg']
+        if src_epsg is not None and (
+                not isinstance(src_epsg, int) or isinstance(src_epsg, bool)):
+            raise ValueError(f"dataset {name!r} has an invalid 'src_epsg': "
+                             f"{src_epsg!r}")
+        if (src_epsg is None and record['kind'] != 'ellipsoidal'
+                and not record['assume']):
+            raise ValueError(
+                f"dataset {name!r} has no source EPSG and is not flagged as "
+                "assumed")
+        if not isinstance(record['assume'], bool):
+            raise ValueError(f"dataset {name!r} has an invalid 'assume'")
+        if not isinstance(record['mixed'], bool):
+            raise ValueError(f"dataset {name!r} has an invalid 'mixed'")
+        if not isinstance(record['note'], str):
+            raise ValueError(f"dataset {name!r} has an invalid 'note'")
+        target_epsg = record['target_epsg']
+        if not isinstance(target_epsg, int) or isinstance(target_epsg, bool):
+            raise ValueError(
+                f"dataset {name!r} has a non-integer 'target_epsg': "
+                f"{target_epsg!r}")
+    return datasets
+
+
 def load_existing_index(path):
     """Return the datasets from an existing index, or {} if there is none.
 
@@ -283,11 +333,14 @@ def load_existing_index(path):
         return {}
     except (OSError, ValueError) as e:
         raise SystemExit(f'could not read existing index {path}: {e}')
-    datasets = index.get('datasets') if isinstance(index, dict) else None
-    if not isinstance(datasets, dict):
+    if (not isinstance(index, dict)
+            or not isinstance(index.get('datasets'), dict)):
         raise SystemExit(
             f'existing index {path} has no "datasets" object')
-    return datasets
+    try:
+        return validate_index(index)
+    except ValueError as e:
+        raise SystemExit(f'existing index {path} is invalid: {e}')
 
 
 def build_index(rows, existing=None):
@@ -300,6 +353,10 @@ def build_index(rows, existing=None):
     datasets, used to preserve established entries.
     """
     existing = existing or {}
+    if existing:
+        # Preservation reads fields such as ``kind`` before writing; reject a
+        # malformed baseline up front with the offending dataset name.
+        validate_index({'datasets': existing})
     datasets = {}
     counts = {}
     preserved = []
