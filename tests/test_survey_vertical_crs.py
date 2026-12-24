@@ -206,6 +206,42 @@ def test_survey_dataset_parses_nested_wkt_and_declared_authority(monkeypatch):
     assert any("foo/ept-sources/0.json" in url for url in calls)
 
 
+def test_survey_dataset_selects_wkt_with_vertical_metadata(monkeypatch):
+    """A horizontal-only first chunk does not hide a later vertical datum."""
+    horizontal = 'PROJCS["NAD83 / UTM zone 15N",AUTHORITY["EPSG","26915"]]'
+    vertical = (
+        'COMPD_CS["NAD83 + NGVD29",PROJCS["NAD83 / UTM zone 15N"],'
+        'VERT_CS["NGVD29 height",VERT_DATUM["NGVD29",5102]]]'
+    )
+    wkts = {"0.json": horizontal, "100.json": vertical}
+
+    def fake_get(url, timeout=None):
+        if "list-type=2" in url:
+            return FakeResponse(
+                text="<ListBucketResult>"
+                     "<Key>foo/ept-sources/0.json</Key>"
+                     "<Key>foo/ept-sources/100.json</Key>"
+                     "</ListBucketResult>")
+        for name, wkt in wkts.items():
+            if url.endswith("/" + name):
+                return FakeResponse(payload={
+                    "entries": [{"metadata": {
+                        "comp_spatialreference": wkt}}]
+                })
+        raise AssertionError(url)
+
+    monkeypatch.setattr(svc.S, "get", fake_get)
+
+    row = svc.survey_dataset("foo")
+
+    assert row["status"] == "ok"
+    assert row["wkt"] == vertical
+    assert row["vertical_name"] == "NGVD29 height"
+    assert row["vert_datum"] == "NGVD29"
+    assert row["vert_datum_code"] == "5102"
+    assert row["vertical_classes"] == sorted(["NO_VERTICAL", "NGVD29"])
+
+
 @pytest.mark.parametrize("response_status, expected", [(503, "list 503")])
 def test_survey_dataset_reports_list_http_failure(
         monkeypatch, response_status, expected):

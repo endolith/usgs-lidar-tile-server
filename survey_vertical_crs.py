@@ -135,7 +135,11 @@ def survey_dataset(name, dataset_id=None, count=None):
         out["n_entries"] = len(wkts)
         out["vertical_classes"] = classes
         out["vertical_class"] = classes[0] if len(classes) == 1 else "MIXED:" + ",".join(classes)
-        out["wkt"] = wkts[0] if wkts else ""
+        representative = next(
+            (wkt for wkt in wkts
+             if classify(wkt) not in ("NO_WKT", "NO_VERTICAL")),
+            wkts[0] if wkts else "")
+        out["wkt"] = representative
         compd = COMPD.search(out["wkt"])
         out["compound_name"] = compd.group(1) if compd else ""
         v = VERT_CS.search(out["wkt"])
