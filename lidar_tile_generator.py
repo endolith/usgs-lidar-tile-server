@@ -362,6 +362,9 @@ def _cached_artifact_is_current(filename, tile_logger):
             os.remove(path)
         except FileNotFoundError:
             pass
+        except OSError as e:
+            tile_logger.warning(
+                f"Could not discard cached artifact {path}: {e}")
     return False
 
 
@@ -1491,7 +1494,8 @@ def get_3dep_data(zoom, x, y, grid_method, tile_logger):
     pc_filename = f"{base_path}/pointclouds/{zoom}/{x}/{y}.laz"
     dsm_filename = f"{base_path}/dsms/{grid_method}/{zoom}/{x}/{y}.tif"
 
-    if _cached_artifact_is_current(pc_filename, tile_logger):
+    pc_cached = _cached_artifact_is_current(pc_filename, tile_logger)
+    if pc_cached:
         tile_logger.debug(f"Using existing point cloud data: {pc_filename}")
         pc_pipeline = {
             "pipeline": [
@@ -1501,6 +1505,14 @@ def get_3dep_data(zoom, x, y, grid_method, tile_logger):
                 }
             ]
         }
+    elif os.path.exists(pc_filename):
+        # The stale point cloud could not be removed. It is only a local
+        # cache: the DSM pipeline reads the EPT sources directly, so leave the
+        # unverified file unused and render the tile without refreshing it.
+        tile_logger.warning(
+            f"Could not discard stale cached point cloud {pc_filename}; "
+            "skipping the point-cloud cache and rendering the DSM from EPT")
+        pc_pipeline = None
     else:
         tile_logger.debug("Fetching point cloud data from AWS and saving "
                           f"as: {pc_filename}")
@@ -1524,51 +1536,52 @@ def get_3dep_data(zoom, x, y, grid_method, tile_logger):
     # SMRF reclassification needs every point in memory, so those runs use
     # execute(); otherwise execute_streaming() keeps memory use bounded.
     tile_logger.info("Executing pointcloud pipeline")
-    with timed("Point cloud pipeline", tile_logger):
-        if not _cached_artifact_is_current(pc_filename, tile_logger):
-            # Create PDAL pipeline object
-            with timed("PDAL pipeline creation", tile_logger):
-                pipeline = pdal.Pipeline(json.dumps(pc_pipeline))
+    if pc_pipeline is not None:
+        with timed("Point cloud pipeline", tile_logger):
+            if not pc_cached:
+                # Create PDAL pipeline object
+                with timed("PDAL pipeline creation", tile_logger):
+                    pipeline = pdal.Pipeline(json.dumps(pc_pipeline))
 
-            # Execute the pipeline
-            pipeline_execution_start = time.time()
-            if reclassify:
-                pipeline.execute()
+                # Execute the pipeline
+                pipeline_execution_start = time.time()
+                if reclassify:
+                    pipeline.execute()
+                else:
+                    pipeline.execute_streaming(chunk_size=1000000)
+                _mark_artifact_vertical_index(pc_filename, tile_logger)
+                pipeline_execution_time = time.time() - pipeline_execution_start
+                tile_logger.info(f"PDAL pipeline execution: {pipeline_execution_time:.3f}s")
+
+                # Check file size to estimate data transfer and point count
+                try:
+                    file_size = os.path.getsize(pc_filename)
+                    file_size_mb = file_size / 1e6
+                    tile_logger.info(f"Point cloud file size: {file_size_mb:.1f} MB")
+
+                    # Estimate point count from file size (LAS/LAZ files are ~20-30 bytes per point)
+                    # TODO: Why can't we count the actual number of points?
+                    estimated_points = int(file_size / 25)  # Rough estimate
+                    tile_logger.info(f"Estimated points from file size: {estimated_points:,}")
+
+                    if pipeline_execution_time > 0:
+                        transfer_rate = file_size_mb / pipeline_execution_time
+                        tile_logger.info(f"Effective transfer rate: {transfer_rate:.1f} MB/s")
+                except Exception as e:
+                    tile_logger.debug(f"Could not get file size: {e}")
+
+                # Note: PDAL Python API doesn't provide detailed stats like the command-line version
+                # The pipeline execution time above includes all operations (download + processing)
+                tile_logger.info("Pipeline execution includes: downloading from AWS S3, filtering, reprojection, and saving")
             else:
-                pipeline.execute_streaming(chunk_size=1000000)
-            _mark_artifact_vertical_index(pc_filename, tile_logger)
-            pipeline_execution_time = time.time() - pipeline_execution_start
-            tile_logger.info(f"PDAL pipeline execution: {pipeline_execution_time:.3f}s")
-
-            # Check file size to estimate data transfer and point count
-            try:
-                file_size = os.path.getsize(pc_filename)
-                file_size_mb = file_size / 1e6
-                tile_logger.info(f"Point cloud file size: {file_size_mb:.1f} MB")
-
-                # Estimate point count from file size (LAS/LAZ files are ~20-30 bytes per point)
-                # TODO: Why can't we count the actual number of points?
-                estimated_points = int(file_size / 25)  # Rough estimate
-                tile_logger.info(f"Estimated points from file size: {estimated_points:,}")
-
-                if pipeline_execution_time > 0:
-                    transfer_rate = file_size_mb / pipeline_execution_time
-                    tile_logger.info(f"Effective transfer rate: {transfer_rate:.1f} MB/s")
-            except Exception as e:
-                tile_logger.debug(f"Could not get file size: {e}")
-
-            # Note: PDAL Python API doesn't provide detailed stats like the command-line version
-            # The pipeline execution time above includes all operations (download + processing)
-            tile_logger.info("Pipeline execution includes: downloading from AWS S3, filtering, reprojection, and saving")
-        else:
-            tile_logger.info("Using cached point cloud file")
-            # Get info about cached file
-            try:
-                file_size = os.path.getsize(pc_filename)
-                file_size_mb = file_size / 1e6
-                tile_logger.info(f"Cached point cloud file size: {file_size_mb:.1f} MB")
-            except Exception as e:
-                tile_logger.debug(f"Could not get cached file size: {e}")
+                tile_logger.info("Using cached point cloud file")
+                # Get info about cached file
+                try:
+                    file_size = os.path.getsize(pc_filename)
+                    file_size_mb = file_size / 1e6
+                    tile_logger.info(f"Cached point cloud file size: {file_size_mb:.1f} MB")
+                except Exception as e:
+                    tile_logger.debug(f"Could not get cached file size: {e}")
     tile_logger.debug("Done with point cloud pipeline")
 
     # Create DSM pipeline - use expanded AOI for bounds to get extra context

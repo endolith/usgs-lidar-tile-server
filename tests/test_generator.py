@@ -1533,6 +1533,67 @@ def test_get_3dep_data_discards_pointcloud_from_different_vertical_index(
     assert not pc_path.exists()
 
 
+def test_get_3dep_data_renders_dsm_when_stale_pointcloud_is_locked(
+        generator, monkeypatch, tmp_path, caplog):
+    """A cache migration failure must not block a DSM built from EPT."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("AWS_LAMBDA_FUNCTION_NAME", raising=False)
+    tile = generator.tile_to_aoi(18, 77030, 97566, expand_factor=1)
+    dataset_geom = box(*tile.bounds)
+    monkeypatch.setattr(generator, "names", ["dataset-a"])
+    monkeypatch.setattr(
+        generator, "geometries_GCS", [box(-74, 40, -73, 41)])
+    monkeypatch.setattr(
+        generator, "geometries_EPSG3857", [dataset_geom])
+    monkeypatch.setattr(generator, "urls", ["dataset-a"])
+    monkeypatch.setattr(generator, "num_points", [1000])
+    monkeypatch.setattr(
+        generator, "get_vertical_record", lambda name: vertical_record())
+    monkeypatch.setattr(
+        generator, "_vertical_conversion_error", lambda *args: None)
+
+    pc_path = Path("pointclouds/18/77030/97566.laz")
+    pc_path.parent.mkdir(parents=True, exist_ok=True)
+    pc_path.write_bytes(b"stale points")
+    monkeypatch.setattr(generator, "VERTICAL_INDEX", {
+        "dataset-a": vertical_record(),
+    })
+    generator._mark_artifact_vertical_index(str(pc_path))
+    monkeypatch.setattr(generator, "VERTICAL_INDEX", {
+        "dataset-a": vertical_record(),
+        "dataset-b": vertical_record(),
+    })
+
+    real_remove = generator.os.remove
+
+    def refuse_pc_removal(path):
+        if Path(path).resolve() == pc_path.resolve():
+            raise PermissionError("read-only cache")
+        return real_remove(path)
+
+    monkeypatch.setattr(generator.os, "remove", refuse_pc_removal)
+    build_calls = []
+
+    def fake_build(*args, **kwargs):
+        build_calls.append((args, kwargs))
+        return {"pipeline": []}
+
+    def stop_at_dsm(*args, **kwargs):
+        raise RuntimeError("stop after DSM pipeline creation")
+
+    monkeypatch.setattr(generator, "build_pdal_pipeline", fake_build)
+    monkeypatch.setattr(generator.pdal, "Pipeline", stop_at_dsm)
+
+    with pytest.raises(RuntimeError, match="stop after DSM pipeline"):
+        generator.get_3dep_data(
+            18, 77030, 97566, "mean", logging.getLogger("test"))
+
+    assert [args[5] for args, _ in build_calls] == [False]
+    assert pc_path.read_bytes() == b"stale points"
+    assert "Could not discard cached artifact" in caplog.text
+    assert "skipping the point-cloud cache" in caplog.text
+
+
 def test_require_proj_grids_uses_only_proj_data_when_set(
         generator, monkeypatch, tmp_path):
     """PROJ_DATA controls grid lookup and an empty value is fatal."""
