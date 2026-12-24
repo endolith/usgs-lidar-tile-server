@@ -910,6 +910,40 @@ def test_lambda_vertical_index_continues_when_upload_fails(
     assert "Failed to upload vertical index to S3" in caplog.text
 
 
+def test_lambda_vertical_index_reconciles_uncertain_upload(
+        generator, monkeypatch, caplog):
+    """A transport failure after a committed PUT adopts the fresh S3 catalog."""
+    stub_survey(monkeypatch)
+    accepted = {
+        "datasets": {"dataset-a": vertical_record(
+            kind="prvd02", src_epsg=6641, target_epsg=5703)}
+    }
+    fake = FakeS3(
+        get_error=OSError("404"), put_error=TimeoutError("response lost"))
+    original_get = fake.get_object
+
+    def initial_missing_then_readback(**kwargs):
+        if not fake.put_calls:
+            return original_get(**kwargs)
+        fake.get_calls += 1
+        return {
+            "Body": io.BytesIO(json.dumps(accepted).encode()),
+            "LastModified": datetime.now(timezone.utc),
+            "ETag": '"new"',
+        }
+
+    fake.get_object = initial_missing_then_readback
+    monkeypatch.setattr(generator, "s3", fake)
+
+    with caplog.at_level(logging.WARNING):
+        datasets = generator._load_lambda_vertical_index(["dataset-a"])
+
+    assert datasets == accepted["datasets"]
+    assert generator.VERTICAL_INDEX_ACCEPTED is True
+    assert len(fake.put_calls) == 1
+    assert "upload result was uncertain" in caplog.text
+
+
 def test_lambda_vertical_index_adopts_accepted_catalog_on_conflict(
         generator, monkeypatch):
     """A worker that loses a conditional upload uses the accepted catalog."""

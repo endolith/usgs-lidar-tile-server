@@ -363,7 +363,9 @@ def _load_lambda_vertical_index(names):
     that known baseline is served without refreshing S3, otherwise startup
     fails: serving tiles with an untrusted datum index would silently mislabel
     heights. An S3 object that cannot be read or validated is not overwritten;
-    the local rebuild is served without publishing shared tiles.
+    the local rebuild is served without publishing shared tiles. If the
+    conditional upload fails for any reason, read S3 back and accept it only
+    when it contains a fresh valid catalog; never retry an overwrite.
     """
     global VERTICAL_INDEX_ACCEPTED
     VERTICAL_INDEX_ACCEPTED = False
@@ -466,31 +468,46 @@ def _load_lambda_vertical_index(names):
         logger.info("Uploaded fresh vertical index to S3 cache")
         VERTICAL_INDEX_ACCEPTED = True
     except Exception as e:
-        if _is_catalog_write_conflict(e):
+        conflict = _is_catalog_write_conflict(e)
+        if conflict:
             logger.warning(
                 "Vertical index upload conflicted with another refresh; "
                 "loading the accepted S3 catalog: %s", e)
-            try:
-                accepted_obj = s3.get_object(
-                    Bucket=BUCKET_NAME, Key=VERTICAL_INDEX_CACHE_KEY)
-                accepted_index = json.loads(
-                    accepted_obj['Body'].read().decode('utf-8'))
-                accepted_datasets = _validate_vertical_index(accepted_index)
-                accepted_age = (
-                    datetime.now(timezone.utc)
-                    - accepted_obj['LastModified'])
-                if accepted_age < VERTICAL_INDEX_MAX_AGE:
-                    VERTICAL_INDEX_ACCEPTED = True
-                    return accepted_datasets
-                logger.warning(
-                    "Vertical index upload conflicted but the existing S3 "
-                    "catalog is stale; withholding shared tile publication")
-                return datasets
-            except Exception as read_error:
+        else:
+            logger.warning(f"Failed to upload vertical index to S3: {e}")
+        try:
+            accepted_obj = s3.get_object(
+                Bucket=BUCKET_NAME, Key=VERTICAL_INDEX_CACHE_KEY)
+            accepted_index = json.loads(
+                accepted_obj['Body'].read().decode('utf-8'))
+            accepted_datasets = _validate_vertical_index(accepted_index)
+            accepted_age = (
+                datetime.now(timezone.utc) - accepted_obj['LastModified'])
+        except Exception as read_error:
+            if conflict:
                 raise RuntimeError(
                     "Vertical index upload conflicted and the accepted "
                     f"catalog could not be loaded: {read_error}") from read_error
-        logger.warning(f"Failed to upload vertical index to S3: {e}")
+            logger.warning(
+                "Could not confirm whether the vertical index upload "
+                "committed; withholding shared tile publication: %s",
+                read_error)
+            return datasets
+        if accepted_age < VERTICAL_INDEX_MAX_AGE:
+            if not conflict:
+                logger.warning(
+                    "Vertical index upload result was uncertain; S3 now "
+                    "contains an accepted catalog")
+            VERTICAL_INDEX_ACCEPTED = True
+            return accepted_datasets
+        if conflict:
+            logger.warning(
+                "Vertical index upload conflicted but the existing S3 "
+                "catalog is stale; withholding shared tile publication")
+        else:
+            logger.warning(
+                "Vertical index upload failed and S3 does not contain a "
+                "fresh accepted catalog; withholding shared tile publication")
     return datasets
 
 
