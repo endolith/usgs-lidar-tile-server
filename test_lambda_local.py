@@ -171,8 +171,9 @@ def test_lambda_local():
         except requests.exceptions.ConnectionError:
             failures.append(test_name)
             print("❌ Could not connect to Lambda function")
-            print("Make sure the Lambda container is running with:")
-            print("docker run -d -v \"$env:USERPROFILE\\.aws-lambda-rie:/aws-lambda\" -v \"$env:USERPROFILE\\.aws:/root/.aws\" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie -e AWS_ACCESS_KEY_ID=your_access_key_id -e AWS_SECRET_ACCESS_KEY=your_secret_access_key -e AWS_DEFAULT_REGION=us-east-2 -e CLOUDFRONT_DOMAIN=your-cloudfront-domain.cloudfront.net -e AWS_LAMBDA_FUNCTION_NAME=test -e S3_BUCKET_NAME=your-test-bucket lidar-tile-generator conda run -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler")
+            print("If you used test_lambda.bat, rerun it after fixing the connection.")
+            print("For a manually built untagged image, make sure the container is running with:")
+            print("docker run -d -v \"$env:USERPROFILE\\.aws-lambda-rie:/aws-lambda\" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_SESSION_TOKEN -e AWS_DEFAULT_REGION=us-east-2 -e CLOUDFRONT_DOMAIN=your-cloudfront-domain.cloudfront.net -e AWS_LAMBDA_FUNCTION_NAME=test -e S3_BUCKET_NAME=your-test-bucket lidar-tile-generator conda run -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler")
         except Exception as e:
             failures.append(test_name)
             print(f"❌ Error testing Lambda function: {e}")
