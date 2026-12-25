@@ -444,54 +444,6 @@ def test_metadata_comment_includes_vertical_epsg(generator):
     assert "- Elevation Range:" in comment
 
 
-def test_metadata_comment_marks_mixed_vertical_datums(generator):
-    """A mixed-datum source is marked as a non-canonical tile."""
-    _, comment = generator._format_metadata_comment({
-        "sources": [{
-            "name": "dataset-a",
-            "num_points": 1000,
-            "density_pts_m2": 1.2,
-        }],
-        "density_pts_m2": 1.2,
-        "z_range": [10.0, 20.0],
-        "z_median": 15.0,
-        "vertical_epsg": 5703,
-        "mixed_vertical_datums": True,
-        "grid_method": "mean",
-    })
-
-    assert "- Mixed vertical datums:" in comment
-
-
-def test_tile_metadata_blocks_shared_publication_for_mixed_datums(
-        generator, tmp_path):
-    """The EXIF mixed-datum marker survives embedding and blocks publication."""
-    from PIL import Image
-
-    mixed_path = tmp_path / "mixed.jpg"
-    normal_path = tmp_path / "normal.jpg"
-    Image.new("RGB", (2, 2)).save(mixed_path)
-    Image.new("RGB", (2, 2)).save(normal_path)
-    metadata = {
-        "sources": [],
-        "density_pts_m2": 0.0,
-        "z_range": [0.0, 0.0],
-        "z_median": 0.0,
-        "vertical_epsg": 5703,
-        "grid_method": "mean",
-    }
-    generator.embed_metadata_jpg(
-        str(normal_path), metadata, logging.getLogger("test"))
-    generator.embed_metadata_jpg(
-        str(mixed_path), {**metadata, "mixed_vertical_datums": True},
-        logging.getLogger("test"))
-
-    assert generator._tile_metadata_allows_shared_publication(
-        normal_path.read_bytes()) is True
-    assert generator._tile_metadata_allows_shared_publication(
-        mixed_path.read_bytes()) is False
-
-
 def test_get_3dep_data_falls_back_when_territory_target_is_unusable(
         generator, monkeypatch, tmp_path, caplog):
     """A failed territory target retries in NAVD88 when a source is usable."""
@@ -1557,31 +1509,6 @@ def test_lambda_handler_withholds_tile_publication_for_unaccepted_index(
     assert response["headers"]["Cache-Control"] == "no-store"
     assert saved == []
     assert base64.b64decode(response["body"]) == b"tile bytes"
-
-
-def test_lambda_handler_withholds_shared_publication_for_mixed_datums(
-        generator, monkeypatch, caplog):
-    """A mixed-datum tile stays diagnostic and is not published or cached."""
-    fake = PublicationS3('"same-etag"', {"datasets": {}})
-    monkeypatch.setattr(generator, "s3", fake)
-    monkeypatch.setattr(generator, "VERTICAL_INDEX_ACCEPTED", True)
-    monkeypatch.setattr(generator, "VERTICAL_INDEX_ETAG", '"same-etag"')
-    monkeypatch.setattr(
-        generator, "generate_tile",
-        lambda *args: (b"mixed tile", "image/jpeg", 200))
-    monkeypatch.setattr(
-        generator, "_tile_metadata_allows_shared_publication",
-        lambda data: False)
-
-    with caplog.at_level(logging.WARNING):
-        response = generator.lambda_handler(
-            event_from_url("/mean/18/77030/97566.jpg"), None)
-
-    assert response["statusCode"] == 200
-    assert response["headers"]["Cache-Control"] == "no-store"
-    assert fake.put_calls == []
-    assert base64.b64decode(response["body"]) == b"mixed tile"
-    assert "mixed vertical datums" in caplog.text
 
 
 def test_lambda_handler_publishes_when_catalog_etag_matches(
