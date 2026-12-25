@@ -383,6 +383,41 @@ def test_build_pdal_pipeline_validates_egm2008_first_leg(
     assert ("EPSG:4979", "EPSG:3857+5703") in calls
 
 
+def test_build_pdal_pipeline_converts_ellipsoidal_to_egm2008(
+        generator, monkeypatch):
+    """EGM2008 fallback targets pull ellipsoidal heights through EPSG:4979."""
+    monkeypatch.setattr(
+        generator, "_vertical_conversion_error", lambda *args: None)
+    record = {
+        "kind": "ellipsoidal",
+        "unit": "m",
+        "src_epsg": None,
+        "assume": False,
+        "mixed": False,
+        "target_epsg": 6640,
+    }
+    pipeline = generator.build_pdal_pipeline(
+        EXTENT_3857,
+        ["dataset-a"],
+        0.5,
+        filterNoise=False,
+        reclassify=False,
+        savePointCloud=False,
+        vertical_records=[record],
+        target_epsg=3855,
+    )
+
+    reprojections = [
+        stage for stage in pipeline["pipeline"]
+        if stage["type"] == "filters.reprojection"
+    ]
+    assert any(
+        stage.get("in_srs") == "EPSG:4979"
+        and stage.get("out_srs") == "EPSG:3857+3855"
+        for stage in reprojections
+    )
+
+
 def test_get_3dep_data_passes_wkt_extent_to_pipeline(
         generator, monkeypatch, tmp_path):
     """get_3dep_data() uses its WKT expanded AOI without AttributeError."""
@@ -442,6 +477,24 @@ def test_metadata_comment_includes_vertical_epsg(generator):
     assert n_datasets == 1
     assert "- Vertical CRS: EPSG:6641" in comment
     assert "- Elevation Range:" in comment
+
+
+def test_metadata_comment_labels_egm2008_fallback(generator):
+    """A last-resort EGM2008 tile names the global datum in its EXIF."""
+    _, comment = generator._format_metadata_comment({
+        "sources": [{
+            "name": "PI_CNMI_hydroflattened_ellipsoid_2019",
+            "num_points": 1000,
+            "density_pts_m2": 1.2,
+        }],
+        "density_pts_m2": 1.2,
+        "z_range": [10.0, 20.0],
+        "z_median": 15.0,
+        "vertical_epsg": 3855,
+        "grid_method": "mean",
+    })
+
+    assert "- Vertical CRS: EGM2008 (EPSG:3855)" in comment
 
 
 def test_get_3dep_data_falls_back_when_territory_target_is_unusable(
@@ -598,6 +651,152 @@ def test_get_3dep_data_retries_target_when_only_buffer_sources_remain(
     assert captured["target_epsg"] == 6641
     assert captured["datasets"] == ["buffer-prvd02"]
     assert "Retained sources cover only the buffer" in caplog.text
+
+
+def test_get_3dep_data_uses_egm2008_last_resort_for_ellipsoidal_tile(
+        generator, monkeypatch, tmp_path, caplog):
+    """Ellipsoidal-only CNMI tiles render in EGM2008 when local geoids fail."""
+    monkeypatch.chdir(tmp_path)
+    tile = generator.tile_to_aoi(19, 474446, 235323, expand_factor=1)
+    dataset_geom = box(*tile.bounds)
+    name = "PI_CNMI_hydroflattened_ellipsoid_2019"
+    records = {
+        name: {
+            "kind": "ellipsoidal", "src_epsg": None, "assume": False,
+            "mixed": False, "target_epsg": 6640,
+        },
+    }
+    monkeypatch.setattr(generator, "names", [name])
+    monkeypatch.setattr(generator, "geometries_GCS", [dataset_geom])
+    monkeypatch.setattr(generator, "geometries_EPSG3857", [dataset_geom])
+    monkeypatch.setattr(generator, "urls", [name])
+    monkeypatch.setattr(generator, "num_points", [1000])
+    monkeypatch.setattr(generator, "get_vertical_record", records.get)
+    calls = []
+
+    def conversion_error(src_srs, target_srs, sample_points_3857):
+        calls.append((src_srs, target_srs))
+        if (src_srs, target_srs) == ("EPSG:4979", "EPSG:3857+3855"):
+            return None
+        return RuntimeError("no local geoid coverage")
+
+    monkeypatch.setattr(generator, "_vertical_conversion_error", conversion_error)
+    captured = {}
+
+    def fake_pipeline(extent, dataset_names, *args, **kwargs):
+        captured["target_epsg"] = kwargs["target_epsg"]
+        captured["datasets"] = dataset_names
+        raise RuntimeError("stop after pipeline build")
+
+    monkeypatch.setattr(generator, "build_pdal_pipeline", fake_pipeline)
+
+    with caplog.at_level(logging.WARNING), pytest.raises(
+            RuntimeError, match="stop after pipeline build"):
+        generator.get_3dep_data(
+            19, 474446, 235323, "mean", logging.getLogger("test"))
+
+    assert captured == {"target_epsg": 3855, "datasets": [name]}
+    assert ("EPSG:4979", "EPSG:3857+6640") in calls
+    assert ("EPSG:4979", "EPSG:3857+5703") in calls
+    assert ("EPSG:4979", "EPSG:3857+3855") in calls
+    assert "using EGM2008 (EPSG:3855) as a last-resort datum" in caplog.text
+
+
+def test_get_3dep_data_keeps_standard_datum_over_egm2008_fallback(
+        generator, monkeypatch, tmp_path, caplog):
+    """A convertible local source keeps the standard datum and skips EGM2008."""
+    monkeypatch.chdir(tmp_path)
+    tile = generator.tile_to_aoi(18, 77030, 97566, expand_factor=1)
+    dataset_geom = box(*tile.bounds)
+    names = ["territory-orthometric", "territory-ellipsoidal"]
+    records = {
+        "territory-orthometric": {
+            "kind": "prvd02", "src_epsg": 6641, "assume": False,
+            "mixed": False, "target_epsg": 6641,
+        },
+        "territory-ellipsoidal": {
+            "kind": "ellipsoidal", "src_epsg": None, "assume": False,
+            "mixed": False, "target_epsg": 6641,
+        },
+    }
+    monkeypatch.setattr(generator, "names", names)
+    monkeypatch.setattr(
+        generator, "geometries_GCS", [dataset_geom, dataset_geom])
+    monkeypatch.setattr(
+        generator, "geometries_EPSG3857", [dataset_geom, dataset_geom])
+    monkeypatch.setattr(generator, "urls", names)
+    monkeypatch.setattr(generator, "num_points", [1000, 2000])
+    monkeypatch.setattr(generator, "get_vertical_record", records.get)
+    calls = []
+
+    def conversion_error(src_srs, target_srs, sample_points_3857):
+        calls.append((src_srs, target_srs))
+        return RuntimeError("no local geoid coverage")
+
+    monkeypatch.setattr(generator, "_vertical_conversion_error", conversion_error)
+    captured = {}
+
+    def fake_pipeline(extent, dataset_names, *args, **kwargs):
+        captured["target_epsg"] = kwargs["target_epsg"]
+        captured["datasets"] = dataset_names
+        raise RuntimeError("stop after pipeline build")
+
+    monkeypatch.setattr(generator, "build_pdal_pipeline", fake_pipeline)
+
+    with caplog.at_level(logging.WARNING), pytest.raises(
+            RuntimeError, match="stop after pipeline build"):
+        generator.get_3dep_data(
+            18, 77030, 97566, "mean", logging.getLogger("test"))
+
+    assert captured == {
+        "target_epsg": 6641,
+        "datasets": ["territory-orthometric"],
+    }
+    assert not any(target_srs.endswith("+3855") for _, target_srs in calls)
+    assert "using EGM2008" not in caplog.text
+    assert "Skipping dataset territory-ellipsoidal" in caplog.text
+
+
+def test_egm2008_fallback_does_not_convert_non_ellipsoidal_source(
+        generator, monkeypatch, tmp_path, caplog):
+    """A non-ellipsoidal datum cannot trigger the ellipsoidal EGM2008 fallback."""
+    monkeypatch.chdir(tmp_path)
+    tile = generator.tile_to_aoi(18, 77030, 97566, expand_factor=1)
+    dataset_geom = box(*tile.bounds)
+    name = "NGVD29-source"
+    records = {
+        name: {
+            "kind": "ngvd29", "src_epsg": 5702, "assume": False,
+            "mixed": False, "target_epsg": 5703,
+        },
+    }
+    monkeypatch.setattr(generator, "names", [name])
+    monkeypatch.setattr(generator, "geometries_GCS", [dataset_geom])
+    monkeypatch.setattr(generator, "geometries_EPSG3857", [dataset_geom])
+    monkeypatch.setattr(generator, "urls", [name])
+    monkeypatch.setattr(generator, "num_points", [1000])
+    monkeypatch.setattr(generator, "get_vertical_record", records.get)
+    calls = []
+
+    def conversion_error(src_srs, target_srs, sample_points_3857):
+        calls.append((src_srs, target_srs))
+        if target_srs.endswith("+3855"):
+            return None
+        return RuntimeError("no local geoid coverage")
+
+    monkeypatch.setattr(generator, "_vertical_conversion_error", conversion_error)
+    monkeypatch.setattr(
+        generator, "build_pdal_pipeline",
+        lambda *args, **kwargs: pytest.fail("pipeline should not be built"))
+
+    with caplog.at_level(logging.WARNING), pytest.raises(
+            RuntimeError, match="cannot be converted"):
+        generator.get_3dep_data(
+            18, 77030, 97566, "mean", logging.getLogger("test"))
+
+    assert calls
+    assert not any(target_srs.endswith("+3855") for _, target_srs in calls)
+    assert "using EGM2008" not in caplog.text
 
 
 @pytest.mark.parametrize("target_epsg", ["5703", None, 5703.0, True])

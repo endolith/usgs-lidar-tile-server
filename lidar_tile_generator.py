@@ -290,6 +290,7 @@ def ground_area_m2(poly):
 # a tile to one target datum. See issue #63: mixing datums inside a tile left
 # seams and spikes in the DSM.
 DEFAULT_VERTICAL_EPSG = 5703  # NAVD88 metres
+EGM2008_VERTICAL_EPSG = 3855  # EGM2008 global geoid, last-resort target
 VERTICAL_INDEX_FILE = os.path.join(
     os.path.dirname(os.path.abspath(__file__)), 'vertical_index.json')
 VERTICAL_INDEX_CACHE_KEY = 'cache/vertical_index.json'
@@ -698,15 +699,32 @@ def require_vertical_conversion(src_srs, target_srs, dataset_name,
             f"download_proj_grids.py. ({error})")
 
 
+def _converts_via_ellipsoid(record):
+    """Return whether a source's heights convert through 3D geographic."""
+    return record.get('kind') == 'ellipsoidal' or record.get('src_epsg') == 3855
+
+
 def _source_vertical_srs(record):
     """SRS passed to the vertical check for a source's height conversion."""
-    if record.get('kind') == 'ellipsoidal' or record.get('src_epsg') == 3855:
+    if _converts_via_ellipsoid(record):
         # Ellipsoidal and EGM2008 sources convert through 3D geographic.
         return 'EPSG:4979'
     src_epsg = record.get('src_epsg')
     if src_epsg is None:
         return None
     return f"EPSG:3857+{src_epsg}"
+
+
+def _require_dataset_vertical_conversion(name, record, target_epsg,
+                                         sample_points_3857):
+    """Raise the detailed conversion error for one source's target datum."""
+    src_srs = _source_vertical_srs(record)
+    target_srs = f"EPSG:3857+{target_epsg}"
+    if record.get('src_epsg') == 3855:
+        require_vertical_conversion(
+            "EPSG:3857+3855", "EPSG:4979", name, sample_points_3857)
+    require_vertical_conversion(
+        src_srs, target_srs, name, sample_points_3857)
 
 
 def _convertible_dataset_indices(names, records, target_epsg, tile_logger,
@@ -744,13 +762,27 @@ def _convertible_dataset_indices(names, records, target_epsg, tile_logger,
             f"from {src_srs} to {target_srs} for this tile ({error})")
         skipped.append((name, src_srs, record))
     if not kept and require_any:
-        name, src_srs, record = skipped[0]
-        if record.get('src_epsg') == 3855:
-            require_vertical_conversion(
-                "EPSG:3857+3855", "EPSG:4979", name, sample_points_3857)
-        require_vertical_conversion(
-            src_srs, target_srs, name, sample_points_3857)
+        name, _src_srs, record = skipped[0]
+        _require_dataset_vertical_conversion(
+            name, record, target_epsg, sample_points_3857)
     return kept
+
+
+def _egm2008_fallback_indices(names, records, tile_logger,
+                              sample_points_3857):
+    """Keep ellipsoidal sources that can use EGM2008 as a last resort."""
+    candidates = [
+        i for i, record in enumerate(records)
+        if _converts_via_ellipsoid(record)
+    ]
+    if not candidates:
+        return []
+    kept = _convertible_dataset_indices(
+        [names[i] for i in candidates],
+        [records[i] for i in candidates],
+        EGM2008_VERTICAL_EPSG, tile_logger, sample_points_3857,
+        require_any=False)
+    return [candidates[i] for i in kept]
 
 
 def require_proj_grids():
@@ -902,7 +934,7 @@ def build_pdal_pipeline(extent_epsg3857, usgs_3dep_dataset_names,
         # model), and PROJ has no direct compound-to-compound operation for
         # them, so both convert through 3D geographic (EPSG:4979). Datums like
         # NAVD88 carry their own vertical CRS and convert directly.
-        via_ellipsoid = kind == 'ellipsoidal' or src_epsg == 3855
+        via_ellipsoid = _converts_via_ellipsoid(record)
         if kind == 'ellipsoidal':
             # The EPT reader is told only the horizontal CRS; Z is ellipsoidal.
             reader_srs = 'EPSG:3857'
@@ -1512,21 +1544,40 @@ def get_3dep_data(zoom, x, y, grid_method, tile_logger):
         vertical_records[i] for i in requested_indices
     ] or vertical_records
     target_epsg = choose_target_epsg(target_records)
+    standard_target_epsg = target_epsg
     sample_points_3857 = _sample_points_3857(AOI_EPSG3857_expanded)
     keep = _convertible_dataset_indices(
         usgs_3dep_datasets, vertical_records, target_epsg, tile_logger,
-        sample_points_3857,
-        require_any=target_epsg == DEFAULT_VERTICAL_EPSG)
+        sample_points_3857, require_any=False)
     if not keep and target_epsg != DEFAULT_VERTICAL_EPSG:
         fallback_epsg = DEFAULT_VERTICAL_EPSG
         keep = _convertible_dataset_indices(
             usgs_3dep_datasets, vertical_records, fallback_epsg, tile_logger,
+            sample_points_3857, require_any=False)
+        if keep:
+            tile_logger.warning(
+                f"No source can convert to the territory vertical datum "
+                f"EPSG:{target_epsg}; falling back to NAVD88 metres "
+                f"(EPSG:{fallback_epsg}) for this tile")
+            target_epsg = fallback_epsg
+    if not keep and standard_target_epsg != EGM2008_VERTICAL_EPSG:
+        keep = _egm2008_fallback_indices(
+            usgs_3dep_datasets, vertical_records, tile_logger,
             sample_points_3857)
-        tile_logger.warning(
-            f"No source can convert to the territory vertical datum "
-            f"EPSG:{target_epsg}; falling back to NAVD88 metres "
-            f"(EPSG:{fallback_epsg}) for this tile")
-        target_epsg = fallback_epsg
+        if keep:
+            tile_logger.warning(
+                f"No source can convert to the standard vertical datum "
+                f"EPSG:{standard_target_epsg} for this tile; using EGM2008 "
+                f"(EPSG:{EGM2008_VERTICAL_EPSG}) as a last-resort datum for "
+                "the ellipsoidal sources")
+            target_epsg = EGM2008_VERTICAL_EPSG
+    if not keep:
+        error_target = standard_target_epsg
+        if error_target not in (DEFAULT_VERTICAL_EPSG, EGM2008_VERTICAL_EPSG):
+            error_target = DEFAULT_VERTICAL_EPSG
+        _require_dataset_vertical_conversion(
+            usgs_3dep_datasets[0], vertical_records[0], error_target,
+            sample_points_3857)
     if keep and requested_indices and not any(
             i in requested_indices for i in keep):
         # Conversion filtering removed every source covering the requested
@@ -1547,7 +1598,11 @@ def get_3dep_data(zoom, x, y, grid_method, tile_logger):
     vertical_records = [vertical_records[i] for i in keep]
     number_pts_est = [number_pts_est[i] for i in keep]
     intersecting_polys = [intersecting_polys[i] for i in keep]
-    if target_epsg != DEFAULT_VERTICAL_EPSG:
+    if target_epsg == EGM2008_VERTICAL_EPSG:
+        tile_logger.info(
+            "Converting remaining sources to EGM2008 heights "
+            f"(EPSG:{EGM2008_VERTICAL_EPSG}) for this tile")
+    elif target_epsg != DEFAULT_VERTICAL_EPSG:
         tile_logger.info(
             "Converting remaining sources to the local vertical datum "
             f"EPSG:{target_epsg} for this tile")
@@ -2279,7 +2334,10 @@ def _format_metadata_comment(metadata):
     lines.append(f"- GDAL Method: {metadata['grid_method']}")
     lines.append(f"- Avg Density: {metadata['density_pts_m2']} pts/m2")
     vertical_epsg = metadata.get("vertical_epsg", DEFAULT_VERTICAL_EPSG)
-    lines.append(f"- Vertical CRS: EPSG:{vertical_epsg}")
+    vertical_label = f"EPSG:{vertical_epsg}"
+    if vertical_epsg == EGM2008_VERTICAL_EPSG:
+        vertical_label = f"EGM2008 ({vertical_label})"
+    lines.append(f"- Vertical CRS: {vertical_label}")
     # Format elevation statistics with consistent sign display
     # All values can be positive or negative (relative to sea level)
     zmin_str = f"{zmin:+.0f}m" if zmin >= 0 else f"{zmin:.0f}m"
