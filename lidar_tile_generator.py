@@ -1769,6 +1769,8 @@ def get_3dep_data(zoom, x, y, grid_method, tile_logger):
         "z_range": [z_min, z_max],
         "z_median": z_median,
         "vertical_epsg": target_epsg,
+        "mixed_vertical_datums": any(
+            record.get('mixed') for record in vertical_records),
         "grid_method": grid_method
     }
 
@@ -2022,6 +2024,31 @@ def tile_exists_in_s3(key):
         return False
 
 
+def _tile_metadata_allows_shared_publication(tile_data):
+    """Return whether a tile's metadata permits canonical shared caching.
+
+    A source that mixes vertical datums inside one dataset can only use one
+    representative CRS for all its points. Such tiles are diagnostic renders,
+    not canonical output, so their EXIF carries a mixed-datum marker and the
+    handler withholds them from S3 and the CDN. Test doubles and legacy cached
+    tiles without readable EXIF retain the normal publication path.
+    """
+    try:
+        exif = piexif.load(tile_data)
+        comment = exif.get("Exif", {}).get(
+            piexif.ExifIFD.UserComment, b"")
+        if not isinstance(comment, (bytes, bytearray)):
+            return True
+        prefix = b"UNICODE\0"
+        if comment.startswith(prefix):
+            text = bytes(comment[len(prefix):]).decode("utf-16-be")
+        else:
+            text = bytes(comment).decode("utf-8", errors="replace")
+    except Exception:
+        return True
+    return "- Mixed vertical datums:" not in text
+
+
 def _publication_catalog_is_current(tile_logger):
     """Return whether the loaded catalog still matches S3 before publishing.
 
@@ -2201,11 +2228,13 @@ def lambda_handler(event, context):
                 }
 
         # Save tile to S3 for future requests only when this worker's catalog
-        # is the shared accepted catalog; otherwise workers with different
-        # unaccepted rebuilds could overwrite the same canonical tile.
+        # is the shared accepted catalog and the tile does not represent a
+        # dataset with mixed vertical datums under one approximate CRS.
         tile_key = f"{grid_method}/{zoom}/{x}/{y}.jpg"
+        publication_allowed = _tile_metadata_allows_shared_publication(
+            tile_data)
         published = False
-        if VERTICAL_INDEX_ACCEPTED:
+        if VERTICAL_INDEX_ACCEPTED and publication_allowed:
             published = save_tile_to_s3(tile_data, tile_key)
             if published is False:
                 logger.warning(
@@ -2214,6 +2243,11 @@ def lambda_handler(event, context):
             else:
                 published = True
                 logger.info(f"Lambda: Saved tile {tile_key} to S3")
+        elif VERTICAL_INDEX_ACCEPTED:
+            logger.warning(
+                "Tile uses a source with mixed vertical datums under one "
+                f"representative CRS; withholding shared tile publication "
+                f"for {tile_key}")
         else:
             logger.warning(
                 "Vertical index was not accepted by S3; withholding shared "
@@ -2251,7 +2285,7 @@ def lambda_handler(event, context):
 
 
 def _format_metadata_comment(metadata):
-    """Build the EXIF UserComment text for a published tile."""
+    """Build the EXIF UserComment text for a tile."""
     sources = metadata["sources"]
     n_datasets = len(sources)
 
@@ -2280,6 +2314,10 @@ def _format_metadata_comment(metadata):
     lines.append(f"- Avg Density: {metadata['density_pts_m2']} pts/m2")
     vertical_epsg = metadata.get("vertical_epsg", DEFAULT_VERTICAL_EPSG)
     lines.append(f"- Vertical CRS: EPSG:{vertical_epsg}")
+    if metadata.get("mixed_vertical_datums"):
+        lines.append(
+            "- Mixed vertical datums: one representative datum applied; "
+            "not canonical")
     # Format elevation statistics with consistent sign display
     # All values can be positive or negative (relative to sea level)
     zmin_str = f"{zmin:+.0f}m" if zmin >= 0 else f"{zmin:.0f}m"
