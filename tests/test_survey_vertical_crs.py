@@ -133,6 +133,42 @@ def test_survey_dataset_reports_mixed_distinct_unresolved_authorities(
     assert record["mixed"] is True
 
 
+def test_survey_dataset_prefers_recognized_datum_for_representative_wkt(
+        monkeypatch):
+    """Representative fields come from a recognized datum before OTHER."""
+    unknown = (
+        'VERT_CS["Unknown",VERT_DATUM["Unknown",5101,'
+        'AUTHORITY["EPSG","5101"]]]'
+    )
+    ngvd29 = 'VERT_CS["NGVD29 height",VERT_DATUM["NGVD29",5102]]'
+
+    def fake_get(url, timeout=None):
+        if "list-type=2" in url:
+            return FakeResponse(
+                text="<ListBucketResult><Key>foo/ept-sources/0.json"
+                     "</Key></ListBucketResult>")
+        return FakeResponse(payload={
+            "layers": {
+                "0": {
+                    "readers.las": {"comp_spatialreference": unknown},
+                },
+                "1": {
+                    "readers.las": {"comp_spatialreference": ngvd29},
+                },
+            }
+        })
+
+    monkeypatch.setattr(svc.S, "get", fake_get)
+
+    row = svc.survey_dataset("foo")
+
+    assert row["status"] == "ok"
+    assert row["wkt"] == ngvd29
+    assert row["vert_datum"] == "NGVD29"
+    assert row["vertical_classes"] == ["NGVD29", "OTHER:epsg5101"]
+    assert row["vertical_class"].startswith("MIXED:")
+
+
 def test_survey_dataset_collects_all_paginated_metadata_chunks(monkeypatch):
     """Classes come from every metadata chunk, including later listing pages."""
     calls = []

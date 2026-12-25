@@ -161,10 +161,15 @@ def survey_dataset(name, dataset_id=None, count=None, timeout=TIMEOUT,
         out["n_entries"] = len(wkts)
         out["vertical_classes"] = classes
         out["vertical_class"] = classes[0] if len(classes) == 1 else "MIXED:" + ",".join(classes)
-        representative = next(
-            (wkt for wkt in wkts
-             if classify(wkt) not in ("NO_WKT", "NO_VERTICAL")),
-            wkts[0] if wkts else "")
+        def representative_rank(wkt):
+            vertical_class = classify(wkt)
+            if vertical_class in KNOWN_FAMILIES or vertical_class == "ELLIPSOIDAL":
+                return 0
+            if vertical_class not in ("NO_WKT", "NO_VERTICAL"):
+                return 1
+            return 2
+
+        representative = min(wkts, key=representative_rank, default="")
         out["wkt"] = representative
         compd = COMPD.search(out["wkt"])
         out["compound_name"] = compd.group(1) if compd else ""
