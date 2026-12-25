@@ -1276,6 +1276,70 @@ def test_lambda_vertical_index_survey_failure_is_fatal(generator, monkeypatch):
     assert fake.put_calls == []
 
 
+def test_lambda_vertical_index_unverified_survey_row_is_fatal(
+        generator, monkeypatch):
+    """Successful retrieval without usable datum fails without a known baseline."""
+    import survey_vertical_crs
+
+    fake = FakeS3(get_error=OSError("404"))
+    monkeypatch.setattr(generator, "s3", fake)
+    row = {
+        "name": "dataset-a",
+        "status": "ok",
+        "vert_datum_epsg": "",
+        "vertical_name": "",
+        "vert_datum": "",
+        "wkt": "",
+        "vertical_classes": ["NO_WKT"],
+    }
+    monkeypatch.setattr(
+        "survey_vertical_crs.survey_names",
+        lambda names, workers=16, timeout=None: [dict(row, name=name)
+                                                 for name in names],
+    )
+
+    with pytest.raises(
+            RuntimeError,
+            match="did not verify a datum.*dataset-a.*unverified datum"):
+        generator._load_lambda_vertical_index(["dataset-a"])
+    assert fake.put_calls == []
+    assert generator.VERTICAL_INDEX_ACCEPTED is False
+
+
+def test_lambda_vertical_index_unverified_row_does_not_use_assumed_baseline(
+        generator, monkeypatch):
+    """An assumed baseline is not an established datum for an unverified row."""
+    import survey_vertical_crs
+
+    assumed = {"datasets": {"dataset-a": vertical_record(
+        kind="unknown", src_epsg=5703, assume=True,
+        note="datum unknown")}}
+    fake = FakeS3(
+        body=json.dumps(assumed).encode(), age=timedelta(hours=25))
+    monkeypatch.setattr(generator, "s3", fake)
+    row = {
+        "name": "dataset-a",
+        "status": "ok",
+        "vert_datum_epsg": "",
+        "vertical_name": "",
+        "vert_datum": "",
+        "wkt": "",
+        "vertical_classes": [],
+    }
+    monkeypatch.setattr(
+        "survey_vertical_crs.survey_names",
+        lambda names, workers=16, timeout=None: [dict(row, name=name)
+                                                 for name in names],
+    )
+
+    with pytest.raises(
+            RuntimeError,
+            match="did not verify a datum.*dataset-a.*unverified datum"):
+        generator._load_lambda_vertical_index(["dataset-a"])
+    assert fake.put_calls == []
+    assert generator.VERTICAL_INDEX_ACCEPTED is False
+
+
 def test_lambda_vertical_index_failed_survey_row_is_fatal(
         generator, monkeypatch):
     """A non-ok survey row fails startup instead of caching an assumed datum."""

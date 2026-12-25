@@ -461,7 +461,7 @@ def _load_lambda_vertical_index(names):
                 combined[name] = record
         existing = combined
 
-    from build_vertical_index import build_index
+    from build_vertical_index import build_index, classify
     from survey_vertical_crs import survey_names
 
     timeout = _vertical_index_survey_timeout()
@@ -469,7 +469,32 @@ def _load_lambda_vertical_index(names):
         "Surveying 3DEP datasets for vertical CRS (deadline %.0fs)...",
         timeout)
     rows = survey_names(list(names), workers=16, timeout=timeout)
+    # A successful metadata download is not by itself a verified datum:
+    # classify() marks rows that lack usable vertical evidence as assumed.
+    # Preserve an established non-assumed baseline for such a row, but never
+    # mint or upload a fresh NAVD88 assumption during automatic rebuild.
     failed = [row for row in rows if row.get('status') != 'ok']
+    unverified = [
+        row for row in rows
+        if row.get('status') == 'ok' and classify(row)['assume']
+    ]
+    unverified_without_known = [
+        row for row in unverified
+        if not (row.get('name') in existing
+                and not existing[row['name']].get('assume'))
+    ]
+    if unverified_without_known:
+        shown = unverified_without_known[:5]
+        details = "; ".join(
+            f"{row.get('name')}: unverified datum "
+            f"({classify(row)['note']})"
+            for row in shown)
+        if len(unverified_without_known) > len(shown):
+            details += f"; and {len(unverified_without_known) - len(shown)} more"
+        raise RuntimeError(
+            "Vertical CRS survey did not verify a datum and no known "
+            f"baseline exists for {len(unverified_without_known)} dataset(s): "
+            f"{details}")
     if failed:
         shown = failed[:5]
         details = "; ".join(
