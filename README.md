@@ -43,9 +43,10 @@ Invoke-WebRequest -OutFile "$env:USERPROFILE\.aws-lambda-rie\aws-lambda-rie" htt
 
 #### Step 2: Build and test
 
-```bash
+```powershell
+$env:S3_BUCKET_NAME = "your-test-bucket"
 docker build -t lidar-tile-generator .
-docker run -d -v "$env:USERPROFILE\.aws-lambda-rie:/aws-lambda" -v "$env:USERPROFILE\.aws:/root/.aws" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie lidar-tile-generator conda run -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler
+docker run -d -v "$env:USERPROFILE\.aws-lambda-rie:/aws-lambda" -v "$env:USERPROFILE\.aws:/root/.aws" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie -e AWS_LAMBDA_FUNCTION_NAME=test -e S3_BUCKET_NAME="$env:S3_BUCKET_NAME" lidar-tile-generator conda run -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler
 python test_lambda_local.py
 ```
 
