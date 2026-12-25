@@ -60,8 +60,18 @@ Invalid tile URL handling (CloudFront Function) is configured in **Step 6**.
 
    1. **Fence all production writers first** (stop old workers or route traffic away) before taking the comparison snapshot. With a routine refresh unable to land, no new S3 mapping can appear between review and promotion.
    2. While fenced, capture the current accepted catalog and its ETag, then seed the builder's local output with that catalog so records it preserves are retained: `ETAG=$(aws s3api head-object --bucket <bucket> --key cache/vertical_index.json --query ETag --output text)` and `aws s3api get-object --bucket <bucket> --key cache/vertical_index.json vertical_index.json`. If the bundled snapshot has known records absent from S3, seed their union too (the builder preserves every known record present in its local output file).
-   3. Run `python survey_vertical_crs.py --out vcrs_survey.jsonl` and `python build_vertical_index.py vcrs_survey.jsonl --out vertical_index.json`. The builder preserves known mappings in that output file and fills the failed dataset from survey results.
-   4. Reconcile the **full** candidate against the fenced S3 catalog, not only the dataset being repaired: every known (`assume: false`) S3 record must retain its datum, and every previously failed/assumed dataset must now be verified with `assume: false`. Do not promote a candidate that regresses another dataset to `assume: true` or changes its datum without evidence.
+   3. Capture the runtime dataset inventory, which can differ from a local `resources.geojson`: download the cached inventory the workers use (`aws s3api get-object --bucket <bucket> --key cache/resources.geojson runtime_resources.geojson`), or copy `/tmp/resources.geojson` from a fenced worker; if no cache exists, use the runtime's upstream boundaries URL. Run `python survey_vertical_crs.py --geojson runtime_resources.geojson --out vcrs_survey.jsonl` and `python build_vertical_index.py vcrs_survey.jsonl --out vertical_index.json`. The builder preserves known mappings in the output file and fills the repaired dataset from survey results.
+   4. Verify the candidate covers every name in the runtime inventory and reconcile the **full** candidate against the fenced S3 catalog, not only the dataset being repaired: every known (`assume: false`) S3 record must retain its datum, and every previously failed/assumed runtime dataset must now be verified with `assume: false`. For example, check coverage before promotion:
+      ```python
+      import json
+      runtime = json.load(open("runtime_resources.geojson"))
+      required = {f["properties"]["name"] for f in runtime["features"]}
+      datasets = json.load(open("vertical_index.json"))["datasets"]
+      missing = sorted(required - datasets.keys())
+      if missing:
+          raise SystemExit(f"candidate misses runtime datasets: {missing}")
+      ```
+      Do not promote a candidate that misses a runtime dataset, regresses another dataset to `assume: true`, or changes its datum without evidence.
    5. Upload the reconciled candidate conditionally so it can replace only the object reviewed: `aws s3api put-object --bucket <bucket> --key cache/vertical_index.json --body vertical_index.json --if-match "$ETAG"` (use `--if-none-match "*"` if no catalog existed when fenced). If the condition fails, keep writers fenced, re-read the catalog and ETag, redo the reconciliation against the new object, and retry; never fall back to an unconditional overwrite.
    6. Read the promoted object back (`aws s3api get-object --bucket <bucket> --key cache/vertical_index.json promoted_vertical_index.json`), compare its bytes/contents with the reviewed candidate, and check `aws s3api head-object` reports a recent `LastModified`. Replace warm workers, confirm they accepted the catalog, and only then resume traffic and writes.
 
