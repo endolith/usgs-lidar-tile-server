@@ -4,6 +4,8 @@ import argparse
 import io
 import logging
 import os
+import threading
+import time
 
 # lidar_tile_generator builds an S3 client at import time and requires
 # SERVER_VERSION when embedding EXIF metadata. Default both before importing it
@@ -31,6 +33,12 @@ LOCAL_ERROR_HEADERS = {**ERROR_HEADERS, 'Cache-Control': 'no-store'}
 # Keep in sync with the grid methods exercised by lidar_tile_generator's CLI.
 SUPPORTED_GRID_METHODS = frozenset(
     {'min', 'max', 'mean', 'idw', 'count', 'stdev'})
+
+# iD Editor retries a tile that errored almost immediately; remember failures
+# briefly so repeated requests fail fast instead of re-running the pipeline.
+FAILURE_CACHE_SECONDS = 60
+_failures = {}
+_failures_lock = threading.Lock()
 
 
 def send_static_file(filename):
@@ -60,8 +68,28 @@ def serve_tile(grid_method, zoom, x, y):
             headers=LOCAL_ERROR_HEADERS,
         )
 
-    tile_data, content_type, status_code = generate_tile(
-        grid_method, zoom, x, y)
+    key = (grid_method, zoom, x, y)
+    now = time.monotonic()
+    with _failures_lock:
+        if _failures.get(key, 0) > now:
+            return Response(
+                "Internal server error.",
+                status=500,
+                mimetype='text/plain',
+                headers=LOCAL_ERROR_HEADERS,
+            )
+    try:
+        tile_data, content_type, status_code = generate_tile(
+            grid_method, zoom, x, y)
+    except Exception:
+        failed_at = time.monotonic()
+        with _failures_lock:
+            _failures[key] = failed_at + FAILURE_CACHE_SECONDS
+            if len(_failures) > 500:
+                for expired in [k for k, until in _failures.items()
+                                if until <= failed_at]:
+                    del _failures[expired]
+        raise
 
     if tile_data is None:
         if content_type == 'NO_DATA':
@@ -116,10 +144,10 @@ def main():
         parser.error('--cert and --key must be used together')
 
     ssl_context = (args.cert, args.key) if args.cert else None
-    # The generator publishes cached JPEGs non-atomically, so threaded Flask
-    # requests could serve a partially written image to another request.
+    # Threaded Flask serves cached tiles immediately while another request
+    # generates a tile, as the original local server did.
     app.run(host=args.host, port=args.port, ssl_context=ssl_context,
-            threaded=False)
+            threaded=True)
 
 
 if __name__ == '__main__':
