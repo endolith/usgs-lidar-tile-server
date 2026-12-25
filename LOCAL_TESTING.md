@@ -145,10 +145,11 @@ docker run -d -v "$env:USERPROFILE\.aws-lambda-rie:/aws-lambda" -p 9000:8080 --e
 - Use a dedicated test bucket via `S3_BUCKET_NAME` rather than pointing a local smoke run at the production tile bucket
 - Set `AWS_LAMBDA_FUNCTION_NAME=test` (as shown) so RIE runs the same Lambda catalog initialization path as deployed, including the S3 catalog ETag used to fence publication; do not rely on RIE injecting it
 - Test identities must be denied writes to production tile keys as well as `cache/vertical_index.json`; a local run that can write a candidate JPEG to live keys cannot undo it by stopping the container
+- The verifier deletes each positive case's expected object before invoking Lambda to prove a fresh write, so the dedicated test bucket policy must allow `s3:DeleteObject` as well as read access
 
 #### Step 4: Test the Lambda function
 
-Before running the verifier on the host, set `S3_BUCKET_NAME` in the host shell to the same dedicated test bucket used in Step 3, and configure host AWS credentials that can read that bucket (the verifier runs on the host, outside the container):
+Before running the verifier on the host, set `S3_BUCKET_NAME` in the host shell to the same dedicated test bucket used in Step 3, and configure host AWS credentials that can read and delete objects in that bucket (the verifier runs on the host, outside the container):
 
 ```powershell
 $env:S3_BUCKET_NAME="your-test-bucket"
@@ -160,7 +161,7 @@ python test_lambda_local.py
 
 This tests the **exact same Lambda function** that will run on AWS, using the Runtime Interface Emulator.
 
-**Note**: AWS credentials are passed into the container for S3 access. The function generates tiles and saves them to the configured `S3_BUCKET_NAME` bucket for caching. `test_lambda_local.py` refuses to run when `S3_BUCKET_NAME` is unset in the host environment, rather than defaulting to the production bucket. Each positive tile case must return HTTP 200 with a base64 JPEG, be cacheable (`Cache-Control` is not `no-store`), and read back from the newly written `{method}/{zoom}/{x}/{y}.jpg` object in that same test bucket with bytes matching the decoded response. The no-data case must return a `302` redirect to `no_data.jpg`. A `no-store` response or a `500`/redirect in place of a positive JPEG counts as a failure rather than a completed publish, and `test_lambda_local.py` exits nonzero so `test_lambda.bat` also reports failure instead of printing completion.
+**Note**: AWS credentials are passed into the container for S3 access. The function generates tiles and saves them to the configured `S3_BUCKET_NAME` bucket for caching. `test_lambda_local.py` refuses to run when `S3_BUCKET_NAME` is unset in the host environment, rather than defaulting to the production bucket. For each positive case, the verifier first deletes the expected `{method}/{zoom}/{x}/{y}.jpg` object from that same test bucket (requiring `s3:DeleteObject`), then requires Lambda to return HTTP 200 with a base64 JPEG, be cacheable (`Cache-Control` is not `no-store`), and recreate the object with bytes matching the decoded response. The no-data case must return a `302` redirect to `no_data.jpg`. A missing or stale object, a `no-store` response, or a `500`/redirect in place of a positive JPEG counts as a failure rather than a completed publish, and `test_lambda_local.py` exits nonzero so `test_lambda.bat` also reports failure instead of printing completion.
 
 ### Interactive Shell for Debugging
 
@@ -307,7 +308,7 @@ conda run --no-capture-output -n lidar python -m awslambdaric lidar_tile_generat
 
 (the `--no-capture-output` flag) the logs stream directly to the AWS Lambda Runtime Interface Emulator and end up in `docker logs`.
 
-The supplied `test_lambda.bat` requires `S3_BUCKET_NAME` before stopping or starting any container, aborts on Docker build/launch failures, launches the exact image ID built for the run, forwards that test bucket into the container, propagates verifier failures, and shows container logs so you can review timing and any other diagnostic information.
+The supplied `test_lambda.bat` requires `S3_BUCKET_NAME` before stopping or starting any container, aborts on Docker build/launch failures, launches the exact image ID built for the run, forwards that test bucket into the container, runs the verifier (which deletes each expected test key before invoking Lambda and requires the recreated object), propagates verifier failures, and shows container logs so you can review timing and any other diagnostic information.
 
 If you want real-time streaming logs instead, start the container interactively:
 

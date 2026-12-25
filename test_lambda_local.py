@@ -14,6 +14,15 @@ import requests
 BUCKET_NAME = os.environ.get('S3_BUCKET_NAME')
 
 
+def expected_tile_key(event):
+    """Return the S3 key this event should generate."""
+    params = event["pathParameters"]
+    return (
+        f"{params['grid_method']}/{params['zoom']}/{params['x']}/"
+        f"{params['y'].rsplit('.', 1)[0]}.jpg"
+    )
+
+
 def verify_published_tile(result, event, bucket_name):
     """Require a cacheable response and a matching newly written S3 object."""
     if not bucket_name:
@@ -28,12 +37,7 @@ def verify_published_tile(result, event, bucket_name):
         raise RuntimeError(
             "Tile rendered but publication was withheld "
             f"(Cache-Control: {cache_control})")
-    params = event["pathParameters"]
-    method = params["grid_method"]
-    zoom = params["zoom"]
-    x = params["x"]
-    y = params["y"].rsplit(".", 1)[0]
-    key = f"{method}/{zoom}/{x}/{y}.jpg"
+    key = expected_tile_key(event)
     stored = boto3.client("s3").get_object(
         Bucket=bucket_name, Key=key)["Body"].read()
     return key, stored
@@ -90,6 +94,7 @@ def test_lambda_local():
     })
 
     failures = []
+    s3_client = boto3.client("s3")
     for test_case in test_events:
         test_name = test_case["name"]
         test_event = test_case["event"]
@@ -100,6 +105,11 @@ def test_lambda_local():
         print(f"Event: {json.dumps(test_event, indent=2)}")
 
         try:
+            if test_case["expected"] == "jpeg":
+                key = expected_tile_key(test_event)
+                s3_client.delete_object(Bucket=BUCKET_NAME, Key=key)
+                print(f"Deleted prior test object s3://{BUCKET_NAME}/{key}")
+
             # Send request to local Lambda endpoint
             response = requests.post(
                 "http://localhost:9000/2015-03-31/functions/function/invocations",
@@ -162,7 +172,7 @@ def test_lambda_local():
             failures.append(test_name)
             print("❌ Could not connect to Lambda function")
             print("Make sure the Lambda container is running with:")
-            print("docker run -d -v \"$env:USERPROFILE\\.aws-lambda-rie:/aws-lambda\" -v \"$env:USERPROFILE\\.aws:/root/.aws\" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie lidar-tile-generator conda run -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler")
+            print("docker run -d -v \"$env:USERPROFILE\\.aws-lambda-rie:/aws-lambda\" -v \"$env:USERPROFILE\\.aws:/root/.aws\" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie -e AWS_ACCESS_KEY_ID=your_access_key_id -e AWS_SECRET_ACCESS_KEY=your_secret_access_key -e AWS_DEFAULT_REGION=us-east-2 -e CLOUDFRONT_DOMAIN=your-cloudfront-domain.cloudfront.net -e AWS_LAMBDA_FUNCTION_NAME=test -e S3_BUCKET_NAME=your-test-bucket lidar-tile-generator conda run -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler")
         except Exception as e:
             failures.append(test_name)
             print(f"❌ Error testing Lambda function: {e}")
