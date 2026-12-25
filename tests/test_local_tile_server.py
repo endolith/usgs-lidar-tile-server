@@ -90,7 +90,7 @@ def test_root_serves_index_and_its_static_assets(generator):
         assert image.headers["Cache-Control"] == "no-store"
 
 
-def test_local_server_disables_threading(generator, monkeypatch):
+def test_local_server_enables_threaded_requests(generator, monkeypatch):
     import local_tile_server
 
     captured = {}
@@ -101,4 +101,29 @@ def test_local_server_disables_threading(generator, monkeypatch):
 
     local_tile_server.main()
 
-    assert captured["threaded"] is False
+    assert captured["threaded"] is True
+
+
+def test_failed_tile_is_cached_briefly_before_retry(generator, monkeypatch):
+    import local_tile_server
+
+    calls = []
+
+    def fail_generation(*args, **kwargs):
+        calls.append(args)
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(local_tile_server, "generate_tile", fail_generation)
+    local_tile_server._failures.clear()
+    now = [1000.0]
+    monkeypatch.setattr(local_tile_server.time, "monotonic", lambda: now[0])
+    client = local_tile_server.app.test_client()
+
+    assert client.get("/min/18/2/2.jpg").status_code == 500
+    assert client.get("/min/18/2/2.jpg").status_code == 500
+    assert len(calls) == 1
+
+    now[0] += local_tile_server.FAILURE_CACHE_SECONDS + 1
+    assert client.get("/min/18/2/2.jpg").status_code == 500
+    assert len(calls) == 2
+    local_tile_server._failures.clear()
