@@ -1,5 +1,6 @@
 import os
 import pickle
+import shutil
 import sys
 import tempfile
 from pathlib import Path
@@ -7,6 +8,18 @@ from pathlib import Path
 import geopandas as gpd
 import pytest
 from shapely.geometry import box
+
+
+def find_proj_db(data_dir):
+    """Return proj.db from the first existing directory in a PROJ data path."""
+    for directory in data_dir.split(os.pathsep):
+        if not directory:
+            continue
+        candidate = Path(directory) / "proj.db"
+        if candidate.is_file():
+            return candidate
+    raise FileNotFoundError(
+        f"proj.db not found in PROJ data path: {data_dir}")
 
 
 @pytest.fixture(scope="session")
@@ -25,12 +38,26 @@ def generator():
     workdir_path = Path(workdir.name)
     old_cwd = os.getcwd()
 
+    # Startup checks that every PROJ grid needed for vertical datum conversion
+    # exists. The mock tests do not run PROJ conversions, so empty placeholders
+    # satisfy the check without downloading the ~110 MB grids.
+    proj_data = workdir_path / "proj"
+    proj_data.mkdir()
+    import pyproj.datadir
+    shutil.copyfile(
+        find_proj_db(pyproj.datadir.get_data_dir()), proj_data / "proj.db"
+    )
+    from download_proj_grids import PROJ_GRIDS
+    for grid_name in PROJ_GRIDS:
+        (proj_data / grid_name).touch()
+
     env_defaults = {
         "AWS_DEFAULT_REGION": "us-east-2",
         "AWS_ACCESS_KEY_ID": "test",
         "AWS_SECRET_ACCESS_KEY": "test",
         "AWS_EC2_METADATA_DISABLED": "true",
         "MPLCONFIGDIR": str(workdir_path / "mplconfig"),
+        "PROJ_DATA": str(proj_data),
         "SERVER_VERSION": "test",
     }
     missing = object()

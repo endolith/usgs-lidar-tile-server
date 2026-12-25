@@ -43,11 +43,17 @@ Invoke-WebRequest -OutFile "$env:USERPROFILE\.aws-lambda-rie\aws-lambda-rie" htt
 
 #### Step 2: Build and test
 
-```bash
+```powershell
+$env:S3_BUCKET_NAME = "your-test-bucket"
+$env:AWS_ACCESS_KEY_ID = "your_access_key_id"
+$env:AWS_SECRET_ACCESS_KEY = "your_secret_access_key"
+# For temporary credentials, also set $env:AWS_SESSION_TOKEN.
 docker build -t lidar-tile-generator .
-docker run -d -v "$env:USERPROFILE\.aws-lambda-rie:/aws-lambda" -v "$env:USERPROFILE\.aws:/root/.aws" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie lidar-tile-generator conda run -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler
+docker run -d -v "$env:USERPROFILE\.aws-lambda-rie:/aws-lambda" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_SESSION_TOKEN -e AWS_DEFAULT_REGION=us-east-2 -e CLOUDFRONT_DOMAIN=your-cloudfront-domain.cloudfront.net -e AWS_LAMBDA_FUNCTION_NAME=test -e S3_BUCKET_NAME="$env:S3_BUCKET_NAME" lidar-tile-generator conda run -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler
 python test_lambda_local.py
 ```
+
+Lambda mode sets `HOME=/tmp`, so the container cannot read credentials mounted at `~/.aws`; pass them through the environment as shown (including `AWS_SESSION_TOKEN` when using temporary credentials).
 
 For detailed local testing instructions, see [LOCAL_TESTING.md](LOCAL_TESTING.md)
 
@@ -165,6 +171,10 @@ Tiles are generated in **EPSG:3857 (Web Mercator / Pseudo-Mercator)** projection
 ```text
 ├── lidar_tile_generator.py  # Main Lambda function
 ├── local_tile_server.py     # Local Flask server for live iD testing
+├── vertical_index.json       # Vertical datum/unit of every 3DEP dataset (local)
+├── build_vertical_index.py   # Builds a vertical index from a survey
+├── survey_vertical_crs.py    # Surveys EPT metadata for each dataset's datum
+├── download_proj_grids.py    # Fetches the PROJ geoid/VERTCON grid files
 ├── Dockerfile                # Container definition
 ├── docker-compose.yml        # Interactive shell setup
 ├── environment.yml           # Conda environment dependencies
@@ -180,7 +190,19 @@ Tiles are generated in **EPSG:3857 (Web Mercator / Pseudo-Mercator)** projection
 - `S3_BUCKET_NAME`: S3 bucket for tile caching
 - `CLOUDFRONT_DOMAIN`: CloudFront distribution domain for no-data tile redirects
 - `GDAL_DATA`: GDAL data path (set automatically in container)
-- `PROJ_LIB`: PROJ library path (set automatically in container)
+- `PROJ_LIB`: PROJ library path (set automatically in container); used as the grid search path only when `PROJ_DATA` is unset
+- `PROJ_DATA`: PROJ data directory containing `proj.db` and the height-conversion grids; usually the environment's `share/proj` directory. For a separate grid directory, copy `proj.db` into it as well. If you use a path-separated list, put a directory containing `proj.db` first. When nonempty it takes precedence over `PROJ_LIB`. Setting it to an empty value suppresses `PROJ_LIB`, and startup treats that as an unconfigured PROJ directory rather than falling back.
+- `VERTICAL_INDEX_SURVEY_TIMEOUT_SECONDS`: optional positive deadline in seconds for the cold-start EPT metadata survey (default `30`). Unfinished survey rows become failed rows so known-baseline fallback can run; invalid values fail startup.
+
+### Vertical Datums
+
+The 3DEP surveys measure heights from different zero points (NAVD88, NGVD29, local tidal datums, or the ellipsoid) and, in the original LAS files, sometimes in feet. The EPT point clouds this server reads always store the heights in metres, but the *datum* is still different from dataset to dataset.
+
+The vertical index records the datum of every 3DEP dataset. Local development reads the bundled `vertical_index.json`; in Lambda, cold initialization loads `cache/vertical_index.json` from S3 when it is less than 24 hours old. If the S3 copy is missing, stale, or invalid, Lambda surveys the EPT metadata for every loaded dataset within the overall `VERTICAL_INDEX_SURVEY_TIMEOUT_SECONDS` deadline (default 30 seconds; unfinished rows become failed rows so the known-baseline fallback below can still serve), rebuilds and validates the index, then uploads it to S3. Rebuilds combine the prior S3 catalog (even when stale) with the bundled index, keeping known S3 records authoritative and using known bundled records where S3 has no known mapping; a partial survey keeps existing records for omitted datasets; the builder replaces the catalog atomically so a failed write does not truncate it. Conditional uploads prevent an older worker from overwriting a catalog published while it was surveying; on a conditional conflict the worker reloads and validates the accepted S3 catalog if it is fresh, failing startup if it cannot be read, and withholds shared tile publication if the existing object is stale. Before writing a shared tile, a warm worker checks the S3 catalog ETag against the catalog it loaded; if another worker refreshed the catalog, it withholds that tile (generated under the old mapping) with `Cache-Control: no-store` and reloads the accepted catalog so later requests use it. After any upload failure, the worker reads S3 back and adopts the catalog it finds only when it is fresh and valid; otherwise it logs a warning and uses the in-memory rebuild. An S3 object that cannot be read or validated is left untouched while the local rebuild serves without publishing shared tiles; automatic refresh cannot repair that state, so an operator must fence workers and install a valid catalog (restore and verify a prior version if one exists, or remove the invalid object so a later cold start can survey and publish a replacement). Automatic rebuilds distinguish a successful metadata download from a verified datum: a metadata response with no usable vertical WKT is not treated as a successful survey result. Such an unverified row can preserve an established known (`assume: false`) baseline record, but it cannot mint a new assumed NAVD88 mapping or upload/accept a fresh catalog for a dataset without a known baseline; rebuilds treat only `assume: false` records as known baselines, so startup fails instead. Operators who need to recover an unverified runtime dataset must install a curated catalog using the deployment bootstrap procedure. Whenever startup serves a rebuilt catalog that S3 did not accept (the failed-survey fallback, an upload failure whose readback did not yield a fresh valid catalog, or an unreadable S3 object), the worker still answers requests but withholds saving canonical tiles to S3 and marks responses uncached, so it cannot publish renditions that differ from workers using the accepted catalog. Locally cached point clouds and rendered tiles record the fingerprint of the vertical index that produced them and are discarded before reuse when that identity is missing or differs, so a later accepted worker cannot publish a rendition generated from a different catalog. If an unverified point cloud cannot be removed, or preparing or refreshing the point-cloud cache fails, it is left unused while the DSM renders directly from EPT; a stale rendered tile is never served and is rebuilt before replacement. Failed survey rows never publish a degraded catalog: if the existing baseline has known mappings for those datasets, a catalog rebuilt from successful rows and that baseline is served without refreshing S3, otherwise startup fails. Warm Lambda invocations reuse the in-memory index for tile generation but verify its S3 catalog ETag at shared-tile publication time; an unverifiable or changed catalog fences publication until the accepted catalog is reloaded. The survey reads each dataset's EPT metadata rather than the USGS WESM or NOAA USIEI inventories, because those describe projects and sometimes disagree with the per-file vertical CRS. The bundled `vertical_index.json` is a snapshot: when USGS adds datasets or changes a dataset's datum metadata, regenerate it with `build_vertical_index.py` (and rebuild the Docker image if you use one). Datasets missing from the snapshot are assumed to be NAVD88 metres and are logged per tile.
+
+Before building a tile, the generator converts every source in that tile to a single datum: NAVD88 metres (`EPSG:5703`) on the US mainland and Alaska, or the local tidal datum in US territories (for example NMVD03 for the Northern Marianas). This removes the constant offset between surveys measured from different datums, reducing datum-related steps and spikes where overlapping surveys meet (issue #63). Each dataset uses one representative datum, though: when a single dataset mixes datums across its files, points measured in a different datum get no separate correction and a seam can remain. If one source has no real (non-ballpark) vertical transformation to the tile's target datum, such as a dataset labeled NAVD88 in a Puerto Rico tile targeting PRVD02, the generator skips that source with a per-tile warning and renders the remaining sources. If no source can convert to a territorial datum, the generator retries in NAVD88 metres (`EPSG:5703`) and renders the sources that can convert there; generation fails if no source can convert to that fallback either.
+
+The conversion uses PROJ geoid, EGM2008 and VERTCON grid models. Those grids are downloaded at image build time by `download_proj_grids.py` (about 110 MB) and **must** be present at runtime alongside PROJ's `proj.db`; the image places them in the environment's `share/proj` directory. If a grid is missing PROJ silently leaves the height unchanged, so startup fails with an error when `proj.db` or any required grid file is absent from the resolved PROJ directories. An explicitly empty `PROJ_DATA` is treated as no configured grid directory (PROJ ignores `PROJ_LIB` when `PROJ_DATA` is set) and fails the same way. Only when neither variable is set and pyproj raises while finding its default data directory does the check log a warning and continue; per-tile warnings also identify datasets whose datum is assumed rather than looked up.
 
 ### Lambda Settings
 
