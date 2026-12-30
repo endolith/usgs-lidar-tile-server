@@ -413,7 +413,8 @@
         // Add a base map layer (CARTO Positron basemap)
         L.tileLayer('https://basemaps.cartocdn.com/rastertiles/light_all/{z}/{x}/{y}.png?key=cb1_5o78_1_1bcce4cd985a7ca4e9d2c330', {
             attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors © <a href="https://carto.com/attributions">CARTO</a>',
-            maxZoom: 19
+            maxZoom: 22,
+            maxNativeZoom: 19
         }).addTo(map);
 
         // Create LIDAR tile layer (start with min as default)
@@ -429,19 +430,18 @@
 
         // Function to switch between layers
         function switchLayer(method) {
-            // Remove current layer
-            map.removeLayer(currentLayer);
-
-            // Create new layer
-            currentLayer = L.tileLayer('https://dwd5050r2ul4y.cloudfront.net/' + method + '/{z}/{x}/{y}.jpg', {
+            // Create the replacement and add it before removing the old layer.
+            // Otherwise the basemap's zoom limit can lower the map below zoom 19
+            // while no LIDAR layer is present.
+            var newLayer = L.tileLayer('https://dwd5050r2ul4y.cloudfront.net/' + method + '/{z}/{x}/{y}.jpg', {
                 attribution: 'LIDAR Data: USGS 3DEP',
                 maxZoom: 22,
                 minZoom: 0,
                 opacity: 0.8
             });
-
-            // Add new layer
-            currentLayer.addTo(map);
+            newLayer.addTo(map);
+            map.removeLayer(currentLayer);
+            currentLayer = newLayer;
 
             // Update button states
             document.querySelectorAll('.map-controls button').forEach(btn => {
@@ -480,8 +480,9 @@
             var lng = e.latlng.lng;
             var zoom = map.getZoom();
 
-            // Convert to tile coordinates
-            var x = Math.floor((lng + 180) / 360 * Math.pow(2, zoom));
+            // Convert to tile coordinates, wrapping X for repeated world copies.
+            var tileCount = Math.pow(2, zoom);
+            var x = ((Math.floor((lng + 180) / 360 * tileCount) % tileCount) + tileCount) % tileCount;
             var y = Math.floor((1 - Math.log(Math.tan(lat * Math.PI / 180) + 1 / Math.cos(lat * Math.PI / 180)) / Math.PI) / 2 * Math.pow(2, zoom));
 
             L.popup()
