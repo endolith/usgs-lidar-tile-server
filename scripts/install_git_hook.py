@@ -731,6 +731,59 @@ def _stage_files(files):
     return staged
 
 
+def _trees_overlap(first, second):
+    first = first.resolve()
+    second = second.resolve()
+    for parent, child in ((first, second), (second, first)):
+        try:
+            child.relative_to(parent)
+        except ValueError:
+            continue
+        return True
+    return False
+
+
+def _mirror_link_target(source_link, mirror_root):
+    raw = os.readlink(source_link)
+    if os.path.isabs(raw):
+        return raw
+    link_dir = os.path.abspath(os.fspath(source_link.parent))
+    target = Path(os.path.abspath(os.path.join(link_dir, raw)))
+    root = Path(os.path.abspath(os.fspath(mirror_root)))
+    try:
+        target.relative_to(root)
+    except ValueError:
+        return str(target)
+    return raw
+
+
+def _copy_symlink(source_link, destination_link, mirror_root):
+    os.symlink(
+        _mirror_link_target(source_link, mirror_root),
+        destination_link,
+        target_is_directory=source_link.is_dir(),
+    )
+
+
+def _copy_mirror_tree(source, destination, mirror_root):
+    destination.mkdir(exist_ok=True)
+    with os.scandir(source) as entries:
+        for entry in entries:
+            source_entry = Path(entry.path)
+            destination_entry = destination / entry.name
+            if source_entry.is_symlink():
+                _copy_symlink(source_entry, destination_entry, mirror_root)
+            elif source_entry.is_dir():
+                _copy_mirror_tree(
+                    source_entry, destination_entry, mirror_root
+                )
+            else:
+                shutil.copy2(
+                    source_entry, destination_entry, follow_symlinks=False
+                )
+    shutil.copystat(source, destination)
+
+
 def _stage_mirrors(prior_dir, names, install_dir):
     staged = []
     try:
@@ -739,6 +792,15 @@ def _stage_mirrors(prior_dir, names, install_dir):
             if not source.exists() and not source.is_symlink():
                 raise RuntimeError(
                     f"prior hooks helper disappeared while staging: {source}"
+                )
+            if (
+                source.is_dir()
+                and not source.is_symlink()
+                and _trees_overlap(source, install_dir)
+            ):
+                raise RuntimeError(
+                    f"cannot mirror {source}: {install_dir} overlaps the "
+                    "source tree"
                 )
             if not _is_windows():
                 fd, temp_name = tempfile.mkstemp(
@@ -759,10 +821,7 @@ def _stage_mirrors(prior_dir, names, install_dir):
                     prefix=".mirror-", dir=str(install_dir)
                 ))
                 try:
-                    shutil.copytree(
-                        str(source), str(temp), symlinks=True,
-                        dirs_exist_ok=True,
-                    )
+                    _copy_mirror_tree(source, temp, prior_dir)
                 except BaseException:
                     _discard_path(temp)
                     raise
@@ -776,9 +835,12 @@ def _stage_mirrors(prior_dir, names, install_dir):
                     # copy2 must create a symlink at this path, so the mkstemp
                     # placeholder cannot remain.
                     temp.unlink()
-                    shutil.copy2(
-                        str(source), str(temp), follow_symlinks=False
-                    )
+                    if source.is_symlink():
+                        _copy_symlink(source, temp, prior_dir)
+                    else:
+                        shutil.copy2(
+                            str(source), str(temp), follow_symlinks=False
+                        )
                 except BaseException:
                     _discard_path(temp)
                     raise
@@ -933,6 +995,14 @@ def _prepare_install(top, install_dir, state_dir, config_path):
         old_installed = set()
         old_mirrored = set()
 
+    for managed_dir in (install_dir, state_dir):
+        if _trees_overlap(previous_effective, managed_dir):
+            raise RuntimeError(
+                f"previous hooks directory {previous_effective} overlaps the "
+                f"managed directory {managed_dir}; move core.hooksPath outside "
+                "the managed directories and retry"
+            )
+
     scanner_source = Path(__file__).resolve().with_name(SCANNER_NAME)
     installer_source = Path(__file__).resolve()
     if not scanner_source.is_file():
@@ -1075,10 +1145,20 @@ def _sync_mirrors():
             _discard_staged(staged_mirrors)
 
 
+def _managed_directories(common):
+    state_path = common / STATE_DIR_NAME
+    if state_path.is_symlink():
+        raise RuntimeError(
+            f"installation state directory {state_path} is a symlink; "
+            "move it aside and reinstall so the installed synchronizer "
+            "can find the managed hooks directory"
+        )
+    return (common / INSTALL_DIR_NAME).resolve(), state_path.resolve()
+
+
 def install():
     top, common = _repo_paths()
-    install_dir = (common / INSTALL_DIR_NAME).resolve()
-    state_dir = (common / STATE_DIR_NAME).resolve()
+    install_dir, state_dir = _managed_directories(common)
     logical_config_path = _logical_local_config_path(common)
     with _operation_lock(common):
         prepared = _prepare_install(
@@ -1167,8 +1247,7 @@ def _install_locked(
 
 def restore():
     top, common = _repo_paths()
-    install_dir = (common / INSTALL_DIR_NAME).resolve()
-    state_dir = (common / STATE_DIR_NAME).resolve()
+    install_dir, state_dir = _managed_directories(common)
     with _operation_lock(common):
         with _git_config_lock(common) as config_lock:
             _restore_locked(top, install_dir, state_dir, config_lock, common)
@@ -1244,6 +1323,16 @@ def _restore_locked(top, install_dir, state_dir, config_lock, common):
                 f"{install_dir}; refusing to remove its hook files"
             )
         _remove_owned_files(install_dir, state_dir, metadata)
+        lingering_after_cleanup = _worktrees_selecting_directory(
+            top, install_dir
+        )
+        if lingering_after_cleanup:
+            worktree = lingering_after_cleanup[0][0]
+            raise RuntimeError(
+                f"core.hooksPath in worktree {worktree} still selects "
+                f"{install_dir} after restore cleanup; reinstall the hook "
+                "or restore that worktree's hooks configuration"
+            )
         _, after_cleanup = _configured_hooks_path()
         if (
             _selects_directory(_local_hooks_path(), top, install_dir)

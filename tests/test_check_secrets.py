@@ -70,10 +70,18 @@ def _diff(added_line):
     ],
 )
 def test_find_secrets_detects_underscore_adjacent_tokens(added_line):
+    """Word-boundary anchors must not miss credentials next to underscores.
+
+    Missing them would allow commits containing live tokens.
+    """
     assert list(check_secrets.find_secrets(_diff(added_line)))
 
 
 def test_placeholder_exemption_requires_an_exact_known_value():
+    """Substring exemptions could hide real credentials.
+
+    Only the exact known placeholder is exempt from credential scanning.
+    """
     assert not list(
         check_secrets.find_secrets(_diff("AKIAIOSFODNN7EXAMPLE"))
     )
@@ -86,6 +94,10 @@ def test_placeholder_exemption_requires_an_exact_known_value():
 def test_main_scans_a_tracked_symlink_replaced_by_a_regular_file(
     tmp_path, monkeypatch
 ):
+    """Git reports symlink-to-regular replacements as type changes.
+
+    Skipping those records would let credentials be committed unscanned.
+    """
     def git(*args):
         subprocess.run(
             ["git", *args], cwd=tmp_path, check=True, capture_output=True

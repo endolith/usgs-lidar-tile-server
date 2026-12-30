@@ -339,6 +339,21 @@ def test_install_refuses_active_hooks_directory_without_metadata(tmp_path):
     assert configured.stdout.strip() == str(active)
 
 
+def test_install_refuses_prior_hooks_directory_containing_managed_dirs(tmp_path):
+    """A hooks path that contains the managed dirs would break the next hook."""
+    _init_repo(tmp_path)
+    common = _common_dir(tmp_path)
+    _git(tmp_path, "config", "--local", "core.hooksPath", str(common))
+
+    refused = _install(tmp_path)
+    assert refused.returncode == 1
+    assert "overlaps the managed directory" in refused.stderr
+    assert not (common / "secret-scan-hooks").exists()
+    assert not (common / "secret-scan-state").exists()
+    configured = _git(tmp_path, "config", "--local", "--get", "core.hooksPath")
+    assert configured.stdout.strip() == str(common)
+
+
 def test_install_refuses_relative_hooks_path(tmp_path):
     """A relative path resolves differently in each linked worktree."""
     _init_repo(tmp_path)
@@ -1949,3 +1964,188 @@ def test_restore_checks_linked_worktree_overrides_not_inherited_selection(
     assert not managed.exists()
     local = _git(tmp_path, "config", "--local", "--get", "core.hooksPath")
     assert local.stdout.strip() == str(hooks)
+
+
+@pytest.mark.skipif(
+    os.name == "nt", reason="creating symlinks on Windows needs extra privileges"
+)
+def test_install_rejects_symlinked_state_directory(tmp_path):
+    """A relocated state directory breaks wrapper synchronization; refuse it."""
+    _init_repo(tmp_path)
+    common = _common_dir(tmp_path)
+    outside = tmp_path / "outside-state"
+    outside.mkdir()
+    state_link = common / install_git_hook.STATE_DIR_NAME
+    state_link.symlink_to(outside, target_is_directory=True)
+
+    installed = _install(tmp_path)
+
+    assert installed.returncode == 1
+    assert "symlink" in installed.stderr
+    configured = _git(
+        tmp_path, "config", "--local", "--get", "core.hooksPath", check=False
+    )
+    assert configured.returncode != 0
+    assert list(outside.iterdir()) == []
+    assert not (common / install_git_hook.INSTALL_DIR_NAME).exists()
+
+
+def test_restore_rechecks_linked_worktrees_after_cleanup(
+    tmp_path, monkeypatch
+):
+    """A sibling selecting the managed directory during cleanup is reported."""
+    _init_repo(tmp_path)
+    sibling = tmp_path / "sibling"
+    added = _git(tmp_path, "worktree", "add", "-q", str(sibling), check=False)
+    assert added.returncode == 0, added.stderr
+    _git(tmp_path, "config", "--local", "extensions.worktreeConfig", "true")
+    hooks = tmp_path / "custom-hooks"
+    _write_hook(hooks / "pre-commit", "pre")
+    _git(tmp_path, "config", "--local", "core.hooksPath", str(hooks))
+    assert _install(tmp_path).returncode == 0
+    managed = _common_dir(tmp_path) / "secret-scan-hooks"
+    monkeypatch.chdir(tmp_path)
+    real_remove = install_git_hook._remove_owned_files
+    raced = []
+
+    def remove_after_sibling_selects(*args):
+        raced.append(_git(
+            sibling, "config", "--worktree", "core.hooksPath", str(managed),
+            check=False,
+        ))
+        return real_remove(*args)
+
+    monkeypatch.setattr(
+        install_git_hook, "_remove_owned_files", remove_after_sibling_selects
+    )
+    with pytest.raises(RuntimeError, match="after restore cleanup"):
+        install_git_hook.restore()
+    assert len(raced) == 1
+    assert raced[0].returncode == 0, raced[0].stderr
+    assert not managed.exists()
+    configured = _git(
+        sibling, "config", "--show-scope", "--get", "core.hooksPath"
+    )
+    assert configured.stdout == f"worktree\t{managed}\n"
+
+
+def test_mirror_rejects_destination_inside_source_tree(tmp_path):
+    """Copying a helper must not descend into the managed directory."""
+    repo = tmp_path / "repo"
+    source = repo / ".git"
+    source.mkdir(parents=True)
+    managed = source / "secret-scan-hooks"
+    managed.mkdir()
+    (source / "config").write_text("[core]\n")
+
+    with pytest.raises(RuntimeError, match="overlaps the source tree"):
+        install_git_hook._stage_mirrors(repo, {".git"}, managed)
+
+
+@pytest.mark.skipif(
+    os.name == "nt", reason="simulates Windows copy path with POSIX symlinks"
+)
+def test_windows_mirror_rebases_symlink_escaping_source_tree(
+    tmp_path, monkeypatch
+):
+    """A relative link leaving the mirrored tree must still reach its target."""
+    prior = tmp_path / "prior"
+    prior.mkdir()
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    policy = shared / "policy.sh"
+    policy.write_text("value=ok\n")
+    (prior / "helper").symlink_to("../shared/policy.sh")
+    managed = tmp_path / "managed"
+    managed.mkdir()
+    monkeypatch.setattr(install_git_hook, "_is_windows", lambda: True)
+
+    staged = install_git_hook._stage_mirrors(prior, {"helper"}, managed)
+    try:
+        temp, target = staged[0]
+        link_target = os.readlink(temp)
+        assert os.path.isabs(link_target)
+        assert Path(link_target).resolve() == policy.resolve()
+        install_git_hook._commit_staged(staged)
+        assert target.is_symlink()
+        assert target.resolve() == policy.resolve()
+    finally:
+        install_git_hook._discard_staged(staged)
+
+
+@pytest.mark.skipif(
+    os.name == "nt", reason="simulates Windows copy path with POSIX symlinks"
+)
+def test_windows_mirror_rebases_nested_links_and_preserves_inner_links(
+    tmp_path, monkeypatch
+):
+    """Directory copies rebase escaping nested links and keep inner links."""
+    prior = tmp_path / "prior"
+    nested = prior / "helpers" / "nested"
+    nested.mkdir(parents=True)
+    inner = prior / "helpers" / "policy.sh"
+    inner.write_text("value=inner\n")
+    (nested / "inner-link").symlink_to("../policy.sh")
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    outside = shared / "policy.sh"
+    outside.write_text("value=outer\n")
+    (prior / "helpers" / "outer-link").symlink_to("../../shared/policy.sh")
+    managed = tmp_path / "managed"
+    managed.mkdir()
+    monkeypatch.setattr(install_git_hook, "_is_windows", lambda: True)
+
+    staged = install_git_hook._stage_mirrors(prior, {"helpers"}, managed)
+    try:
+        temp, target = staged[0]
+        assert os.readlink(temp / "nested" / "inner-link") == "../policy.sh"
+        outer_target = os.readlink(temp / "outer-link")
+        assert os.path.isabs(outer_target)
+        assert Path(outer_target).resolve() == outside.resolve()
+        install_git_hook._commit_staged(staged)
+        assert (target / "nested" / "inner-link").resolve() == (
+            target / "policy.sh"
+        ).resolve()
+        assert (target / "outer-link").resolve() == outside.resolve()
+    finally:
+        install_git_hook._discard_staged(staged)
+
+
+@pytest.mark.skipif(
+    os.name == "nt", reason="simulates Windows copy path with POSIX symlinks"
+)
+def test_windows_mirror_preserves_directory_symlink_type(
+    tmp_path, monkeypatch
+):
+    """Directory and file symlinks must be recreated with the right type flag."""
+    prior = tmp_path / "prior"
+    prior.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (prior / "dir-link").symlink_to(outside, target_is_directory=True)
+    (prior / "policy.sh").write_text("value=ok\n")
+    (prior / "file-link").symlink_to("policy.sh")
+    managed = tmp_path / "managed"
+    managed.mkdir()
+    monkeypatch.setattr(install_git_hook, "_is_windows", lambda: True)
+    created = []
+    real_symlink = os.symlink
+
+    def record_symlink(source, destination, target_is_directory=False):
+        created.append((Path(source), target_is_directory))
+        return real_symlink(
+            source, destination, target_is_directory=target_is_directory
+        )
+
+    monkeypatch.setattr(install_git_hook.os, "symlink", record_symlink)
+    staged = install_git_hook._stage_mirrors(
+        prior, {"dir-link", "file-link"}, managed
+    )
+    try:
+        flags = {
+            source.name: flag for source, flag in created
+        }
+        assert flags["outside"] is True
+        assert flags["policy.sh"] is False
+    finally:
+        install_git_hook._discard_staged(staged)
