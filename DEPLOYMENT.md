@@ -182,13 +182,15 @@ Source: `tileRequestValidator.js` in this repo.
 1. **Path pattern**: `Default (*)`
 2. **Origin**: `LIDAR-Tiles-With-Lambda`
 3. **Viewer protocol policy**: `HTTP and HTTPS`
-4. **Cache policy**: `Managed-CachingOptimized`
+4. **Cache policy**: Create a custom cache policy (for example, `LIDAR-Tiles-Cache`) with **Minimum TTL** `0`, **Default TTL** `86400`, and **Maximum TTL** `31536000`. A zero minimum TTL lets CloudFront honor the Lambda's `Cache-Control: no-store` response for tiles whose EXIF metadata failed, while complete tiles are still cached for 24 hours. Avoid `Managed-CachingOptimized`, whose positive minimum TTL overrides `no-store`.
 
 ## Step 9: Refresh Existing Public Tiles
 
-The Lambda handler writes public tiles to S3 with `IfNoneMatch='*'`, so it never overwrites an existing key. CloudFront invalidation alone only clears edge copies; the next cache miss fetches the old S3 object again. Before relying on a change to zoom handling or tile rendering, delete the affected public tile paths from S3, then create a CloudFront invalidation for the same paths.
+The Lambda handler writes public tiles to S3 with `IfNoneMatch='*'`, so it never overwrites an existing key. CloudFront invalidation alone only clears edge copies; the next cache miss fetches the old S3 object again.
 
-For example, to replace every public tile for the `min` grid method:
+Before deleting any public tile, stop routing traffic to the old Lambda version and wait for all in-flight invocations to finish. An invocation that started before the deployment can still upload a tile after the deletion, recreating a stale key, and draining afterward does not remove that tile. Bumping `RESOLUTION_SCHEME` gives new invocations a new local cache directory, but it does not stop already-running old invocations from repopulating unchanged S3 keys.
+
+Then delete the affected public tile paths from S3 and create a CloudFront invalidation for the same paths. For example, to replace every public tile for the `min` grid method:
 
 ```bash
 aws s3 rm "s3://endolith-usgs-lidar-tiles/min/" --recursive
@@ -198,6 +200,35 @@ aws cloudfront create-invalidation \
 ```
 
 Delete only the grid methods and zoom levels whose rendering changed. The `v2` prefix applies only to local and Lambda caches, not public S3 keys.
+
+Changes that only add or change tile EXIF metadata need the same refresh. Existing tiles are not rendered again: `generate_tile()` returns a cached JPEG before embedding metadata, and the Lambda handler does not overwrite an existing S3 key. For local testing, clear the affected `./v2/{method}` caches before deleting tiles, or a stale cached JPEG can be uploaded back to S3 after the deletion:
+
+```bash
+for method in min max mean idw count stdev; do
+  rm -rf "v2/$method"
+done
+```
+
+This loop clears only the local `./v2` caches used for local testing, not the Lambda `/tmp/v2` caches in each execution environment; production relies on draining old invocations before deletion. When checking a metadata change with a direct local test (see [LOCAL_TESTING.md](LOCAL_TESTING.md)), delete the corresponding `./v2/{method}` directory first so the test does not read a pre-change JPEG.
+
+### Tile cache migration after a resolution-scheme change
+
+`RESOLUTION_SCHEME` versions Lambda's local `/tmp` caches only. Generated tiles in S3 keep their unchanged `{grid_method}/{zoom}/{x}/{y}.jpg` keys, and CloudFront checks the S3 origin before invoking Lambda. After deploying a change that bumps `RESOLUTION_SCHEME` and draining old invocations as described above, delete the old generated tiles and invalidate their CloudFront paths; otherwise viewers keep receiving old-resolution tiles without the new metadata, or old invocations recreate them.
+
+Preserve non-tile objects such as `no_data.jpg` and `cache/resources.geojson`. Deleting the six grid-method prefixes removes only generated tiles:
+
+```bash
+# Stop before invalidation if any prefix deletion fails.
+set -euo pipefail
+BUCKET=endolith-usgs-lidar-tiles
+DISTRIBUTION_ID=your-distribution-id
+for method in min max mean idw count stdev; do
+  aws s3 rm "s3://$BUCKET/$method/" --recursive
+done
+aws cloudfront create-invalidation \
+  --distribution-id "$DISTRIBUTION_ID" \
+  --paths "/min/*" "/max/*" "/mean/*" "/idw/*" "/count/*" "/stdev/*"
+```
 
 ## Step 10: Test the Deployment
 
@@ -219,7 +250,7 @@ Before deploying, test locally using the Runtime Interface Emulator:
    test_lambda.bat
    ```
 
-3. **Verify output**: Check for successful tile generation and S3 caching
+3. **Verify output**: Confirm the Lambda returned tiles, then check S3 caching and EXIF metadata independently. The local smoke test reports success after saving the response JPEG even if metadata embedding failed; in that case the tile is served but deliberately not uploaded. Verify the test bucket contains the expected key (for example `aws s3api head-object --bucket YOUR_TEST_BUCKET --key min/18/77154/98583.jpg`) and inspect the saved JPEG's EXIF (for example with `exiftool test_lambda_tile_min.jpg`) before treating the test as complete.
 
 ### Production Testing
 
