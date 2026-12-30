@@ -45,6 +45,7 @@ def run_guard(bucket, *command, rie=None):
         "endolith-usgs-lidar-tiles",
         " endolith-usgs-lidar-tiles ",
         "\tENDOLITH-USGS-LIDAR-TILES\n",
+        "\u00a0endolith-usgs-lidar-tiles\u00a0",
         "",
         "   ",
         "\t\n",
@@ -65,6 +66,7 @@ def test_compose_guard_rejects_production_and_blank_buckets(bucket):
         ("test-bucket", "test-bucket"),
         ("  test-bucket  ", "test-bucket"),
         ("\tTest-Bucket\n", "Test-Bucket"),
+        ("\u00a0test-bucket\u00a0", "test-bucket"),
     ],
 )
 def test_compose_guard_forwards_trimmed_bucket(bucket, expected):
@@ -131,3 +133,24 @@ def test_compose_lambda_mounts_local_rie():
         volume.endswith("/.aws-lambda-rie:/aws-lambda:ro")
         for volume in lambda_service["volumes"]
     )
+
+
+def test_compose_lambda_binds_loopback_and_requires_scoped_credentials():
+    """Compose limits RIE to localhost and hands off test-scoped credentials."""
+    lambda_service = load_compose()["services"]["lambda"]
+    environment = lambda_service["environment"]
+
+    assert lambda_service["ports"] == ["127.0.0.1:9000:8080"]
+    assert any(
+        entry.startswith("CLOUDFRONT_DOMAIN=${CLOUDFRONT_DOMAIN:?")
+        for entry in environment
+    )
+    assert any(
+        entry.startswith("AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID:?")
+        for entry in environment
+    )
+    assert any(
+        entry.startswith("AWS_SECRET_ACCESS_KEY=${AWS_SECRET_ACCESS_KEY:?")
+        for entry in environment
+    )
+    assert "AWS_SESSION_TOKEN=${AWS_SESSION_TOKEN:-}" in environment

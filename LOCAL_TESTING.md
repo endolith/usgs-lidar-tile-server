@@ -65,9 +65,10 @@ This generates tiles directly without Docker, testing the complete pipeline with
 
 Use this when you want to inspect rendered tiles live while panning and zooming instead of writing individual test images.
 
-From the repository root with the `lidar` environment activated, install Flask and start the server:
+From the repository root with the `lidar` environment activated, set `S3_BUCKET_NAME` to a non-production test bucket (the generator requires it at import time), install Flask, and start the server:
 
 ```bash
+export S3_BUCKET_NAME="your-test-bucket"
 python -m pip install flask
 python local_tile_server.py
 ```
@@ -145,15 +146,25 @@ This tests the **exact same Lambda function** that will run on AWS, using the Ru
 
 ### Run the Lambda Service with Compose
 
-After installing RIE in Step 1, Compose mounts it read-only at `/aws-lambda/aws-lambda-rie` and starts the Lambda handler through the emulator. Set `$env:S3_BUCKET_NAME` to a non-production bucket before starting the service.
+After installing RIE in Step 1, Compose mounts it read-only at `/aws-lambda/aws-lambda-rie` and starts the Lambda handler through the emulator on `127.0.0.1:9000` only.
 
-```bash
-docker compose up lambda
+Before starting the `lambda` service, set a non-production scratch bucket, the CloudFront domain used for no-data redirects, and AWS credentials scoped to that scratch bucket:
+
+```powershell
+$env:S3_BUCKET_NAME="your-test-bucket"
+$env:CLOUDFRONT_DOMAIN="your-cloudfront-domain.cloudfront.net"
+$env:AWS_ACCESS_KEY_ID="your_access_key_id"
+$env:AWS_SECRET_ACCESS_KEY="your_secret_access_key"
+# If using temporary credentials, also set $env:AWS_SESSION_TOKEN
+docker compose up -d lambda
+python test_lambda_local.py
 ```
+
+Compose refuses to start the `lambda` service when `S3_BUCKET_NAME`, `CLOUDFRONT_DOMAIN`, `AWS_ACCESS_KEY_ID`, or `AWS_SECRET_ACCESS_KEY` is missing, and the bucket guard rejects production bucket names. The smoke test verifies that the container publishing port 9000 uses the same test bucket and has a CloudFront domain before sending events.
 
 ### Interactive Shell for Debugging
 
-Set `$env:S3_BUCKET_NAME` to a non-production bucket before running Compose commands; Compose refuses missing or production bucket names.
+Set `$env:S3_BUCKET_NAME` to a non-production bucket before running Compose commands; Compose refuses missing or production bucket names. The `lambda` service also requires `$env:CLOUDFRONT_DOMAIN` and test-bucket-scoped AWS credentials.
 
 ```bash
 # Get an interactive shell in the same container

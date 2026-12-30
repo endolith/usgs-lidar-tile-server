@@ -19,6 +19,14 @@ echo Docker Desktop is ready!
 
 echo.
 echo Step 1b: Checking S3_BUCKET_NAME points at a test bucket...
+REM Match the handler's Python .strip() normalization before checking or forwarding.
+set "NORMALIZED_S3_BUCKET="
+for /f "delims=" %%i in ('python -c "import os; print(os.environ.get('S3_BUCKET_NAME', '').strip())"') do set "NORMALIZED_S3_BUCKET=%%i"
+if errorlevel 1 (
+    echo ERROR: Could not normalize S3_BUCKET_NAME with Python. Activate the lidar conda environment and retry.
+    exit /b 1
+)
+set "S3_BUCKET_NAME=%NORMALIZED_S3_BUCKET%"
 REM Never run smoke tests against the production bucket
 if "%S3_BUCKET_NAME%"=="" (
     echo ERROR: S3_BUCKET_NAME is not set. Set it to a non-production test bucket and use credentials scoped to that bucket.
@@ -71,7 +79,7 @@ REM    Runs Python in the conda environment with the Lambda handler
 REM
 REM IMPORTANT: Replace the AWS credentials and CloudFront domain with your actual values
 REM You can also set these as environment variables and use %AWS_ACCESS_KEY_ID% etc.
-docker run -d --name lidar-tile-generator-container -v "%USERPROFILE%\.aws-lambda-rie:/aws-lambda" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie -e AWS_ACCESS_KEY_ID=%AWS_ACCESS_KEY_ID% -e AWS_SECRET_ACCESS_KEY=%AWS_SECRET_ACCESS_KEY% -e AWS_DEFAULT_REGION=us-east-2 -e CLOUDFRONT_DOMAIN=%CLOUDFRONT_DOMAIN% -e S3_BUCKET_NAME=%S3_BUCKET_NAME% lidar-tile-generator conda run --no-capture-output -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler
+docker run -d --name lidar-tile-generator-container -v "%USERPROFILE%\.aws-lambda-rie:/aws-lambda" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie -e AWS_ACCESS_KEY_ID=%AWS_ACCESS_KEY_ID% -e AWS_SECRET_ACCESS_KEY=%AWS_SECRET_ACCESS_KEY% -e AWS_DEFAULT_REGION=us-east-2 -e CLOUDFRONT_DOMAIN=%CLOUDFRONT_DOMAIN% -e "S3_BUCKET_NAME=%S3_BUCKET_NAME%" lidar-tile-generator conda run --no-capture-output -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler
 
 echo.
 echo Step 6: Waiting for container to start...
