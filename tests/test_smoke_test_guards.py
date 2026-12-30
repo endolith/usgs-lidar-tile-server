@@ -55,14 +55,18 @@ def test_require_test_bucket_returns_normalized_bucket(monkeypatch, value, expec
     assert smoke_test.require_test_bucket() == expected
 
 
-def test_rejected_bucket_prevents_http_requests(monkeypatch):
-    """The production-bucket check stops execution before any request is sent."""
+def test_rejected_bucket_prevents_container_verification(monkeypatch):
+    """The production-bucket check stops before Docker or Lambda invocation."""
     monkeypatch.setenv("S3_BUCKET_NAME", "endolith-usgs-lidar-tiles")
 
     def fail_if_called(*args, **kwargs):
-        raise AssertionError("requests.post must not run with a rejected bucket")
+        raise AssertionError(
+            "container verification must not run with a rejected bucket"
+        )
 
-    monkeypatch.setattr(smoke_test.requests, "post", fail_if_called)
+    monkeypatch.setattr(
+        smoke_test, "verify_container_bucket", fail_if_called
+    )
 
     with pytest.raises(SystemExit):
         smoke_test.test_lambda_local()
@@ -87,10 +91,20 @@ def _fake_docker(monkeypatch, ps_stdout="", inspect_stdout=None, inspect_error=N
 
 
 def _inspect_env(entries):
-    return json.dumps(entries)
+    return json.dumps({
+        "State": {"Running": True},
+        "Config": {"Env": entries},
+        "NetworkSettings": {
+            "Ports": {
+                "8080/tcp": [
+                    {"HostIp": "127.0.0.1", "HostPort": "9000"},
+                ],
+            },
+        },
+    })
 
 
-def test_verify_running_container_accepts_matching_test_bucket(monkeypatch):
+def test_verify_container_bucket_accepts_matching_test_bucket(monkeypatch):
     """Matching test bucket and CloudFront domain allow the smoke test to proceed."""
     _fake_docker(
         monkeypatch,
@@ -101,7 +115,10 @@ def test_verify_running_container_accepts_matching_test_bucket(monkeypatch):
         ]),
     )
 
-    assert smoke_test.verify_running_container("test-bucket") == "container-1"
+    assert smoke_test.verify_container_bucket("test-bucket") == (
+        "container-1",
+        8080,
+    )
 
 
 @pytest.mark.parametrize(
@@ -109,8 +126,8 @@ def test_verify_running_container_accepts_matching_test_bucket(monkeypatch):
     [
         ("", None, None, "No running Docker container"),
         ("one\ntwo\n", None, None, "Multiple Docker containers"),
-        ("c1\n", "not-json", None, "invalid environment JSON"),
-        ("c1\n", "{}", None, "environment list"),
+        ("c1\n", "not-json", None, "invalid JSON"),
+        ("c1\n", "{}", None, "invalid running state"),
         ("c1\n", _inspect_env([]), None, "does not set S3_BUCKET_NAME"),
         (
             "c1\n",
@@ -125,7 +142,7 @@ def test_verify_running_container_accepts_matching_test_bucket(monkeypatch):
                 "CLOUDFRONT_DOMAIN=x",
             ]),
             None,
-            "production bucket",
+            "configured for 'test-bucket'",
         ),
         (
             "c1\n",
@@ -141,7 +158,7 @@ def test_verify_running_container_accepts_matching_test_bucket(monkeypatch):
         ),
     ],
 )
-def test_verify_running_container_rejects_unverifiable_runtime(
+def test_verify_container_bucket_rejects_unverifiable_runtime(
     monkeypatch, ps_stdout, inspect_stdout, inspect_error, message
 ):
     """The client refuses when it cannot prove the target container's setup."""
@@ -153,7 +170,7 @@ def test_verify_running_container_rejects_unverifiable_runtime(
     )
 
     with pytest.raises(SystemExit, match=message):
-        smoke_test.verify_running_container("test-bucket")
+        smoke_test.verify_container_bucket("test-bucket")
 
 
 def test_missing_docker_cli_is_actionable(monkeypatch):
@@ -164,10 +181,10 @@ def test_missing_docker_cli_is_actionable(monkeypatch):
     monkeypatch.setattr(smoke_test.subprocess, "run", missing)
 
     with pytest.raises(SystemExit, match="Could not run docker ps"):
-        smoke_test.verify_running_container("test-bucket")
+        smoke_test.verify_container_bucket("test-bucket")
 
 
-def test_container_check_failure_prevents_http_requests(monkeypatch):
+def test_container_check_failure_prevents_invocation(monkeypatch):
     """A failed endpoint-container check stops before any Lambda invocation."""
     monkeypatch.setenv("S3_BUCKET_NAME", "test-bucket")
 
@@ -175,18 +192,22 @@ def test_container_check_failure_prevents_http_requests(monkeypatch):
         raise SystemExit("container mismatch")
 
     def fail_if_called(*args, **kwargs):
-        raise AssertionError("requests.post must not run when verification fails")
+        raise AssertionError("Lambda invocation must not run when verification fails")
 
-    monkeypatch.setattr(smoke_test, "verify_running_container", fail_check)
-    monkeypatch.setattr(smoke_test.requests, "post", fail_if_called)
+    monkeypatch.setattr(smoke_test, "verify_container_bucket", fail_check)
+    monkeypatch.setattr(smoke_test, "invoke_lambda", fail_if_called)
 
     with pytest.raises(SystemExit, match="container mismatch"):
         smoke_test.test_lambda_local()
 
 
-def test_windows_launcher_normalizes_and_quotes_bucket():
-    """The batch launcher uses the handler's strip() and quotes the bucket arg."""
+def test_windows_launcher_normalizes_and_forwards_bucket():
+    """The batch launcher uses the handler's strip() and forwards by name."""
     text = (ROOT / "test_lambda.bat").read_text()
 
     assert "os.environ.get('S3_BUCKET_NAME', '').strip()" in text
-    assert '-e "S3_BUCKET_NAME=%S3_BUCKET_NAME%"' in text
+    run_line = next(
+        line for line in text.splitlines() if line.startswith("docker run -d ")
+    )
+    assert "-e S3_BUCKET_NAME " in run_line
+    assert "-e S3_BUCKET_NAME=" not in run_line
