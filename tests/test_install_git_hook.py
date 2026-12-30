@@ -354,6 +354,22 @@ def test_install_refuses_prior_hooks_directory_containing_managed_dirs(tmp_path)
     assert configured.stdout.strip() == str(common)
 
 
+def test_install_and_restore_require_git_236(tmp_path, monkeypatch):
+    """Git 2.34/2.35 lack worktree -z, so reject them before making changes."""
+    _init_repo(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(install_git_hook, "_git_version", lambda: (2, 35, 0))
+
+    with pytest.raises(RuntimeError, match=r"2\.36"):
+        install_git_hook.install()
+    with pytest.raises(RuntimeError, match=r"2\.36"):
+        install_git_hook.restore()
+
+    common = _common_dir(tmp_path)
+    assert not (common / install_git_hook.INSTALL_DIR_NAME).exists()
+    assert not (common / install_git_hook.STATE_DIR_NAME).exists()
+
+
 def test_install_refuses_relative_hooks_path(tmp_path):
     """A relative path resolves differently in each linked worktree."""
     _init_repo(tmp_path)
@@ -1260,6 +1276,33 @@ def test_windows_mirror_staging_reproduces_symlink_helper(tmp_path, monkeypatch)
         install_git_hook._discard_staged(staged)
 
 
+@pytest.mark.parametrize(
+    "hook_name,args",
+    [("commit-msg", ["unused"]), ("push-to-checkout", ["HEAD"])],
+)
+def test_wrapper_skips_mirror_sync_without_executable_prior(
+    tmp_path, hook_name, args
+):
+    """No prior hook reads the mirrors, so wrappers must not pay to sync them."""
+    _init_repo(tmp_path)
+    hooks = tmp_path / "custom-hooks"
+    hooks.mkdir()
+    _git(tmp_path, "config", "--local", "core.hooksPath", str(hooks))
+    assert _install(tmp_path).returncode == 0
+    common = _common_dir(tmp_path)
+    state = common / install_git_hook.STATE_DIR_NAME
+    (state / install_git_hook.INSTALLER_STATE_NAME).write_text(
+        "raise SystemExit(7)\n"
+    )
+
+    ran = subprocess.run(
+        [str(common / install_git_hook.INSTALL_DIR_NAME / hook_name), *args],
+        cwd=tmp_path, capture_output=True, text=True, check=False,
+    )
+
+    assert ran.returncode == 0, ran.stderr
+
+
 @pytest.mark.skipif(
     os.name == "nt", reason="POSIX helper mirrors are symlinks"
 )
@@ -1988,6 +2031,29 @@ def test_install_rejects_symlinked_state_directory(tmp_path):
     assert configured.returncode != 0
     assert list(outside.iterdir()) == []
     assert not (common / install_git_hook.INSTALL_DIR_NAME).exists()
+
+
+@pytest.mark.skipif(
+    os.name == "nt", reason="creating symlinks on Windows needs extra privileges"
+)
+def test_install_rejects_overlapping_managed_directories(tmp_path):
+    """A hooks symlink to the state dir would let helpers overwrite internals."""
+    _init_repo(tmp_path)
+    common = _common_dir(tmp_path)
+    state = common / install_git_hook.STATE_DIR_NAME
+    state.mkdir()
+    hooks_link = common / install_git_hook.INSTALL_DIR_NAME
+    hooks_link.symlink_to(state, target_is_directory=True)
+
+    refused = _install(tmp_path)
+
+    assert refused.returncode == 1
+    assert "overlap" in refused.stderr
+    assert list(state.iterdir()) == []
+    configured = _git(
+        tmp_path, "config", "--local", "--get", "core.hooksPath", check=False
+    )
+    assert configured.returncode != 0
 
 
 def test_restore_rechecks_linked_worktrees_after_cleanup(
