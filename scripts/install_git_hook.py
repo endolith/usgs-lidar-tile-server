@@ -669,11 +669,17 @@ def _prior_helper_names(prior_dir, hook_names):
     if not prior_dir.is_dir():
         return set()
     excluded = set(hook_names)
-    return {
-        entry.name
-        for entry in prior_dir.iterdir()
-        if entry.name not in excluded
-    }
+    names = set()
+    for entry in prior_dir.iterdir():
+        if entry.name in excluded:
+            continue
+        if not _is_safe_owned_name(entry.name):
+            raise RuntimeError(
+                f"prior hooks helper name {entry.name!r} is not supported; "
+                "rename or move it before installing or synchronising the hook"
+            )
+        names.add(entry.name)
+    return names
 
 
 def _empty_tree_id(top):
