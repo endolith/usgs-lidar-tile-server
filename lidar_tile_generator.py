@@ -1745,15 +1745,21 @@ def lambda_handler(event, context):
                 "Lambda: Skipping S3 upload because EXIF metadata could "
                 "not be embedded")
 
+        response_headers = {
+            'Content-Type': content_type,
+            'Content-Encoding': 'base64',
+            **TILE_HEADERS
+        }
+        if not metadata_embedded:
+            # A tile missing EXIF metadata is served but must not be cached by
+            # CloudFront or browsers, so a later request can retry embedding.
+            response_headers['Cache-Control'] = 'no-store'
+
         # Return the tile as base64 encoded data
         return {
             'statusCode': 200,
             'body': base64.b64encode(tile_data).decode('utf-8'),
-            'headers': {
-                'Content-Type': content_type,
-                'Content-Encoding': 'base64',
-                **TILE_HEADERS
-            },
+            'headers': response_headers,
             'isBase64Encoded': True
         }
 

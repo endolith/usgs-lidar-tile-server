@@ -692,6 +692,7 @@ def test_lambda_handler_returns_tile_when_s3_overwrite_is_skipped(
 
     assert response["statusCode"] == 200
     assert base64.b64decode(response["body"]) == b"fresh tile"
+    assert response["headers"]["Cache-Control"] == "public, max-age=86400"
     assert "already exists in S3; skipped overwrite" in caplog.text
 
 
@@ -717,6 +718,7 @@ def test_lambda_handler_skips_s3_upload_for_tile_without_metadata(
 
     assert response["statusCode"] == 200
     assert response["headers"]["Content-Type"] == "image/jpeg"
+    assert response["headers"]["Cache-Control"] == "no-store"
     assert base64.b64decode(response["body"]) == b"unembedded tile"
 
 
