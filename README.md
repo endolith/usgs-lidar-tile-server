@@ -77,10 +77,12 @@ if ! GIT_STATUS="$(git status --porcelain)"; then
 fi
 if [ -n "$GIT_STATUS" ]; then SERVER_VERSION="${SERVER_VERSION}-dirty"; fi
 
-docker build --platform linux/amd64 --provenance=false --build-arg SERVER_VERSION="$SERVER_VERSION" -t lidar-tile-generator .
-docker rm -f lidar-tile-generator-container 2>/dev/null || true
-docker run -d --name lidar-tile-generator-container -v "$HOME/.aws-lambda-rie:/aws-lambda" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_SESSION_TOKEN -e AWS_DEFAULT_REGION -e CLOUDFRONT_DOMAIN -e S3_BUCKET_NAME lidar-tile-generator conda run -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler
-python test_lambda_local.py
+if ! docker build --platform linux/amd64 --provenance=false --build-arg SERVER_VERSION="$SERVER_VERSION" -t lidar-tile-generator .; then
+  echo "docker build failed; not replacing the container or running tests" >&2
+else
+  docker rm -f lidar-tile-generator-container 2>/dev/null || true
+  docker run -d --name lidar-tile-generator-container -v "$HOME/.aws-lambda-rie:/aws-lambda" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie -e AWS_ACCESS_KEY_ID -e AWS_SECRET_ACCESS_KEY -e AWS_SESSION_TOKEN -e AWS_DEFAULT_REGION -e CLOUDFRONT_DOMAIN -e S3_BUCKET_NAME lidar-tile-generator conda run -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler && python test_lambda_local.py
+fi
 ```
 
 **Windows (PowerShell):**
@@ -117,22 +119,30 @@ if ! GIT_STATUS="$(git status --porcelain)"; then
   exit 1
 fi
 if [ -n "$GIT_STATUS" ]; then SERVER_VERSION="${SERVER_VERSION}-dirty"; fi
-docker build --platform linux/amd64 --provenance=false --build-arg SERVER_VERSION="$SERVER_VERSION" -t lidar-tile-generator .
-docker tag lidar-tile-generator:latest YOUR_ACCOUNT.dkr.ecr.REGION.amazonaws.com/lidar-tile-generator:latest
-docker push YOUR_ACCOUNT.dkr.ecr.REGION.amazonaws.com/lidar-tile-generator:latest
+if ! docker build --platform linux/amd64 --provenance=false --build-arg SERVER_VERSION="$SERVER_VERSION" -t lidar-tile-generator .; then
+  echo "docker build failed; not tagging or pushing" >&2
+else
+  docker tag lidar-tile-generator:latest YOUR_ACCOUNT.dkr.ecr.REGION.amazonaws.com/lidar-tile-generator:latest &&
+  docker push YOUR_ACCOUNT.dkr.ecr.REGION.amazonaws.com/lidar-tile-generator:latest
+fi
 ```
 
 **Windows (PowerShell):**
 
 ```powershell
-$SERVER_VERSION = git rev-parse --short HEAD
-if ($LASTEXITCODE -ne 0) { throw "git rev-parse failed" }
-$GIT_STATUS = git status --porcelain
-if ($LASTEXITCODE -ne 0) { throw "git status failed" }
-if ($GIT_STATUS) { $SERVER_VERSION = "$SERVER_VERSION-dirty" }
-docker build --platform linux/amd64 --provenance=false --build-arg "SERVER_VERSION=$SERVER_VERSION" -t lidar-tile-generator .
-docker tag lidar-tile-generator:latest YOUR_ACCOUNT.dkr.ecr.REGION.amazonaws.com/lidar-tile-generator:latest
-docker push YOUR_ACCOUNT.dkr.ecr.REGION.amazonaws.com/lidar-tile-generator:latest
+& {
+  $SERVER_VERSION = git rev-parse --short HEAD
+  if ($LASTEXITCODE -ne 0) { throw "git rev-parse failed" }
+  $GIT_STATUS = git status --porcelain
+  if ($LASTEXITCODE -ne 0) { throw "git status failed" }
+  if ($GIT_STATUS) { $SERVER_VERSION = "$SERVER_VERSION-dirty" }
+  docker build --platform linux/amd64 --provenance=false --build-arg "SERVER_VERSION=$SERVER_VERSION" -t lidar-tile-generator .
+  if ($LASTEXITCODE -ne 0) { throw "docker build failed" }
+  docker tag lidar-tile-generator:latest YOUR_ACCOUNT.dkr.ecr.REGION.amazonaws.com/lidar-tile-generator:latest
+  if ($LASTEXITCODE -ne 0) { throw "docker tag failed" }
+  docker push YOUR_ACCOUNT.dkr.ecr.REGION.amazonaws.com/lidar-tile-generator:latest
+  if ($LASTEXITCODE -ne 0) { throw "docker push failed" }
+}
 ```
 
 Build release images from a clean checkout; a `-dirty` suffix records that uncommitted changes were included.

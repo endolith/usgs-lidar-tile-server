@@ -66,15 +66,19 @@ Invalid tile URL handling (CloudFront Function) is configured in **Step 6**.
    **Windows (PowerShell):**
 
    ```powershell
-   $SERVER_VERSION = git rev-parse --short HEAD
-   if ($LASTEXITCODE -ne 0) { throw "git rev-parse failed" }
-   $GIT_STATUS = git status --porcelain
-   if ($LASTEXITCODE -ne 0) { throw "git status failed" }
-   if ($GIT_STATUS) { $SERVER_VERSION = "$SERVER_VERSION-dirty" }
-   docker build --platform linux/amd64 --provenance=false --build-arg "SERVER_VERSION=$SERVER_VERSION" -t lidar-tile-generator .
+   & {
+     $SERVER_VERSION = git rev-parse --short HEAD
+     if ($LASTEXITCODE -ne 0) { throw "git rev-parse failed" }
+     $GIT_STATUS = git status --porcelain
+     if ($LASTEXITCODE -ne 0) { throw "git status failed" }
+     if ($GIT_STATUS) { $SERVER_VERSION = "$SERVER_VERSION-dirty" }
+     docker build --platform linux/amd64 --provenance=false --build-arg "SERVER_VERSION=$SERVER_VERSION" -t lidar-tile-generator .
+   }
    ```
 
    **Note**: Use `docker build` (not `docker buildx build`) for consistency with local testing. Pass the short git commit as `SERVER_VERSION` so tile EXIF metadata records the deployed commit. The command appends `-dirty` when there are uncommitted changes; deploy only from a clean checkout so the recorded commit matches the copied source.
+
+   **If the build fails, stop before tagging or pushing.** Otherwise the existing `lidar-tile-generator:latest` image could be tagged and published under the ECR `latest` tag even though this commit never built.
 
 3. **Tag for ECR**:
 

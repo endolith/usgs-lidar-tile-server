@@ -156,15 +156,19 @@ docker build --platform linux/amd64 --provenance=false --build-arg SERVER_VERSIO
 **Windows (PowerShell):**
 
 ```powershell
-$SERVER_VERSION = git rev-parse --short HEAD
-if ($LASTEXITCODE -ne 0) { throw "git rev-parse failed" }
-$GIT_STATUS = git status --porcelain
-if ($LASTEXITCODE -ne 0) { throw "git status failed" }
-if ($GIT_STATUS) { $SERVER_VERSION = "$SERVER_VERSION-dirty" }
-docker build --platform linux/amd64 --provenance=false --build-arg "SERVER_VERSION=$SERVER_VERSION" -t lidar-tile-generator .
+& {
+  $SERVER_VERSION = git rev-parse --short HEAD
+  if ($LASTEXITCODE -ne 0) { throw "git rev-parse failed" }
+  $GIT_STATUS = git status --porcelain
+  if ($LASTEXITCODE -ne 0) { throw "git status failed" }
+  if ($GIT_STATUS) { $SERVER_VERSION = "$SERVER_VERSION-dirty" }
+  docker build --platform linux/amd64 --provenance=false --build-arg "SERVER_VERSION=$SERVER_VERSION" -t lidar-tile-generator .
+}
 ```
 
 `SERVER_VERSION` appends `-dirty` when the working tree has uncommitted changes, so locally edited development images are not labeled as a clean commit. Build release images from a clean working tree.
+
+If the build fails, stop before running the container or tests; otherwise the old `lidar-tile-generator:latest` image would be tested instead of the current code. The development-workflow rebuild step below has the same requirement.
 
 #### Step 3: Run with RIE (IMPORTANT: --entrypoint must come BEFORE image name)
 
@@ -532,12 +536,14 @@ docker-compose run shell
    **Windows (PowerShell):**
 
    ```powershell
-   $SERVER_VERSION = git rev-parse --short HEAD
-   if ($LASTEXITCODE -ne 0) { throw "git rev-parse failed" }
-   $GIT_STATUS = git status --porcelain
-   if ($LASTEXITCODE -ne 0) { throw "git status failed" }
-   if ($GIT_STATUS) { $SERVER_VERSION = "$SERVER_VERSION-dirty" }
-   docker build --platform linux/amd64 --provenance=false --build-arg "SERVER_VERSION=$SERVER_VERSION" -t lidar-tile-generator .
+   & {
+     $SERVER_VERSION = git rev-parse --short HEAD
+     if ($LASTEXITCODE -ne 0) { throw "git rev-parse failed" }
+     $GIT_STATUS = git status --porcelain
+     if ($LASTEXITCODE -ne 0) { throw "git status failed" }
+     if ($GIT_STATUS) { $SERVER_VERSION = "$SERVER_VERSION-dirty" }
+     docker build --platform linux/amd64 --provenance=false --build-arg "SERVER_VERSION=$SERVER_VERSION" -t lidar-tile-generator .
+   }
    ```
 
    On Windows, `.\test_lambda.bat` builds the image with the current short commit, replaces the old container, and runs the local test in one step when the environment variables from Step 3 are set.
