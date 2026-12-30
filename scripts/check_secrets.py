@@ -124,14 +124,18 @@ def _content_variants(block):
     # cannot change which credentials match.
     yield block.decode("latin-1"), None
     if b"\x00" in block:
-        offsets = [index for index, byte in enumerate(block) if byte]
-        yield block.replace(b"\x00", b"").decode("latin-1"), offsets
+        cached_offsets = None
 
+        def raw_offsets():
+            nonlocal cached_offsets
+            if cached_offsets is None:
+                cached_offsets = [
+                    index for index, byte in enumerate(block) if byte
+                ]
+            return cached_offsets
 
-def _newline_offsets(text):
-    return [
-        index for index, character in enumerate(text) if character == "\n"
-    ]
+        # Defer the full offset map until a credential candidate exists.
+        yield block.replace(b"\x00", b"").decode("latin-1"), raw_offsets
 
 
 def _text_hits(text, line_for_offset, with_spans=False):
@@ -195,17 +199,11 @@ class _StagedUTF16:
             encodings = ("utf-16-le", "utf-16-be")
         self.decoded = {}
         self.scores = {}
-        self.newline_offsets = {}
+        self._newline_offsets = {}
         for encoding in encodings:
             text = raw.decode(encoding, errors="replace")
             self.decoded[encoding] = text
             self.scores[encoding] = _utf16_plausibility(text)
-            newline = b"\n\x00" if encoding == "utf-16-le" else b"\x00\n"
-            self.newline_offsets[encoding] = [
-                offset
-                for offset in range(0, len(raw) - 1, 2)
-                if raw[offset:offset + 2] == newline
-            ]
         # Ranking only orders diagnostic work. Every candidate still runs:
         # ASCII-frequency plausibility can prefer the wrong byte order and
         # hide a token that the other decode exposes.
@@ -214,7 +212,16 @@ class _StagedUTF16:
         )
 
     def line_for_raw_offset(self, encoding, offset):
-        return bisect_left(self.newline_offsets[encoding], offset) + 1
+        offsets = self._newline_offsets.get(encoding)
+        if offsets is None:
+            newline = b"\n\x00" if encoding == "utf-16-le" else b"\x00\n"
+            offsets = [
+                index
+                for index in range(0, len(self.raw) - 1, 2)
+                if self.raw[index:index + 2] == newline
+            ]
+            self._newline_offsets[encoding] = offsets
+        return bisect_left(offsets, offset) + 1
 
     def raw_line_start(self, line_number):
         """Return where Git's 1-based LF-delimited line starts in the raw blob."""
@@ -261,39 +268,40 @@ def _utf16_hits(block, pseudo_start, staged, analysis):
             if not raw:
                 continue
             text = raw.decode(encoding, errors="replace")
-            newline_offsets = _newline_offsets(text)
             # Offsets stay block-relative so they can be compared with the
-            # ordinary byte scan of the same block.
+            # ordinary byte scan of the same block. Build the prefix map only
+            # once a credential candidate needs a diagnostic offset.
             prefix_offsets = [offset]
-            total = offset
-            for character in text:
-                codepoint = ord(character)
-                if 0xD800 <= codepoint <= 0xDFFF:
-                    # UTF-16 encoding with errors="ignore" drops surrogates.
-                    pass
-                elif codepoint <= 0xFFFF:
-                    total += 2
-                else:
-                    total += 4
-                prefix_offsets.append(total)
 
-            def line_for_offset(
-                index, encoding=encoding, newline_offsets=newline_offsets,
-                prefix_offsets=prefix_offsets,
-            ):
+            def byte_offset(index, text=text, prefix_offsets=prefix_offsets):
+                while len(prefix_offsets) <= index:
+                    character = text[len(prefix_offsets) - 1]
+                    codepoint = ord(character)
+                    total = prefix_offsets[-1]
+                    if 0xD800 <= codepoint <= 0xDFFF:
+                        # UTF-16 encoding with errors="ignore" drops surrogates.
+                        pass
+                    elif codepoint <= 0xFFFF:
+                        total += 2
+                    else:
+                        total += 4
+                    prefix_offsets.append(total)
+                return prefix_offsets[index]
+
+            def line_for_offset(index, encoding=encoding, text=text):
                 if matches_staged:
                     return analysis.line_for_raw_offset(
-                        encoding, raw_start + prefix_offsets[index]
+                        encoding, raw_start + byte_offset(index)
                     )
                 # Without the staged blob (e.g. a synthetic diff in a unit
                 # test), fall back to counting decoded newlines in the block.
-                return pseudo_start + bisect_left(newline_offsets, index)
+                return pseudo_start + text.count("\n", 0, index)
 
             for line, name, value, start, end in _text_hits(
                 text, line_for_offset, with_spans=True
             ):
                 hits.append((
-                    line, name, value, prefix_offsets[start], prefix_offsets[end]
+                    line, name, value, byte_offset(start), byte_offset(end)
                 ))
 
     unique_hits = []
@@ -310,10 +318,8 @@ def _utf16_hits(block, pseudo_start, staged, analysis):
 def _scan_block(path, block, pseudo_start, staged_content, analysis_cache):
     normal_hits = []
     for text, raw_offsets in _content_variants(block):
-        newline_offsets = _newline_offsets(text)
-
-        def line_for_offset(index, offsets=newline_offsets):
-            return pseudo_start + bisect_left(offsets, index)
+        def line_for_offset(index, text=text):
+            return pseudo_start + text.count("\n", 0, index)
 
         for line, name, value, start, end in _text_hits(
             text, line_for_offset, with_spans=True
@@ -322,9 +328,10 @@ def _scan_block(path, block, pseudo_start, staged_content, analysis_cache):
                 raw_start, raw_end = start, end
                 crosses_nul = False
             else:
-                raw_start = raw_offsets[start]
+                offsets = raw_offsets()
+                raw_start = offsets[start]
                 raw_end = (
-                    raw_offsets[end - 1] + 1 if end > start else raw_start
+                    offsets[end - 1] + 1 if end > start else raw_start
                 )
                 crosses_nul = raw_end - raw_start != end - start
             normal_hits.append(
