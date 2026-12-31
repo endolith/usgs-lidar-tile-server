@@ -80,6 +80,10 @@ GIT_HOOK_NAMES = frozenset({
     "p4-changelist", "p4-prepare-changelist", "p4-post-changelist",
     "p4-pre-submit", "post-index-change",
 })
+GIT_HOOK_NAMES_CASEFOLDED = frozenset(
+    name.casefold() for name in GIT_HOOK_NAMES
+)
+
 
 
 def _without_output_terminator(output):
@@ -780,8 +784,16 @@ def _mirror_link_target(source_link, mirror_root):
     target = Path(os.path.abspath(os.path.join(link_dir, raw)))
     root = Path(os.path.abspath(os.fspath(mirror_root)))
     try:
-        target.relative_to(root)
+        relative = target.relative_to(root)
     except ValueError:
+        return str(target)
+    if (
+        len(relative.parts) == 1
+        and relative.name.casefold() in GIT_HOOK_NAMES_CASEFOLDED
+    ):
+        # The managed directory has a generated wrapper for each standard hook.
+        # A relative link would resolve to that wrapper instead of the original
+        # prior hook and could replace the prior hook's use of the helper.
         return str(target)
     return raw
 

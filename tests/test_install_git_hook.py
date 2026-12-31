@@ -2199,6 +2199,33 @@ def test_windows_mirror_rebases_symlink_escaping_source_tree(
 @pytest.mark.skipif(
     os.name == "nt", reason="simulates Windows copy path with POSIX symlinks"
 )
+@pytest.mark.parametrize("hook_name", ["pre-commit", "Pre-Commit"])
+def test_windows_mirror_rebases_links_to_standard_hook_names(
+    tmp_path, monkeypatch, hook_name
+):
+    """A helper link to a prior hook must not resolve to the managed wrapper."""
+    prior = tmp_path / "prior"
+    prior.mkdir()
+    hook = prior / hook_name
+    hook.write_text("#!/bin/sh\nexit 0\n")
+    (prior / "helper").symlink_to(hook_name)
+    managed = tmp_path / "managed"
+    managed.mkdir()
+    monkeypatch.setattr(install_git_hook, "_is_windows", lambda: True)
+
+    staged = install_git_hook._stage_mirrors(prior, {"helper"}, managed)
+    try:
+        temp, target = staged[0]
+        link_target = os.readlink(temp)
+        assert os.path.isabs(link_target)
+        assert Path(link_target).resolve() == hook.resolve()
+    finally:
+        install_git_hook._discard_staged(staged)
+
+
+@pytest.mark.skipif(
+    os.name == "nt", reason="simulates Windows copy path with POSIX symlinks"
+)
 def test_windows_mirror_rebases_nested_links_and_preserves_inner_links(
     tmp_path, monkeypatch
 ):
