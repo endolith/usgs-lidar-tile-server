@@ -328,7 +328,7 @@ def test_main_preserves_cr_byte_from_a_utf16_code_unit(
 
     monkeypatch.chdir(tmp_path)
     git("init", "-q")
-    content = "ഊരMY_AKIAQWERTYUIOPASDFGH\n"
+    content = "ഊരAKIAQWERTYUIOPASDFGH\n"
     (tmp_path / "encoded.txt").write_bytes(content.encode("utf-16-be"))
     git("add", "encoded.txt")
 
