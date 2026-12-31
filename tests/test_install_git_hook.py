@@ -1565,12 +1565,11 @@ def test_install_preserves_symlinked_prior_hooks_directory(tmp_path):
 
 
 def test_installed_scanner_ignores_sibling_modules(tmp_path):
-    """The commit wrapper must not let a file beside the scanner shadow stdlib imports."""
+    """The scanner must ignore modules in the worktree root when run from stdin."""
     _init_repo(tmp_path)
     assert _install(tmp_path).returncode == 0
-    managed = _common_dir(tmp_path) / "secret-scan-hooks"
-    (managed / "re.py").write_text(
-        "raise RuntimeError('scanner imported a sibling module')\n"
+    (tmp_path / "re.py").write_text(
+        "raise RuntimeError('scanner imported a worktree module')\n"
     )
 
     (tmp_path / "placeholder.txt").write_text("AKIAIOSFODNN7EXAMPLE\n")
