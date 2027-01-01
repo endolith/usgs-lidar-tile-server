@@ -134,7 +134,7 @@ docker build --platform linux/amd64 --provenance=false -t lidar-tile-generator .
 
 ```powershell
 # Use environment variables for AWS credentials (required for conda environments)
-docker run -d -v "$env:USERPROFILE\.aws-lambda-rie:/aws-lambda" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie -e AWS_ACCESS_KEY_ID=your_access_key_id -e AWS_SECRET_ACCESS_KEY=your_secret_access_key -e AWS_DEFAULT_REGION=us-east-2 -e CLOUDFRONT_DOMAIN=your-cloudfront-domain.cloudfront.net lidar-tile-generator conda run -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler
+docker run -d -v "$env:USERPROFILE\.aws-lambda-rie:/aws-lambda" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie -e AWS_ACCESS_KEY_ID=your_access_key_id -e AWS_SECRET_ACCESS_KEY=your_secret_access_key -e AWS_DEFAULT_REGION=us-east-2 -e CLOUDFRONT_DOMAIN=your-cloudfront-domain.cloudfront.net -e AWS_LAMBDA_FUNCTION_NAME=test -e S3_BUCKET_NAME=your-test-bucket lidar-tile-generator conda run -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler
 ```
 
 **Note**:
@@ -142,8 +142,18 @@ docker run -d -v "$env:USERPROFILE\.aws-lambda-rie:/aws-lambda" -p 9000:8080 --e
 - Replace `your_access_key_id`, `your_secret_access_key`, and `your-cloudfront-domain.cloudfront.net` with your actual values
 - The conda environment requires environment variables for AWS credentials (file mounting and AWS_PROFILE don't work)
 - The Lambda function requires AWS credentials to access S3 for tile caching
+- Use a dedicated test bucket via `S3_BUCKET_NAME` rather than pointing a local smoke run at the production tile bucket
+- Set `AWS_LAMBDA_FUNCTION_NAME=test` (as shown) so RIE runs the same Lambda code path as deployed instead of relying on RIE to inject it
+- Test identities must be denied writes to production tile keys; a local run that can write a candidate JPEG to live keys cannot undo it by stopping the container
+- The verifier deletes each positive case's expected object before invoking Lambda to prove a fresh write, so the dedicated test bucket policy must allow `s3:DeleteObject` as well as read access
 
 #### Step 4: Test the Lambda function
+
+Before running the verifier on the host, set `S3_BUCKET_NAME` in the host shell to the same dedicated test bucket used in Step 3, and configure host AWS credentials that can read and delete objects in that bucket (the verifier runs on the host, outside the container):
+
+```powershell
+$env:S3_BUCKET_NAME="your-test-bucket"
+```
 
 ```bash
 python test_lambda_local.py
@@ -151,12 +161,14 @@ python test_lambda_local.py
 
 This tests the **exact same Lambda function** that will run on AWS, using the Runtime Interface Emulator.
 
-**Note**: AWS credentials are mounted into the container for S3 access. The function will generate tiles and save them to S3 for caching.
+**Note**: AWS credentials are passed into the container for S3 access. The function generates tiles and saves them to the configured `S3_BUCKET_NAME` bucket for caching. `test_lambda_local.py` refuses to run when `S3_BUCKET_NAME` is unset in the host environment, rather than defaulting to the production bucket. For each positive case, the verifier first deletes the expected `{method}/{zoom}/{x}/{y}.jpg` object from that same test bucket (requiring `s3:DeleteObject`), then requires Lambda to return HTTP 200 with a base64 JPEG, be cacheable, and recreate the object with bytes matching the decoded response. The no-data case must return a `302` redirect to `no_data.jpg`. A missing or stale object, a `no-store` response, or a `500`/redirect in place of a positive JPEG counts as a failure rather than a completed publish, and `test_lambda_local.py` exits nonzero so `test_lambda.bat` also reports failure instead of printing completion.
 
 ### Interactive Shell for Debugging
 
 ```bash
 # Get an interactive shell in the same container
+# Set S3_BUCKET_NAME in your shell to a dedicated test bucket first; compose
+# refuses to start without it instead of defaulting to production.
 docker-compose run shell
 
 # Inside the container, you can:
@@ -296,7 +308,7 @@ conda run --no-capture-output -n lidar python -m awslambdaric lidar_tile_generat
 
 (the `--no-capture-output` flag) the logs stream directly to the AWS Lambda Runtime Interface Emulator and end up in `docker logs`.
 
-The supplied `test_lambda.bat` shows the last 200 lines of logs after each test so you can review timing and any other diagnostic information.
+The supplied `test_lambda.bat` requires `S3_BUCKET_NAME` before stopping or starting any container, aborts on Docker build/launch failures, launches the exact image ID built for the run, forwards that test bucket into the container, runs the verifier (which deletes each expected test key before invoking Lambda and requires the recreated object), propagates verifier failures, and shows container logs so you can review timing and any other diagnostic information.
 
 If you want real-time streaming logs instead, start the container interactively:
 
@@ -355,7 +367,7 @@ If you get import errors:
 # Make sure you're in the right directory
 cd "LIDAR tile server"
 
-# Try the interactive shell for debugging
+# Try the interactive shell for debugging (set S3_BUCKET_NAME first)
 docker-compose run shell
 ```
 
