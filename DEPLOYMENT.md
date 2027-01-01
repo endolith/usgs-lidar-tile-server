@@ -52,6 +52,8 @@ Invalid tile URL handling (CloudFront Function) is configured in **Step 6**.
 
    **Note**: Use `docker build` (not `docker buildx build`) for consistency with local testing.
 
+   **Build-time dependency**: The image downloads 16 pinned PROJ height-conversion grids (~112 MB) from `https://cdn.proj.org` during the build. The build fails if the CDN is unreachable or a downloaded file fails its size or SHA-256 check, so the build host needs network access to `cdn.proj.org`.
+
 3. **Tag for ECR**:
 
    ```bash
