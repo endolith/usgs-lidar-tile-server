@@ -56,7 +56,7 @@ No `PROJ_DATA` override is needed when that is pyproj's default directory. If yo
 python -c "from pyproj import Transformer; t = Transformer.from_crs('EPSG:3857+7968', 'EPSG:3857+5703', always_xy=True, allow_ballpark=False); print(t.transform(-8237642.3, 4968191.9, 0.0))"
 ```
 
-For a coordinate in the conterminous US this prints a finite, non-zero elevation shift (for example about -0.34 m); an error or `inf` means PROJ did not load the grids and `proj.db`.
+For a coordinate in the conterminous US this prints a finite, non-zero elevation shift (for example about -0.34 m); an error or `inf` means PROJ did not load the grids and `proj.db`. `PROJ_DATA` takes precedence over `PROJ_LIB` when nonempty. `PROJ_LIB` is used only when `PROJ_DATA` is unset; setting `PROJ_DATA` to an empty value suppresses `PROJ_LIB`, and startup fails rather than falling back. Startup also fails if `proj.db` or any required grid file is missing from the directories it resolves, because PROJ would otherwise leave heights unconverted or fail during transformation; only when neither variable is set and pyproj raises while finding its default directory does the check log a warning and skip.
 
 ### What it tests
 
@@ -143,8 +143,8 @@ docker run -d -v "$env:USERPROFILE\.aws-lambda-rie:/aws-lambda" -p 9000:8080 --e
 - The conda environment requires environment variables for AWS credentials (file mounting and AWS_PROFILE don't work)
 - The Lambda function requires AWS credentials to access S3 for tile caching
 - Use a dedicated test bucket via `S3_BUCKET_NAME` rather than pointing a local smoke run at the production tile bucket
-- Set `AWS_LAMBDA_FUNCTION_NAME=test` (as shown) so RIE runs the same Lambda code path as deployed instead of relying on RIE to inject it
-- Test identities must be denied writes to production tile keys; a local run that can write a candidate JPEG to live keys cannot undo it by stopping the container
+- Set `AWS_LAMBDA_FUNCTION_NAME=test` (as shown) so RIE runs the same Lambda catalog initialization path as deployed, including the S3 catalog ETag used to fence publication; do not rely on RIE injecting it
+- Test identities must be denied writes to production tile keys as well as `cache/vertical_index.json`; a local run that can write a candidate JPEG to live keys cannot undo it by stopping the container
 - The verifier deletes each positive case's expected object before invoking Lambda to prove a fresh write, so the dedicated test bucket policy must allow `s3:DeleteObject` as well as read access
 
 #### Step 4: Test the Lambda function
@@ -161,7 +161,7 @@ python test_lambda_local.py
 
 This tests the **exact same Lambda function** that will run on AWS, using the Runtime Interface Emulator.
 
-**Note**: AWS credentials are passed into the container for S3 access. The function generates tiles and saves them to the configured `S3_BUCKET_NAME` bucket for caching. `test_lambda_local.py` refuses to run when `S3_BUCKET_NAME` is unset in the host environment, rather than defaulting to the production bucket. For each positive case, the verifier first deletes the expected `{method}/{zoom}/{x}/{y}.jpg` object from that same test bucket (requiring `s3:DeleteObject`), then requires Lambda to return HTTP 200 with a base64 JPEG, be cacheable, and recreate the object with bytes matching the decoded response. The no-data case must return a `302` redirect to `no_data.jpg`. A missing or stale object, a `no-store` response, or a `500`/redirect in place of a positive JPEG counts as a failure rather than a completed publish, and `test_lambda_local.py` exits nonzero so `test_lambda.bat` also reports failure instead of printing completion.
+**Note**: AWS credentials are passed into the container for S3 access. The function generates tiles and saves them to the configured `S3_BUCKET_NAME` bucket for caching. `test_lambda_local.py` refuses to run when `S3_BUCKET_NAME` is unset in the host environment, rather than defaulting to the production bucket. For each positive case, the verifier first deletes the expected `{method}/{zoom}/{x}/{y}.jpg` object from that same test bucket (requiring `s3:DeleteObject`), then requires Lambda to return HTTP 200 with a base64 JPEG, be cacheable (`Cache-Control` is not `no-store`), and recreate the object with bytes matching the decoded response. The no-data case must return a `302` redirect to `no_data.jpg`. A missing or stale object, a `no-store` response, or a `500`/redirect in place of a positive JPEG counts as a failure rather than a completed publish, and `test_lambda_local.py` exits nonzero so `test_lambda.bat` also reports failure instead of printing completion.
 
 ### Interactive Shell for Debugging
 
