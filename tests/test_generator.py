@@ -1252,3 +1252,23 @@ def test_get_3dep_data_fails_when_conversion_drops_requested_coverage(
         generator.get_3dep_data(
             18, 77030, 97566, "mean", logging.getLogger("test"))
     assert "Skipping dataset requested-unconvertible" in caplog.text
+
+
+def test_metadata_comment_includes_vertical_epsg(generator):
+    """Published tile statistics name the actual vertical reference."""
+    n_datasets, comment = generator._format_metadata_comment({
+        "sources": [{
+            "name": "dataset-a",
+            "num_points": 1000,
+            "density_pts_m2": 1.2,
+        }],
+        "density_pts_m2": 1.2,
+        "z_range": [10.0, 20.0],
+        "z_median": 15.0,
+        "vertical_epsg": 6641,
+        "grid_method": "mean",
+    })
+
+    assert n_datasets == 1
+    assert "- Vertical CRS: EPSG:6641" in comment
+    assert "- Elevation Range:" in comment
