@@ -1,8 +1,11 @@
 import base64
 import json
+import logging
+import os
 from pathlib import Path
 
 import pytest
+from conftest import find_proj_db
 from shapely.geometry import box
 
 
@@ -20,6 +23,22 @@ def path_parameters(url):
 
 def event_from_url(url):
     return {"pathParameters": path_parameters(url)}
+
+
+
+def vertical_record(**overrides):
+    """Return a complete vertical-index record for loader tests."""
+    record = {
+        "kind": "navd88",
+        "unit": "m",
+        "src_epsg": 5703,
+        "assume": False,
+        "mixed": False,
+        "note": "",
+        "target_epsg": 5703,
+    }
+    record.update(overrides)
+    return record
 
 
 def test_gcs_to_proj_converts_to_web_mercator(generator):
@@ -98,17 +117,20 @@ def test_build_pdal_pipeline_reads_each_dataset(generator):
         "polygon": str(EXTENT_3857),
         "requests": 3,
         "resolution": 0.65,
+        "override_srs": "EPSG:3857+5703",
+        "tag": "reader_0",
     }
     assert stages[1]["filename"] == (
         "https://dsg9qw31ql1tp.cloudfront.net/dataset-b/ept.json"
     )
     assert stages[2] == {
-        "type": "filters.ferry",
-        "dimensions": "=>Classification",
+        "type": "filters.merge",
+        "inputs": ["reader_0", "reader_1"],
+        "tag": "merged",
     }
     assert stages[3] == {
-        "type": "filters.reprojection",
-        "out_srs": "EPSG:3857",
+        "type": "filters.ferry",
+        "dimensions": "=>Classification",
     }
 
 
@@ -131,7 +153,11 @@ def test_build_pdal_pipeline_adds_optional_filters_and_writer(generator):
         "compression": "laszip",
         "filename": "points.laz",
     }
-    assert stages[-2] == {"type": "filters.reprojection", "out_srs": "EPSG:4326"}
+    assert stages[-2] == {
+        "type": "filters.reprojection",
+        "in_srs": "EPSG:3857+5703",
+        "out_srs": "EPSG:4326+5703",
+    }
     assert any(
         stage.get("type") == "filters.range"
         and stage.get("limits") == "Classification![18:18]"
@@ -379,3 +405,591 @@ def test_process_dsm_high_passes_elevation_methods(generator, tmp_path):
     expected = direct_normalization(generator, dsm, 18, 77030, 97566)
 
     assert not np.allclose(result, expected)
+
+
+def test_build_pdal_pipeline_rejects_ballpark_vertical_conversion(
+        generator, monkeypatch):
+    """A missing vertical grid must fail rather than silently keep heights."""
+    import pyproj
+    from pyproj.exceptions import ProjError
+
+    calls = []
+
+    def fail_from_crs(src_srs, target_srs, **kwargs):
+        calls.append((src_srs, target_srs, kwargs))
+        raise ProjError("missing vertical grid")
+
+    monkeypatch.setattr(
+        pyproj.Transformer, "from_crs", staticmethod(fail_from_crs))
+    record = {
+        "kind": "ngvd29",
+        "unit": "m",
+        "src_epsg": 7968,
+        "assume": False,
+        "mixed": False,
+        "target_epsg": 5703,
+    }
+    with pytest.raises(RuntimeError, match="ballpark"):
+        generator.build_pdal_pipeline(
+            EXTENT_3857,
+            ["dataset-a"],
+            0.5,
+            filterNoise=False,
+            reclassify=False,
+            savePointCloud=False,
+            vertical_records=[record],
+            target_epsg=5703,
+        )
+    assert calls == [(
+        "EPSG:3857+7968",
+        "EPSG:3857+5703",
+        {"always_xy": True, "allow_ballpark": False},
+    )]
+
+
+def test_vertical_conversion_error_rejects_non_finite_result(
+        generator, monkeypatch):
+    """A transform returning infinity at the tile cannot be accepted."""
+    import pyproj
+
+    class FakeTransformer:
+        @staticmethod
+        def from_crs(src_srs, target_srs, **kwargs):
+            return FakeTransformer()
+
+        def transform(self, *args):
+            return (float("inf"), float("inf"), float("inf"))
+
+    monkeypatch.setattr(pyproj, "Transformer", FakeTransformer)
+    error = generator._vertical_conversion_error(
+        "EPSG:3857+7968", "EPSG:3857+5703", [(-8237642.0, 4968191.0)])
+    assert error is not None
+    assert "non-finite" in str(error)
+
+
+def test_convertible_dataset_indices_skips_unconvertible_source(
+        generator, monkeypatch):
+    """A mixed-datum tile skips an unconvertible source instead of failing."""
+    samples = []
+
+    def conversion_error(src_srs, target_srs, sample_points_3857):
+        samples.append(sample_points_3857)
+        if (src_srs, target_srs) == ("EPSG:3857+5703", "EPSG:3857+6641"):
+            return RuntimeError("no real NAVD88 to PRVD02 transformation")
+        return None
+
+    monkeypatch.setattr(generator, "_vertical_conversion_error", conversion_error)
+    names = ["prvd02-dataset", "navd88-dataset"]
+    records = [
+        {"kind": "prvd02", "src_epsg": 6641, "target_epsg": 6641},
+        {"kind": "navd88", "src_epsg": 5703, "target_epsg": 5703},
+    ]
+    sample_points = generator._sample_points_3857(EXTENT_3857)
+
+    kept = generator._convertible_dataset_indices(
+        names, records, 6641, logging.getLogger(__name__), sample_points)
+
+    assert kept == [0]
+    assert samples == [sample_points]
+
+
+def test_convertible_dataset_indices_skips_egm2008_when_first_leg_fails(
+        generator, monkeypatch):
+    """An EGM2008 source with an unreadable geoid grid is dropped alone."""
+    def conversion_error(src_srs, target_srs, sample_points_3857):
+        if (src_srs, target_srs) == ("EPSG:3857+3855", "EPSG:4979"):
+            return RuntimeError("EGM2008 grid unavailable")
+        return None
+
+    monkeypatch.setattr(generator, "_vertical_conversion_error", conversion_error)
+    names = ["egm2008-dataset", "navd88-dataset"]
+    records = [
+        {"kind": "egm2008", "src_epsg": 3855, "target_epsg": 5703},
+        {"kind": "navd88", "src_epsg": 5703, "target_epsg": 5703},
+    ]
+    kept = generator._convertible_dataset_indices(
+        names, records, 5703, logging.getLogger(__name__),
+        generator._sample_points_3857(EXTENT_3857))
+
+    assert kept == [1]
+
+
+def test_convertible_dataset_indices_rejects_empty_dataset_list(generator):
+    """An empty dataset list gives a clear error instead of IndexError."""
+    with pytest.raises(RuntimeError, match="No datasets were available"):
+        generator._convertible_dataset_indices(
+            [], [], 5703, logging.getLogger(__name__),
+            generator._sample_points_3857(EXTENT_3857))
+
+
+def test_build_pdal_pipeline_rejects_unknown_vertical_datum(generator):
+    """A non-ellipsoidal record without a source EPSG must fail loudly."""
+    record = {
+        "kind": "unknown",
+        "unit": None,
+        "src_epsg": None,
+        "assume": True,
+        "mixed": False,
+        "target_epsg": 5703,
+    }
+    with pytest.raises(ValueError, match="no source vertical EPSG"):
+        generator.build_pdal_pipeline(
+            EXTENT_3857,
+            ["dataset-a"],
+            0.5,
+            filterNoise=False,
+            reclassify=False,
+            savePointCloud=False,
+            vertical_records=[record],
+            target_epsg=5703,
+        )
+
+
+def test_require_proj_grids_accepts_grids_split_across_search_path(
+        generator, monkeypatch, tmp_path):
+    """A grid is missing only when absent from every directory in PROJ_DATA."""
+    from download_proj_grids import PROJ_GRIDS
+    first = tmp_path / "first"
+    second = tmp_path / "second"
+    first.mkdir()
+    second.mkdir()
+    (first / "proj.db").touch()
+    grid_names = list(PROJ_GRIDS)
+    for grid_name in grid_names[:len(grid_names) // 2]:
+        (first / grid_name).touch()
+    for grid_name in grid_names[len(grid_names) // 2:]:
+        (second / grid_name).touch()
+
+    monkeypatch.setenv("PROJ_DATA", os.pathsep.join([str(first), str(second)]))
+    generator.require_proj_grids()
+
+    (second / grid_names[-1]).unlink()
+    with pytest.raises(RuntimeError, match=grid_names[-1]):
+        generator.require_proj_grids()
+
+
+def test_convertible_dataset_indices_fails_when_none_convertible(
+        generator, monkeypatch):
+    """If no source can reach the target datum, fail instead of an empty tile."""
+    monkeypatch.setattr(
+        generator,
+        "_vertical_conversion_error",
+        lambda src_srs, target_srs, sample_points_3857: RuntimeError(
+            "no transformation"),
+    )
+    record = {"kind": "navd88", "src_epsg": 5703, "target_epsg": 5703}
+
+    with pytest.raises(RuntimeError, match="cannot be converted"):
+        generator._convertible_dataset_indices(
+            ["navd88-dataset"], [record], 6641, logging.getLogger(__name__),
+            generator._sample_points_3857(EXTENT_3857))
+
+
+def test_build_pdal_pipeline_accepts_wkt_extent(generator):
+    """A WKT AOI string is normalized before sampling its centroid/corners."""
+    pipeline = generator.build_pdal_pipeline(
+        EXTENT_3857.wkt,
+        ["dataset-a"],
+        0.65,
+        filterNoise=False,
+        reclassify=False,
+        savePointCloud=False,
+    )
+
+    assert pipeline["pipeline"][0]["type"] == "readers.ept"
+
+
+def test_build_pdal_pipeline_samples_extent_corners(
+        generator, monkeypatch):
+    """Coverage checks sample the centroid and all four extent corners."""
+    captured = []
+
+    def conversion_error(src_srs, target_srs, sample_points_3857):
+        captured.extend(sample_points_3857)
+        return None
+
+    monkeypatch.setattr(generator, "_vertical_conversion_error", conversion_error)
+    record = {
+        "kind": "ngvd29",
+        "unit": "m",
+        "src_epsg": 7968,
+        "assume": False,
+        "mixed": False,
+        "target_epsg": 5703,
+    }
+    generator.build_pdal_pipeline(
+        EXTENT_3857,
+        ["dataset-a"],
+        0.5,
+        filterNoise=False,
+        reclassify=False,
+        savePointCloud=False,
+        vertical_records=[record],
+        target_epsg=5703,
+    )
+
+    bounds = EXTENT_3857.bounds
+    assert len(captured) == 5
+    assert set(captured) == {
+        (EXTENT_3857.centroid.x, EXTENT_3857.centroid.y),
+        (bounds[0], bounds[1]),
+        (bounds[0], bounds[3]),
+        (bounds[2], bounds[1]),
+        (bounds[2], bounds[3]),
+    }
+
+
+def test_build_pdal_pipeline_validates_egm2008_first_leg(
+        generator, monkeypatch):
+    """EGM2008 sources validate both grid conversion legs."""
+    calls = []
+
+    def conversion_error(src_srs, target_srs, sample_points_3857):
+        calls.append((src_srs, target_srs))
+        return None
+
+    monkeypatch.setattr(generator, "_vertical_conversion_error", conversion_error)
+    record = {
+        "kind": "egm2008",
+        "unit": "m",
+        "src_epsg": 3855,
+        "assume": False,
+        "mixed": False,
+        "target_epsg": 5703,
+    }
+    generator.build_pdal_pipeline(
+        EXTENT_3857,
+        ["dataset-a"],
+        0.5,
+        filterNoise=False,
+        reclassify=False,
+        savePointCloud=False,
+        vertical_records=[record],
+        target_epsg=5703,
+    )
+
+    assert ("EPSG:3857+3855", "EPSG:4979") in calls
+    assert ("EPSG:4979", "EPSG:3857+5703") in calls
+
+
+def test_get_3dep_data_passes_wkt_extent_to_pipeline(
+        generator, monkeypatch, tmp_path):
+    """get_3dep_data() uses its WKT expanded AOI without AttributeError."""
+    monkeypatch.chdir(tmp_path)
+    tile = generator.tile_to_aoi(18, 77030, 97566, expand_factor=1)
+    dataset_geom = box(*tile.bounds)
+    monkeypatch.setattr(generator, "names", ["dataset-a"])
+    monkeypatch.setattr(generator, "geometries_GCS", [box(-74, 40, -73, 41)])
+    monkeypatch.setattr(generator, "geometries_EPSG3857", [dataset_geom])
+    monkeypatch.setattr(generator, "urls", ["dataset-a"])
+    monkeypatch.setattr(generator, "num_points", [1000])
+    captured = []
+
+    def fake_pipeline(extent, *args, **kwargs):
+        captured.append(extent)
+        raise RuntimeError("stop after pipeline build")
+
+    monkeypatch.setattr(generator, "build_pdal_pipeline", fake_pipeline)
+
+    with pytest.raises(RuntimeError, match="stop after pipeline build"):
+        generator.get_3dep_data(
+            18, 77030, 97566, "mean", logging.getLogger("test"))
+    assert len(captured) == 1
+    assert isinstance(captured[0], str)
+    assert captured[0].startswith("POLYGON")
+
+
+def test_find_proj_db_supports_path_separated_directories(tmp_path):
+    """Fixture lookup finds proj.db in a path-separated PROJ data list."""
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    first = tmp_path / "first"
+    first.mkdir()
+    second = tmp_path / "second"
+    second.mkdir()
+    (second / "proj.db").write_text("database")
+    data_dir = os.pathsep.join([str(empty), str(first), str(second)])
+
+    assert find_proj_db(data_dir) == second / "proj.db"
+
+
+def test_get_3dep_data_falls_back_when_territory_target_is_unusable(
+        generator, monkeypatch, tmp_path, caplog):
+    """A failed territory target retries in NAVD88 when a source is usable."""
+    monkeypatch.chdir(tmp_path)
+    tile = generator.tile_to_aoi(18, 77030, 97566, expand_factor=1)
+    dataset_geom = box(*tile.bounds)
+    names = ["territory-source", "navd88-source"]
+    records = {
+        "territory-source": {
+            "kind": "ellipsoidal", "src_epsg": None, "assume": False,
+            "mixed": False, "target_epsg": 6641,
+        },
+        "navd88-source": {
+            "kind": "navd88", "src_epsg": 5703, "assume": False,
+            "mixed": False, "target_epsg": 5703,
+        },
+    }
+    monkeypatch.setattr(generator, "names", names)
+    monkeypatch.setattr(
+        generator, "geometries_GCS",
+        [box(-74, 40, -73, 41), box(-74, 40, -73, 41)])
+    monkeypatch.setattr(
+        generator, "geometries_EPSG3857", [dataset_geom, dataset_geom])
+    monkeypatch.setattr(generator, "urls", names)
+    monkeypatch.setattr(generator, "num_points", [1000, 2000])
+    monkeypatch.setattr(generator, "get_vertical_record", records.get)
+    monkeypatch.setattr(
+        generator, "_vertical_conversion_error",
+        lambda *args: RuntimeError("required grid unavailable"))
+    captured = {}
+
+    def fake_pipeline(extent, dataset_names, *args, **kwargs):
+        captured["target_epsg"] = kwargs["target_epsg"]
+        raise RuntimeError("stop after pipeline build")
+
+    monkeypatch.setattr(generator, "build_pdal_pipeline", fake_pipeline)
+
+    with caplog.at_level(logging.WARNING), pytest.raises(
+            RuntimeError, match="stop after pipeline build"):
+        generator.get_3dep_data(
+            18, 77030, 97566, "mean", logging.getLogger("test"))
+
+    assert captured["target_epsg"] == 5703
+    assert "falling back to NAVD88" in caplog.text
+
+
+def test_get_3dep_data_chooses_target_from_requested_tile_sources(
+        generator, monkeypatch, tmp_path, caplog):
+    """A buffer-only territory survey must not set the requested tile datum."""
+    monkeypatch.chdir(tmp_path)
+    original = generator.tile_to_aoi(18, 77030, 97566, expand_factor=0)
+    expanded = generator.tile_to_aoi(
+        18, 77030, 97566, expand_factor=generator.TILE_EXPANSION_FACTOR)
+    tile_geom = box(*original.bounds)
+    buffer_geom = box(
+        expanded.bounds[0], expanded.bounds[1],
+        (expanded.bounds[0] + original.bounds[0]) / 2,
+        expanded.bounds[3])
+    names = ["requested-navd88", "buffer-territory"]
+    records = {
+        "requested-navd88": {
+            "kind": "navd88", "src_epsg": 5703, "assume": False,
+            "mixed": False, "target_epsg": 5703,
+        },
+        "buffer-territory": {
+            "kind": "prvd02", "src_epsg": 6641, "assume": False,
+            "mixed": False, "target_epsg": 6641,
+        },
+    }
+    monkeypatch.setattr(generator, "names", names)
+    monkeypatch.setattr(
+        generator, "geometries_GCS",
+        [box(-74, 40, -73, 41), box(-74, 40, -73, 41)])
+    monkeypatch.setattr(
+        generator, "geometries_EPSG3857", [tile_geom, buffer_geom])
+    monkeypatch.setattr(generator, "urls", names)
+    monkeypatch.setattr(generator, "num_points", [1000, 2000])
+    monkeypatch.setattr(generator, "get_vertical_record", records.get)
+    monkeypatch.setattr(
+        generator, "_vertical_conversion_error",
+        lambda *args: RuntimeError("required grid unavailable"))
+    captured = {}
+
+    def fake_pipeline(extent, dataset_names, *args, **kwargs):
+        captured["target_epsg"] = kwargs["target_epsg"]
+        captured["datasets"] = dataset_names
+        raise RuntimeError("stop after pipeline build")
+
+    monkeypatch.setattr(generator, "build_pdal_pipeline", fake_pipeline)
+
+    with caplog.at_level(logging.WARNING), pytest.raises(
+            RuntimeError, match="stop after pipeline build"):
+        generator.get_3dep_data(
+            18, 77030, 97566, "mean", logging.getLogger("test"))
+
+    assert captured["target_epsg"] == 5703
+    assert captured["datasets"] == ["requested-navd88"]
+    assert "Skipping dataset buffer-territory" in caplog.text
+
+
+@pytest.mark.parametrize("target_epsg", ["5703", None, 5703.0, True])
+def test_load_vertical_index_rejects_non_integer_target_epsg(
+        generator, tmp_path, target_epsg):
+    """Malformed target EPSG values are rejected before serving tiles."""
+    index_path = tmp_path / "vertical_index.json"
+    index_path.write_text(json.dumps({
+        "datasets": {"dataset-a": vertical_record(target_epsg=target_epsg)}
+    }))
+
+    with pytest.raises(ValueError, match="non-integer 'target_epsg'"):
+        generator._load_vertical_index(index_path)
+
+
+@pytest.mark.parametrize(
+    "missing", ["kind", "unit", "src_epsg", "assume", "mixed", "note"])
+def test_load_vertical_index_rejects_incomplete_record(
+        generator, tmp_path, missing):
+    """Catalogs missing fields needed by renderers/builders are rejected."""
+    record = vertical_record()
+    del record[missing]
+    index_path = tmp_path / "vertical_index.json"
+    index_path.write_text(json.dumps({"datasets": {"dataset-a": record}}))
+
+    with pytest.raises(ValueError, match="missing fields"):
+        generator._load_vertical_index(index_path)
+
+
+def test_load_vertical_index_accepts_integer_target_epsg(generator, tmp_path):
+    """A valid integer target EPSG loads from the vertical index."""
+    datasets = {"dataset-a": vertical_record(target_epsg=6644)}
+    index_path = tmp_path / "vertical_index.json"
+    index_path.write_text(json.dumps({"datasets": datasets}))
+
+    assert generator._load_vertical_index(index_path) == datasets
+
+
+def test_load_vertical_index_rejects_known_record_without_source_epsg(
+        generator, tmp_path):
+    """A known non-ellipsoidal record needs a source datum to convert."""
+    record = vertical_record(kind="navd88", src_epsg=None, assume=False)
+    index_path = tmp_path / "vertical_index.json"
+    index_path.write_text(json.dumps({"datasets": {"dataset-a": record}}))
+
+    with pytest.raises(ValueError, match="no source EPSG"):
+        generator._load_vertical_index(index_path)
+
+
+def test_load_vertical_index_rejects_assumed_record_without_source_epsg(
+        generator, tmp_path):
+    """An assumed record cannot publish unverified heights under a target."""
+    record = vertical_record(kind="unknown", src_epsg=None, assume=True)
+    index_path = tmp_path / "vertical_index.json"
+    index_path.write_text(json.dumps({"datasets": {"dataset-a": record}}))
+
+    with pytest.raises(ValueError, match="no source EPSG"):
+        generator._load_vertical_index(index_path)
+
+
+def test_load_vertical_index_accepts_ellipsoidal_without_source_epsg(
+        generator, tmp_path):
+    """Ellipsoidal heights legitimately have no source vertical EPSG."""
+    datasets = {
+        "dataset-a": vertical_record(kind="ellipsoidal", src_epsg=None)
+    }
+    index_path = tmp_path / "vertical_index.json"
+    index_path.write_text(json.dumps({"datasets": datasets}))
+
+    assert generator._load_vertical_index(index_path) == datasets
+
+
+def test_require_proj_grids_uses_only_proj_data_when_set(
+        generator, monkeypatch, tmp_path):
+    """PROJ_DATA controls grid lookup and an empty value is fatal."""
+    proj_data = tmp_path / "proj-data"
+    proj_data.mkdir()
+    (proj_data / "proj.db").touch()
+    from download_proj_grids import PROJ_GRIDS
+    for grid_name in PROJ_GRIDS:
+        (proj_data / grid_name).touch()
+    proj_lib = tmp_path / "proj-lib"
+    proj_lib.mkdir()
+    (proj_lib / "proj.db").touch()
+    for grid_name in PROJ_GRIDS:
+        (proj_lib / grid_name).touch()
+
+    monkeypatch.setenv("PROJ_DATA", str(proj_data))
+    monkeypatch.setenv("PROJ_LIB", str(proj_lib))
+    generator.require_proj_grids()
+
+    monkeypatch.setenv("PROJ_DATA", "")
+    with pytest.raises(RuntimeError, match="did not resolve to any directory"):
+        generator.require_proj_grids()
+
+
+def test_require_proj_grids_rejects_missing_proj_database(
+        generator, monkeypatch, tmp_path):
+    """A grid-only PROJ_DATA directory is rejected before transformations run."""
+    proj_data = tmp_path / "proj-data"
+    proj_data.mkdir()
+    from download_proj_grids import PROJ_GRIDS
+    for grid_name in PROJ_GRIDS:
+        (proj_data / grid_name).touch()
+
+    monkeypatch.setenv("PROJ_DATA", str(proj_data))
+    with pytest.raises(RuntimeError, match="proj.db"):
+        generator.require_proj_grids()
+
+
+def test_require_proj_grids_falls_back_to_proj_lib_only_when_proj_data_unset(
+        generator, monkeypatch, tmp_path):
+    """PROJ_LIB is consulted only when PROJ_DATA is entirely unset."""
+    proj_lib = tmp_path / "proj-lib"
+    proj_lib.mkdir()
+    (proj_lib / "proj.db").touch()
+    from download_proj_grids import PROJ_GRIDS
+    for grid_name in PROJ_GRIDS:
+        (proj_lib / grid_name).touch()
+
+    monkeypatch.delenv("PROJ_DATA", raising=False)
+    monkeypatch.setenv("PROJ_LIB", str(proj_lib))
+    generator.require_proj_grids()
+
+    monkeypatch.setenv("PROJ_DATA", "")
+    with pytest.raises(RuntimeError):
+        generator.require_proj_grids()
+
+
+def test_choose_target_epsg_weights_sources_by_covered_area(generator):
+    """A small territory sliver must not outvote the survey covering the tile."""
+    records = [
+        {'target_epsg': 5703},
+        {'target_epsg': 6641},
+    ]
+
+    assert generator.choose_target_epsg(records, [90.0, 10.0]) == 5703
+    assert generator.choose_target_epsg(records, [10.0, 90.0]) == 6641
+
+
+def test_get_3dep_data_fails_when_conversion_drops_requested_coverage(
+        generator, monkeypatch, tmp_path, caplog):
+    """An unconvertible source covering the requested tile must not be skipped."""
+    monkeypatch.chdir(tmp_path)
+    original = generator.tile_to_aoi(18, 77030, 97566, expand_factor=0)
+    expanded = generator.tile_to_aoi(
+        18, 77030, 97566, expand_factor=generator.TILE_EXPANSION_FACTOR)
+    x0, y0, x1, y1 = original.bounds
+    split = x0 + (x1 - x0) * 0.6
+    large_geom = box(x0, y0, split, y1)
+    small_geom = box(split, y0, x1, y1)
+    names = ["requested-navd88", "requested-unconvertible"]
+    records = {
+        "requested-navd88": {
+            "kind": "navd88", "src_epsg": 5703, "assume": False,
+            "mixed": False, "target_epsg": 5703,
+        },
+        "requested-unconvertible": {
+            "kind": "prvd02", "src_epsg": 6641, "assume": False,
+            "mixed": False, "target_epsg": 6641,
+        },
+    }
+    monkeypatch.setattr(generator, "names", names)
+    monkeypatch.setattr(
+        generator, "geometries_GCS",
+        [box(-74, 40, -73, 41), box(-74, 40, -73, 41)])
+    monkeypatch.setattr(
+        generator, "geometries_EPSG3857", [large_geom, small_geom])
+    monkeypatch.setattr(generator, "urls", names)
+    monkeypatch.setattr(generator, "num_points", [1000, 2000])
+    monkeypatch.setattr(generator, "get_vertical_record", records.get)
+    monkeypatch.setattr(
+        generator, "_vertical_conversion_error",
+        lambda src, target, points: (
+            RuntimeError("required grid unavailable")
+            if src.endswith("+6641") else None))
+
+    with caplog.at_level(logging.WARNING), pytest.raises(
+            RuntimeError, match="uncovered patch"):
+        generator.get_3dep_data(
+            18, 77030, 97566, "mean", logging.getLogger("test"))
+    assert "Skipping dataset requested-unconvertible" in caplog.text

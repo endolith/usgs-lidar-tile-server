@@ -23,6 +23,16 @@ RUN python /app/download_proj_grids.py --proj-dir /opt/conda/envs/lidar/share/pr
 # Copy your code
 COPY lidar_tile_generator.py /app/lidar_tile_generator.py
 
+# Startup validation imports validate_index() from build_vertical_index.py.
+COPY build_vertical_index.py /app/build_vertical_index.py
+
+# The generator needs vertical_index.json (vertical datum and unit of every
+# 3DEP dataset) to convert heights to one datum. It fails at startup if the
+# file is missing, so it must be copied alongside the code. This bundled
+# snapshot goes stale when 3DEP adds datasets or changes datum metadata;
+# regenerate it and rebuild the image to pick up those changes.
+COPY vertical_index.json /app/vertical_index.json
+
 # --- VERSIONING -------------------------------------------------------------
 # CRITICAL: ARG must be declared AFTER all cacheable layers!
 #
@@ -43,7 +53,9 @@ WORKDIR /app
 ENV SERVER_VERSION=$SERVER_VERSION
 LABEL maintainer="endolith" \
       description="USGS LIDAR tile server for generating DSM tiles from 3DEP data" \
-      git-commit="$SERVER_VERSION"
+      git-commit="$SERVER_VERSION" \
+      vertical-datum="All sources convert to NAVD88 metres (EPSG:5703), or the local tidal datum in US territories; PROJ geoid/EGM2008/VERTCON grids are bundled" \
+      vertical-fallback="Datasets missing from vertical_index.json are assumed NAVD88 metres and logged per tile"
 
 # Activate the conda environment and run the Lambda handler
 # Use conda activate instead of conda run to avoid the wrapper that's causing EOFError
