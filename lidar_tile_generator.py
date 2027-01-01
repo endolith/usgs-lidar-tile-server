@@ -68,6 +68,7 @@ For ease-of-use, it is suggested to launch and execute these notebooks on <a hre
 """
 
 import base64
+import hashlib
 import json
 import logging
 import math
@@ -80,6 +81,7 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 
 import boto3
+from botocore.exceptions import BotoCoreError, ClientError
 import geopandas as gpd
 import mercantile
 import numpy as np
@@ -290,6 +292,11 @@ def ground_area_m2(poly):
 DEFAULT_VERTICAL_EPSG = 5703  # NAVD88 metres
 VERTICAL_INDEX_FILE = os.path.join(
     os.path.dirname(os.path.abspath(__file__)), 'vertical_index.json')
+VERTICAL_INDEX_CACHE_KEY = 'cache/vertical_index.json'
+VERTICAL_INDEX_MAX_AGE = timedelta(hours=24)
+VERTICAL_INDEX_SURVEY_TIMEOUT_DEFAULT = 30.0
+VERTICAL_INDEX_ACCEPTED = True
+VERTICAL_INDEX_ETAG = None
 
 
 def _validate_vertical_index(index):
@@ -299,16 +306,72 @@ def _validate_vertical_index(index):
     return validate_index(index)
 
 
+def _vertical_index_fingerprint():
+    """Return a stable identity for the vertical catalog currently loaded."""
+    payload = json.dumps(
+        VERTICAL_INDEX, sort_keys=True, separators=(',', ':')
+    ).encode('utf-8')
+    return hashlib.sha256(payload).hexdigest()
 
 
+def _artifact_marker_path(filename):
+    return f"{filename}.vertical-index"
 
 
+def _artifact_matches_vertical_index(filename):
+    try:
+        with open(_artifact_marker_path(filename)) as f:
+            return f.read().strip() == _vertical_index_fingerprint()
+    except OSError:
+        return False
 
 
+def _mark_artifact_vertical_index(filename, tile_logger=None):
+    """Record which catalog produced a locally cached artifact."""
+    marker = _artifact_marker_path(filename)
+    try:
+        os.makedirs(os.path.dirname(marker) or '.', exist_ok=True)
+        with open(marker, 'w') as f:
+            f.write(_vertical_index_fingerprint() + '\n')
+    except OSError as e:
+        message = (
+            f"Could not record vertical index fingerprint for {filename}: "
+            f"{e}; cached artifact will not be reused"
+        )
+        if tile_logger is not None:
+            tile_logger.warning(message)
+        else:
+            logger.warning(message)
 
 
+def _cached_artifact_is_current(filename, tile_logger):
+    """Return whether a local artifact was built by the loaded catalog.
+
+    Lambda can retain ``/tmp`` files across invocation resets. An artifact
+    from a worker serving a different or unaccepted rebuild must not be reused
+    by a later accepted worker, so no marker (or a mismatched marker) means
+    the file is discarded before regeneration.
+    """
+    if not os.path.exists(filename):
+        return False
+    if _artifact_matches_vertical_index(filename):
+        return True
+    tile_logger.warning(
+        f"Discarding cached artifact {filename} created with a different or "
+        "unknown vertical index")
+    _discard_cached_artifact(filename, tile_logger)
+    return False
 
 
+def _discard_cached_artifact(filename, tile_logger):
+    for path in (filename, _artifact_marker_path(filename)):
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            tile_logger.warning(
+                f"Could not discard cached artifact {path}: {e}")
 
 
 def _load_vertical_index(path):
@@ -316,10 +379,229 @@ def _load_vertical_index(path):
         return _validate_vertical_index(json.load(f))
 
 
+def _vertical_index_survey_timeout():
+    raw = os.environ.get('VERTICAL_INDEX_SURVEY_TIMEOUT_SECONDS')
+    if raw is None:
+        return VERTICAL_INDEX_SURVEY_TIMEOUT_DEFAULT
+    try:
+        timeout = float(raw)
+    except ValueError as e:
+        raise RuntimeError(
+            "VERTICAL_INDEX_SURVEY_TIMEOUT_SECONDS must be a positive "
+            f"number of seconds, got {raw!r}") from e
+    if not math.isfinite(timeout) or timeout <= 0:
+        raise RuntimeError(
+            "VERTICAL_INDEX_SURVEY_TIMEOUT_SECONDS must be a positive "
+            f"number of seconds, got {raw!r}")
+    return timeout
 
 
+def _load_lambda_vertical_index(names):
+    """Load a fresh S3 vertical index or rebuild it from an EPT survey.
+
+    A warm Lambda keeps the returned mapping in memory; this runs only during
+    cold initialization. If S3 has no usable copy, or its copy is over 24
+    hours old, rebuild from the loaded dataset names and upload the result so
+    the next cold start can reuse it. Rebuilds combine the prior S3 catalog
+    (even when stale) with the bundled snapshot: known S3 records are
+    authoritative, and known bundled records fill gaps where S3 has no known
+    mapping, so a successful metadata lookup without usable WKT cannot erase an
+    established datum or hide a newer bundled mapping. Failed survey rows never
+    publish a degraded catalog; if the existing baseline already has known
+    mappings for those datasets, a catalog rebuilt from successful rows and
+    that known baseline is served without refreshing S3, otherwise startup
+    fails: serving tiles with an untrusted datum index would silently mislabel
+    heights. An S3 object that cannot be read or validated is not overwritten;
+    the local rebuild is served without publishing shared tiles. If the
+    conditional upload fails for any reason, read S3 back and accept it only
+    when it contains a fresh valid catalog; never retry an overwrite.
+    """
+    global VERTICAL_INDEX_ACCEPTED, VERTICAL_INDEX_ETAG
+    VERTICAL_INDEX_ACCEPTED = False
+    VERTICAL_INDEX_ETAG = None
+    existing = None
+    cache_etag = None
+    cached_object_unusable = False
+    obj = None
+    try:
+        obj = s3.get_object(
+            Bucket=BUCKET_NAME, Key=VERTICAL_INDEX_CACHE_KEY)
+        last_modified = obj['LastModified']
+        index = json.loads(obj['Body'].read().decode('utf-8'))
+        datasets = _validate_vertical_index(index)
+        if datetime.now(timezone.utc) - last_modified < VERTICAL_INDEX_MAX_AGE:
+            logger.info("Using cached vertical index from S3 (fresh)")
+            VERTICAL_INDEX_ACCEPTED = True
+            VERTICAL_INDEX_ETAG = obj.get('ETag')
+            return datasets
+        cache_etag = obj.get('ETag')
+        existing = datasets
+        logger.info("S3 cached vertical index is stale - rebuilding from EPT")
+    except (BotoCoreError, ClientError, OSError, ValueError, KeyError,
+            TypeError) as e:
+        cached_object_unusable = obj is not None
+        logger.info(f"No usable S3 vertical index cache found: {e}")
+
+    try:
+        bundled = _load_vertical_index(VERTICAL_INDEX_FILE)
+    except (OSError, ValueError, KeyError) as e:
+        logger.warning(
+            "Could not load bundled vertical index as preservation "
+            "baseline: %s", e)
+        bundled = {}
+
+    if existing is None:
+        existing = bundled
+    else:
+        combined = dict(existing)
+        for name, record in bundled.items():
+            current = combined.get(name)
+            if current is None or (
+                    current.get('assume') and not record.get('assume')):
+                combined[name] = record
+        existing = combined
+
+    from build_vertical_index import build_index, classify
+    from survey_vertical_crs import survey_names
+
+    timeout = _vertical_index_survey_timeout()
+    logger.info(
+        "Surveying 3DEP datasets for vertical CRS (deadline %.0fs)...",
+        timeout)
+    rows = survey_names(list(names), workers=16, timeout=timeout)
+    # A successful metadata download is not by itself a verified datum:
+    # classify() marks rows that lack usable vertical evidence as assumed.
+    # Preserve an established non-assumed baseline for such a row, but never
+    # mint or upload a fresh NAVD88 assumption during automatic rebuild.
+    failed = [row for row in rows if row.get('status') != 'ok']
+    unverified = [
+        row for row in rows
+        if row.get('status') == 'ok' and classify(row)['assume']
+    ]
+    unverified_without_known = [
+        row for row in unverified
+        if not (row.get('name') in existing
+                and not existing[row['name']].get('assume'))
+    ]
+    if unverified_without_known:
+        shown = unverified_without_known[:5]
+        details = "; ".join(
+            f"{row.get('name')}: unverified datum "
+            f"({classify(row)['note']})"
+            for row in shown)
+        if len(unverified_without_known) > len(shown):
+            details += f"; and {len(unverified_without_known) - len(shown)} more"
+        raise RuntimeError(
+            "Vertical CRS survey did not verify a datum and no known "
+            f"baseline exists for {len(unverified_without_known)} dataset(s): "
+            f"{details}")
+    if failed:
+        shown = failed[:5]
+        details = "; ".join(
+            f"{row.get('name')}: {row.get('status')}"
+            + (f" ({row.get('error')})" if row.get('error') else "")
+            for row in shown)
+        if len(failed) > len(shown):
+            details += f"; and {len(failed) - len(shown)} more"
+        known_baseline = all(
+            row.get('name') in existing
+            and not existing[row['name']].get('assume')
+            for row in failed)
+        if known_baseline:
+            index, counts, preserved = build_index(rows, existing=existing)
+            datasets = _validate_vertical_index(index)
+            logger.warning(
+                "Vertical CRS survey failed for %d dataset(s) (%s); serving "
+                "a rebuilt catalog from successful rows and the known baseline "
+                "without refreshing S3",
+                len(failed), details)
+            return datasets
+        raise RuntimeError(
+            f"Vertical CRS survey failed for {len(failed)} dataset(s): "
+            f"{details}")
+    index, counts, preserved = build_index(rows, existing=existing)
+    datasets = _validate_vertical_index(index)
+    logger.info(
+        "Built vertical index for %d datasets (%d preserved known entries)",
+        len(datasets), len(preserved))
+
+    if cached_object_unusable:
+        logger.warning(
+            "Existing S3 vertical index object could not be read or "
+            "validated; serving local rebuild without overwriting it or "
+            "publishing shared tiles")
+        return datasets
+
+    try:
+        put_kwargs = {
+            'Bucket': BUCKET_NAME,
+            'Key': VERTICAL_INDEX_CACHE_KEY,
+            'Body': json.dumps(index, indent=1, sort_keys=True).encode('utf-8'),
+            'ContentType': 'application/json',
+        }
+        if cache_etag is not None:
+            put_kwargs['IfMatch'] = cache_etag
+        else:
+            put_kwargs['IfNoneMatch'] = '*'
+        put_response = s3.put_object(**put_kwargs)
+        logger.info("Uploaded fresh vertical index to S3 cache")
+        VERTICAL_INDEX_ACCEPTED = True
+        VERTICAL_INDEX_ETAG = (
+            put_response.get('ETag') if put_response else None)
+    except Exception as e:
+        conflict = _is_catalog_write_conflict(e)
+        if conflict:
+            logger.warning(
+                "Vertical index upload conflicted with another refresh; "
+                "loading the accepted S3 catalog: %s", e)
+        else:
+            logger.warning(f"Failed to upload vertical index to S3: {e}")
+        try:
+            accepted_obj = s3.get_object(
+                Bucket=BUCKET_NAME, Key=VERTICAL_INDEX_CACHE_KEY)
+            accepted_index = json.loads(
+                accepted_obj['Body'].read().decode('utf-8'))
+            accepted_datasets = _validate_vertical_index(accepted_index)
+            accepted_age = (
+                datetime.now(timezone.utc) - accepted_obj['LastModified'])
+        except Exception as read_error:
+            if conflict:
+                raise RuntimeError(
+                    "Vertical index upload conflicted and the accepted "
+                    f"catalog could not be loaded: {read_error}") from read_error
+            logger.warning(
+                "Could not confirm whether the vertical index upload "
+                "committed; withholding shared tile publication: %s",
+                read_error)
+            return datasets
+        if accepted_age < VERTICAL_INDEX_MAX_AGE:
+            if not conflict:
+                logger.warning(
+                    "Vertical index upload result was uncertain; S3 now "
+                    "contains an accepted catalog")
+            VERTICAL_INDEX_ACCEPTED = True
+            VERTICAL_INDEX_ETAG = accepted_obj.get('ETag')
+            return accepted_datasets
+        if conflict:
+            logger.warning(
+                "Vertical index upload conflicted but the existing S3 "
+                "catalog is stale; withholding shared tile publication")
+        else:
+            logger.warning(
+                "Vertical index upload failed and S3 does not contain a "
+                "fresh accepted catalog; withholding shared tile publication")
+    return datasets
 
 
+def _is_catalog_write_conflict(error):
+    """Return whether an S3 PutObject failed because the ETag changed."""
+    if not isinstance(error, ClientError):
+        return False
+    response = error.response or {}
+    code = str(response.get('Error', {}).get('Code', ''))
+    status = response.get('ResponseMetadata', {}).get('HTTPStatusCode')
+    return status in (409, 412) or code in (
+        'ConditionalRequestConflict', 'PreconditionFailed', '409', '412')
 
 
 def get_vertical_record(name):
@@ -1111,17 +1393,19 @@ else:
 logger.info('Done. 3DEP polygons downloaded and projected to Web Mercator '
             '(EPSG:3857)')
 
-# The generator reads the bundled vertical datum index at startup. The index
-# is part of the image, so every worker for an image revision uses the same
-# vertical datum snapshot. Regenerate it with build_vertical_index.py.
-try:
-    VERTICAL_INDEX = _load_vertical_index(VERTICAL_INDEX_FILE)
-except (OSError, ValueError, KeyError) as e:
-    raise RuntimeError(
-        f"Could not load the vertical datum index at {VERTICAL_INDEX_FILE}. "
-        "It is required to convert 3DEP heights to a common datum. "
-        "Regenerate it with build_vertical_index.py. "
-        f"({e.__class__.__name__}: {e})") from e
+# The Lambda vertical index is refreshed from S3 (or an EPT survey) after the
+# dataset names are loaded. Local development uses the bundled snapshot.
+if os.getenv('AWS_LAMBDA_FUNCTION_NAME'):
+    VERTICAL_INDEX = _load_lambda_vertical_index(names)
+else:
+    try:
+        VERTICAL_INDEX = _load_vertical_index(VERTICAL_INDEX_FILE)
+    except (OSError, ValueError, KeyError) as e:
+        raise RuntimeError(
+            f"Could not load the vertical datum index at {VERTICAL_INDEX_FILE}. "
+            "It is required to convert 3DEP heights to a common datum. "
+            "Regenerate it with build_vertical_index.py. "
+            f"({e.__class__.__name__}: {e})") from e
 
 """
 If **option 1** is chosen, running the next cell will load the shapefile and
@@ -1345,7 +1629,8 @@ def get_3dep_data(zoom, x, y, grid_method, tile_logger):
     pc_filename = f"{base_path}/pointclouds/{zoom}/{x}/{y}.laz"
     dsm_filename = f"{base_path}/dsms/{grid_method}/{zoom}/{x}/{y}.tif"
 
-    if os.path.exists(pc_filename):
+    pc_cached = _cached_artifact_is_current(pc_filename, tile_logger)
+    if pc_cached:
         tile_logger.debug(f"Using existing point cloud data: {pc_filename}")
         pc_pipeline = {
             "pipeline": [
@@ -1355,73 +1640,99 @@ def get_3dep_data(zoom, x, y, grid_method, tile_logger):
                 }
             ]
         }
+    elif os.path.exists(pc_filename):
+        # The stale point cloud could not be removed. It is only a local
+        # cache: the DSM pipeline reads the EPT sources directly, so leave the
+        # unverified file unused and render the tile without refreshing it.
+        tile_logger.warning(
+            f"Could not discard stale cached point cloud {pc_filename}; "
+            "skipping the point-cloud cache and rendering the DSM from EPT")
+        pc_pipeline = None
     else:
         tile_logger.debug("Fetching point cloud data from AWS and saving "
                           f"as: {pc_filename}")
-        # Ensure directory exists before saving
-        with timed("Directory creation", tile_logger):
-            os.makedirs(os.path.dirname(pc_filename), exist_ok=True)
+        try:
+            # Ensure directory exists before saving
+            with timed("Directory creation", tile_logger):
+                os.makedirs(os.path.dirname(pc_filename), exist_ok=True)
+        except OSError as e:
+            tile_logger.warning(
+                f"Could not prepare cached point cloud directory for "
+                f"{pc_filename}; skipping it and rendering the DSM from EPT: "
+                f"{e}")
+            pc_pipeline = None
+        else:
+            # Build the PDAL pipeline
+            with timed("Pointcloud pipeline configuration", tile_logger):
+                pc_pipeline = build_pdal_pipeline(
+                    AOI_EPSG3857_wkt, usgs_3dep_datasets, pointcloud_resolution,
+                    filterNoise=False, reclassify=reclassify, savePointCloud=True,
+                    outCRS=3857, pc_outName=pc_filename[:-4], pc_outType='laz',
+                    vertical_records=vertical_records, target_epsg=target_epsg)
 
-        # Build the PDAL pipeline
-        with timed("Pointcloud pipeline configuration", tile_logger):
-            pc_pipeline = build_pdal_pipeline(
-                AOI_EPSG3857_wkt, usgs_3dep_datasets, pointcloud_resolution,
-                filterNoise=False, reclassify=reclassify, savePointCloud=True,
-                outCRS=3857, pc_outName=pc_filename[:-4], pc_outType='laz',
-                vertical_records=vertical_records, target_epsg=target_epsg)
-
-            # Enable PDAL threading for point cloud processing
-            # With 10GB Lambda memory, we have significant CPU resources available
-            # This will parallelize filters, reprojection, and other PDAL operations
-            pc_pipeline['threads'] = 8  # Use 8 threads for point cloud processing
+                # Enable PDAL threading for point cloud processing
+                # With 10GB Lambda memory, we have significant CPU resources available
+                # This will parallelize filters, reprojection, and other PDAL operations
+                pc_pipeline['threads'] = 8  # Use 8 threads for point cloud processing
 
     # SMRF reclassification needs every point in memory, so those runs use
     # execute(); otherwise execute_streaming() keeps memory use bounded.
     tile_logger.info("Executing pointcloud pipeline")
-    with timed("Point cloud pipeline", tile_logger):
-        if not os.path.exists(pc_filename):
-            # Create PDAL pipeline object
-            with timed("PDAL pipeline creation", tile_logger):
-                pipeline = pdal.Pipeline(json.dumps(pc_pipeline))
-
-            # Execute the pipeline
-            pipeline_execution_start = time.time()
-            if reclassify:
-                pipeline.execute()
-            else:
-                pipeline.execute_streaming(chunk_size=1000000)
-            pipeline_execution_time = time.time() - pipeline_execution_start
-            tile_logger.info(f"PDAL pipeline execution: {pipeline_execution_time:.3f}s")
-
-            # Check file size to estimate data transfer and point count
+    if pc_pipeline is not None:
+        if not pc_cached:
             try:
-                file_size = os.path.getsize(pc_filename)
-                file_size_mb = file_size / 1e6
-                tile_logger.info(f"Point cloud file size: {file_size_mb:.1f} MB")
+                with timed("Point cloud pipeline", tile_logger):
+                    # Create PDAL pipeline object
+                    with timed("PDAL pipeline creation", tile_logger):
+                        pipeline = pdal.Pipeline(json.dumps(pc_pipeline))
 
-                # Estimate point count from file size (LAS/LAZ files are ~20-30 bytes per point)
-                # TODO: Why can't we count the actual number of points?
-                estimated_points = int(file_size / 25)  # Rough estimate
-                tile_logger.info(f"Estimated points from file size: {estimated_points:,}")
+                    # Execute the pipeline
+                    pipeline_execution_start = time.time()
+                    if reclassify:
+                        pipeline.execute()
+                    else:
+                        pipeline.execute_streaming(chunk_size=1000000)
+                    _mark_artifact_vertical_index(pc_filename, tile_logger)
+                    pipeline_execution_time = time.time() - pipeline_execution_start
+                    tile_logger.info(f"PDAL pipeline execution: {pipeline_execution_time:.3f}s")
 
-                if pipeline_execution_time > 0:
-                    transfer_rate = file_size_mb / pipeline_execution_time
-                    tile_logger.info(f"Effective transfer rate: {transfer_rate:.1f} MB/s")
+                    # Check file size to estimate data transfer and point count
+                    try:
+                        file_size = os.path.getsize(pc_filename)
+                        file_size_mb = file_size / 1e6
+                        tile_logger.info(f"Point cloud file size: {file_size_mb:.1f} MB")
+
+                        # Estimate point count from file size (LAS/LAZ files are ~20-30 bytes per point)
+                        # TODO: Why can't we count the actual number of points?
+                        estimated_points = int(file_size / 25)  # Rough estimate
+                        tile_logger.info(f"Estimated points from file size: {estimated_points:,}")
+
+                        if pipeline_execution_time > 0:
+                            transfer_rate = file_size_mb / pipeline_execution_time
+                            tile_logger.info(f"Effective transfer rate: {transfer_rate:.1f} MB/s")
+                    except Exception as e:
+                        tile_logger.debug(f"Could not get file size: {e}")
+
+                    # Note: PDAL Python API doesn't provide detailed stats like the command-line version
+                    # The pipeline execution time above includes all operations (download + processing)
+                    tile_logger.info("Pipeline execution includes: downloading from AWS S3, filtering, reprojection, and saving")
             except Exception as e:
-                tile_logger.debug(f"Could not get file size: {e}")
-
-            # Note: PDAL Python API doesn't provide detailed stats like the command-line version
-            # The pipeline execution time above includes all operations (download + processing)
-            tile_logger.info("Pipeline execution includes: downloading from AWS S3, filtering, reprojection, and saving")
+                # A partial LAZ can consume the shared /tmp space needed by
+                # the DSM/JPEG, so remove it before continuing rasterization.
+                _discard_cached_artifact(pc_filename, tile_logger)
+                tile_logger.warning(
+                    f"Could not refresh cached point cloud {pc_filename}; "
+                    f"skipping it and rendering the DSM from EPT: {e}")
         else:
-            tile_logger.info("Using cached point cloud file")
-            # Get info about cached file
-            try:
-                file_size = os.path.getsize(pc_filename)
-                file_size_mb = file_size / 1e6
-                tile_logger.info(f"Cached point cloud file size: {file_size_mb:.1f} MB")
-            except Exception as e:
-                tile_logger.debug(f"Could not get cached file size: {e}")
+            with timed("Point cloud pipeline", tile_logger):
+                tile_logger.info("Using cached point cloud file")
+                # Get info about cached file
+                try:
+                    file_size = os.path.getsize(pc_filename)
+                    file_size_mb = file_size / 1e6
+                    tile_logger.info(f"Cached point cloud file size: {file_size_mb:.1f} MB")
+                except Exception as e:
+                    tile_logger.debug(f"Could not get cached file size: {e}")
     tile_logger.debug("Done with point cloud pipeline")
 
     # Create DSM pipeline - use expanded AOI for bounds to get extra context
@@ -1639,7 +1950,8 @@ def get_tile_filename(grid_method, zoom, x, y):
     return f'{base_path}/{grid_method}/{zoom}/{x}/{y}.jpg'
 
 
-def save_tile_jpg(high_pass_dsm, zoom, x, y, grid_method, tile_logger, tile_size=256):
+def save_tile_jpg(high_pass_dsm, zoom, x, y, grid_method, tile_logger,
+                  tile_size=256, filename=None):
     tile_logger.info("save_tile_jpg started")
 
     # The DSM data shape should now be consistent with the tile boundary
@@ -1658,7 +1970,7 @@ def save_tile_jpg(high_pass_dsm, zoom, x, y, grid_method, tile_logger, tile_size
         fig.subplots_adjust(left=0, right=1, top=1,
                             bottom=0, wspace=0, hspace=0)
 
-    tile_filename = get_tile_filename(grid_method, zoom, x, y)
+    tile_filename = filename or get_tile_filename(grid_method, zoom, x, y)
 
     # Ensure the directory structure exists
     os.makedirs(os.path.dirname(tile_filename), exist_ok=True)
@@ -1696,7 +2008,7 @@ def generate_tile(grid_method, zoom, x, y):
     tile_filename = get_tile_filename(grid_method, zoom, x, y)
     tile_logger.info(f"Checking for existing tile: {tile_filename}")
 
-    if os.path.exists(tile_filename):
+    if _cached_artifact_is_current(tile_filename, tile_logger):
         tile_logger.info("Using existing tile from cache")
         with open(tile_filename, 'rb') as f:
             return f.read(), 'image/jpeg', 200
@@ -1724,14 +2036,29 @@ def generate_tile(grid_method, zoom, x, y):
     with timed("Image processing", tile_logger):
         high_pass_dsm = process_dsm(dsm, grid_method, zoom, x, y, tile_logger)
 
-    with timed("Tile save", tile_logger):
-        tile_filename = save_tile_jpg(high_pass_dsm, zoom, x, y, grid_method, tile_logger, 256)
+    final_filename = get_tile_filename(grid_method, zoom, x, y)
+    temp_filename = f"{final_filename}.tmp-{os.getpid()}"
+    try:
+        with timed("Tile save", tile_logger):
+            saved_filename = save_tile_jpg(
+                high_pass_dsm, zoom, x, y, grid_method, tile_logger, 256,
+                filename=temp_filename)
 
-    # -------------------------------------------------------------------
-    # Embed metadata into the generated JPEG
-    # -------------------------------------------------------------------
-    with timed("Metadata embedding", tile_logger):
-        embed_metadata_jpg(tile_filename, meta_dict, tile_logger)
+        # -------------------------------------------------------------------
+        # Embed metadata into the generated JPEG
+        # -------------------------------------------------------------------
+        with timed("Metadata embedding", tile_logger):
+            embed_metadata_jpg(saved_filename, meta_dict, tile_logger)
+
+        os.replace(saved_filename, final_filename)
+        _mark_artifact_vertical_index(final_filename, tile_logger)
+        tile_filename = final_filename
+    except BaseException:
+        try:
+            os.remove(temp_filename)
+        except FileNotFoundError:
+            pass
+        raise
 
     # Read the generated tile
     with open(tile_filename, 'rb') as f:
@@ -1747,16 +2074,75 @@ def tile_exists_in_s3(key):
         return False
 
 
+def _publication_catalog_is_current(tile_logger):
+    """Return whether the loaded catalog still matches S3 before publishing.
+
+    Warm workers load the vertical catalog only at initialization. Another
+    worker can legitimately refresh S3 while this one stays warm, leaving the
+    old worker with a valid local cache marker and an accepted startup flag.
+    Compare S3's catalog ETag immediately before a shared tile write; on a
+    change, withhold the tile generated under the old catalog and reload the
+    accepted mapping so subsequent requests use it.
+    """
+    global VERTICAL_INDEX, VERTICAL_INDEX_ETAG
+    if not VERTICAL_INDEX_ACCEPTED:
+        return False
+    local_etag = VERTICAL_INDEX_ETAG
+    if local_etag is None:
+        tile_logger.warning(
+            "Cannot verify the accepted vertical catalog before publishing "
+            "(no S3 ETag recorded); withholding shared tile publication")
+        return False
+    try:
+        head = s3.head_object(
+            Bucket=BUCKET_NAME, Key=VERTICAL_INDEX_CACHE_KEY)
+    except Exception as e:
+        tile_logger.warning(
+            "Could not verify the accepted vertical catalog before "
+            f"publishing ({e}); withholding shared tile publication")
+        return False
+    current_etag = head.get('ETag')
+    if current_etag == local_etag:
+        return True
+    tile_logger.warning(
+        "Accepted vertical catalog changed in S3 (loaded ETag %s, current "
+        "%s); withholding this tile generated under the old catalog",
+        local_etag, current_etag)
+    try:
+        obj = s3.get_object(
+            Bucket=BUCKET_NAME, Key=VERTICAL_INDEX_CACHE_KEY)
+        accepted_index = json.loads(obj['Body'].read().decode('utf-8'))
+        accepted_datasets = _validate_vertical_index(accepted_index)
+        accepted_etag = obj.get('ETag')
+        if accepted_etag != current_etag or accepted_etag is None:
+            tile_logger.warning(
+                "Accepted vertical catalog changed again while reloading; "
+                "keeping this worker fenced for later requests")
+            return False
+    except Exception as e:
+        tile_logger.warning(
+            "Could not reload the new accepted vertical catalog (%s); "
+            "keeping this worker fenced for later requests", e)
+        return False
+    VERTICAL_INDEX = accepted_datasets
+    VERTICAL_INDEX_ETAG = accepted_etag
+    tile_logger.info(
+        "Reloaded accepted vertical catalog from S3; later tiles will use "
+        "the new mappings and regenerate local caches")
+    return False
 
 
 def save_tile_to_s3(tile_data, key):
-    """Save tile data to S3."""
+    """Save tile data to S3 only while the loaded catalog is still accepted."""
+    if not _publication_catalog_is_current(logger):
+        return False
     s3.put_object(
         Bucket=BUCKET_NAME,
         Key=key,
         Body=tile_data,
         ContentType='image/jpeg'
     )
+    return True
 
 
 def lambda_handler(event, context):
@@ -1767,6 +2153,11 @@ def lambda_handler(event, context):
 
     # Start timing the entire request
     logger.info("Lambda handler started")
+    cache_headers = dict(TILE_HEADERS)
+    error_headers = {'Content-Type': 'text/plain', **ERROR_HEADERS}
+    if not VERTICAL_INDEX_ACCEPTED:
+        cache_headers['Cache-Control'] = 'no-store'
+        error_headers['Cache-Control'] = 'no-store'
 
     try:
         # Extract parameters from API Gateway event
@@ -1782,8 +2173,7 @@ def lambda_handler(event, context):
                 'statusCode': 400,
                 'body': 'Missing file extension. Expected: /{grid_method}/{zoom}/{x}/{y}.jpg',
                 'headers': {
-                    'Content-Type': 'text/plain',
-                    **ERROR_HEADERS
+                    **error_headers
                 }
             }
 
@@ -1797,8 +2187,7 @@ def lambda_handler(event, context):
                 'statusCode': 400,
                 'body': 'Invalid y coordinate. Must be a number.',
                 'headers': {
-                    'Content-Type': 'text/plain',
-                    **ERROR_HEADERS
+                    **error_headers
                 }
             }
 
@@ -1810,8 +2199,7 @@ def lambda_handler(event, context):
                 'statusCode': 400,
                 'body': f'Unsupported file format: .{extension}. Currently only .jpg is supported.',
                 'headers': {
-                    'Content-Type': 'text/plain',
-                    **ERROR_HEADERS
+                    **error_headers
                 }
             }
 
@@ -1839,13 +2227,20 @@ def lambda_handler(event, context):
                         "Configuration > Environment variables, or set locally: "
                         "export CLOUDFRONT_DOMAIN=your-domain.cloudfront.net")
                 no_data_url = f"https://{cloudfront_domain}/no_data.jpg"
+                if not _publication_catalog_is_current(logger):
+                    # Whether a source is skipped as unconvertible depends on
+                    # this catalog, so an old worker can also cache a false
+                    # no-data redirect. Fence negative responses like tiles.
+                    cache_headers['Cache-Control'] = 'no-store'
+                    logger.warning(
+                        "Vertical index is not the current accepted catalog; "
+                        "withholding shared caching of the no-data redirect")
                 return {
                     'statusCode': 302,
                     'body': '',
                     'headers': {
                         'Location': no_data_url,
-                        'Cache-Control': 'public, max-age=86400',  # Cache for 24 hours
-                        **TILE_HEADERS
+                        **cache_headers
                     }
                 }
             else:
@@ -1853,25 +2248,41 @@ def lambda_handler(event, context):
                     'statusCode': status_code,
                     'body': content_type,
                     'headers': {
-                        'Content-Type': 'text/plain',
-                        **ERROR_HEADERS
+                        **error_headers
                     }
                 }
 
-        # Save tile to S3 for future requests
+        # Save tile to S3 for future requests only when this worker's catalog
+        # is the shared accepted catalog; otherwise workers with different
+        # unaccepted rebuilds could overwrite the same canonical tile.
         tile_key = f"{grid_method}/{zoom}/{x}/{y}.jpg"
-        save_tile_to_s3(tile_data, tile_key)
-        logger.info(f"Lambda: Saved tile {tile_key} to S3")
+        published = False
+        if VERTICAL_INDEX_ACCEPTED:
+            published = save_tile_to_s3(tile_data, tile_key)
+            if published is False:
+                logger.warning(
+                    "Vertical index is no longer the accepted S3 catalog; "
+                    f"withholding shared tile publication for {tile_key}")
+            else:
+                published = True
+                logger.info(f"Lambda: Saved tile {tile_key} to S3")
+        else:
+            logger.warning(
+                "Vertical index was not accepted by S3; withholding shared "
+                f"tile publication for {tile_key}")
+        if not published:
+            cache_headers['Cache-Control'] = 'no-store'
 
         # Return the tile as base64 encoded data
+        headers = {
+            'Content-Type': content_type,
+            'Content-Encoding': 'base64',
+            **cache_headers
+        }
         return {
             'statusCode': 200,
             'body': base64.b64encode(tile_data).decode('utf-8'),
-            'headers': {
-                'Content-Type': content_type,
-                'Content-Encoding': 'base64',
-                **TILE_HEADERS
-            },
+            'headers': headers,
             'isBase64Encoded': True
         }
 
@@ -1881,8 +2292,7 @@ def lambda_handler(event, context):
             'statusCode': 500,
             'body': f'Internal server error: {str(e)}',
             'headers': {
-                'Content-Type': 'text/plain',
-                **ERROR_HEADERS
+                **error_headers
             }
         }
 
@@ -1890,8 +2300,6 @@ def lambda_handler(event, context):
 # ---------------------------------------------------------------------------
 # Metadata embedding utilities
 # ---------------------------------------------------------------------------
-
-
 
 
 def _format_metadata_comment(metadata):
@@ -1934,7 +2342,6 @@ def _format_metadata_comment(metadata):
     lines.append(f"- Median Elevation: {zmedian_str}")
 
     return n_datasets, "\n".join(lines)
-
 
 
 def embed_metadata_jpg(jpg_path: str, metadata: dict, tile_logger):
