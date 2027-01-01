@@ -12,6 +12,14 @@ SHELL ["conda", "run", "-n", "lidar", "/bin/bash", "-c"]
 # Install AWS Lambda Runtime Interface Client (light layer)
 RUN conda run -n lidar pip install awslambdaric
 
+# PROJ needs geoid, EGM2008 and VERTCON grid files to actually move heights
+# between vertical datums. Without them PROJ silently leaves Z unchanged, so
+# we bundle the grids in the image. ~110 MB, cached unless the grid list
+# changes. This layer is deliberately before the application code so a
+# change to the generator or the index does not re-download the grids.
+COPY download_proj_grids.py /app/download_proj_grids.py
+RUN python /app/download_proj_grids.py --proj-dir /opt/conda/envs/lidar/share/proj
+
 # Copy your code
 COPY lidar_tile_generator.py /app/lidar_tile_generator.py
 
