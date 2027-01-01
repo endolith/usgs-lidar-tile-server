@@ -26,11 +26,11 @@ This repo is a Python AWS Lambda service that downloads USGS 3DEP LiDAR point cl
 
 ## Quick commands
 
-Delete cached test tiles before rerunning `test_multiple_methods.py`. Otherwise it returns the previously saved JPEG from `./<method>/18/77154/98583.jpg` and still prints `Tile saved as ...`, which can look like fresh output. Stop if cache cleanup fails, but allow the test to run when no cached tiles exist. The script also exits 0 when a method prints `❌ No tile data returned`, so inspect the output for every method rather than relying on the exit status. `get_tile_filename` switches the cache to `/tmp` when `AWS_LAMBDA_FUNCTION_NAME` is set, so these commands unset it while running the test.
+`test_multiple_methods.py` runs in a temporary empty directory and writes each JPEG to the directory where you invoke it, so cached tiles from earlier runs cannot mask a change to the pipeline. The script exits 0 when a method prints `❌ No tile data returned`, so inspect the output for every method rather than relying on the exit status. `get_tile_filename` switches the cache to `/tmp` when `AWS_LAMBDA_FUNCTION_NAME` is set, so these commands unset it while running the test.
 
 ```bash
 # POSIX shell: direct Python test (conda env with GDAL/PDAL, AWS credentials configured)
-rm -f ./min/18/77154/98583.jpg ./max/18/77154/98583.jpg ./idw/18/77154/98583.jpg ./mean/18/77154/98583.jpg ./count/18/77154/98583.jpg ./stdev/18/77154/98583.jpg && (unset AWS_LAMBDA_FUNCTION_NAME && SERVER_VERSION=local-test python test_multiple_methods.py)
+(unset AWS_LAMBDA_FUNCTION_NAME && SERVER_VERSION=local-test python test_multiple_methods.py)
 ```
 
 ```powershell
@@ -39,17 +39,6 @@ $savedLambdaFunctionName = $env:AWS_LAMBDA_FUNCTION_NAME
 $hadServerVersion = Test-Path Env:SERVER_VERSION
 $savedServerVersion = $env:SERVER_VERSION
 try {
-    $cachedTiles = @(
-        "./min/18/77154/98583.jpg",
-        "./max/18/77154/98583.jpg",
-        "./idw/18/77154/98583.jpg",
-        "./mean/18/77154/98583.jpg",
-        "./count/18/77154/98583.jpg",
-        "./stdev/18/77154/98583.jpg"
-    ) | Where-Object { Test-Path -Path $_ -ErrorAction Stop }
-    if ($cachedTiles) {
-        Remove-Item -Path $cachedTiles -ErrorAction Stop
-    }
     Remove-Item Env:AWS_LAMBDA_FUNCTION_NAME -ErrorAction SilentlyContinue
     $env:SERVER_VERSION = "local-test"
     python test_multiple_methods.py
