@@ -70,10 +70,12 @@ For ease-of-use, it is suggested to launch and execute these notebooks on <a hre
 import base64
 import json
 import logging
+import math
 import os
 import pickle
 import sys
 import time
+from collections import Counter
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 
@@ -90,7 +92,7 @@ from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
 from scipy.ndimage import gaussian_filter
 from shapely.geometry import box
-from shapely.ops import transform
+from shapely.ops import transform, unary_union
 
 
 @contextmanager
@@ -276,10 +278,309 @@ def ground_area_m2(poly):
     return transform(project, poly).area
 
 
+# ---------------------------------------------------------------------------
+# Vertical datums
+# ---------------------------------------------------------------------------
+# EPT point clouds declare only their horizontal CRS (Web Mercator); the
+# vertical component is implicit. `vertical_index.json` (built by
+# build_vertical_index.py) records the vertical datum and unit of every
+# dataset, so we can attach the right vertical CRS and convert every source in
+# a tile to one target datum. See issue #63: mixing datums inside a tile left
+# seams and spikes in the DSM.
+DEFAULT_VERTICAL_EPSG = 5703  # NAVD88 metres
+VERTICAL_INDEX_FILE = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), 'vertical_index.json')
+
+
+def _validate_vertical_index(index):
+    # Validation lives in the builder so the Lambda adoption paths and the
+    # standalone CLI reject the same malformed catalog records.
+    from build_vertical_index import validate_index
+    return validate_index(index)
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+def _load_vertical_index(path):
+    with open(path) as f:
+        return _validate_vertical_index(json.load(f))
+
+
+
+
+
+
+
+
+def get_vertical_record(name):
+    """Return the vertical index record for a dataset, or an assumed default."""
+    record = VERTICAL_INDEX.get(name)
+    if record is not None:
+        return record
+    # A dataset missing from the index would otherwise be silently treated as
+    # metres of NAVD88. Flag it as an assumption so the tile log shows it.
+    return {
+        'kind': 'unknown',
+        'unit': None,
+        'src_epsg': DEFAULT_VERTICAL_EPSG,
+        'assume': True,
+        'mixed': False,
+        'target_epsg': DEFAULT_VERTICAL_EPSG,
+        'note': 'dataset not in vertical index; assuming NAVD88 metres',
+    }
+
+
+def choose_target_epsg(records, weights=None):
+    """Choose the one vertical datum a tile's sources convert to.
+
+    Normally this is NAVD88 metres. Territories have no NAVD88, so a tile
+    whose sources covering most of the requested area target a local tidal
+    datum keeps that datum rather than forcing the data to NAVD88. Weight
+    each source by how much of the requested tile it covers, so a small
+    sliver or a buffer-only survey cannot outvote the survey covering most
+    of the tile just by adding another dataset row.
+    """
+    if not records:
+        return DEFAULT_VERTICAL_EPSG
+    if weights is None:
+        weights = [1] * len(records)
+    totals = Counter()
+    for record, weight in zip(records, weights):
+        if weight > 0:
+            totals[record['target_epsg']] += weight
+    if not totals:
+        return DEFAULT_VERTICAL_EPSG
+    return max(totals, key=lambda epsg: (totals[epsg], epsg))
+
+
+def _sample_points_3857(extent):
+    """Return tile centroid and bounds corners for geometry or WKT input."""
+    if isinstance(extent, str):
+        from shapely.wkt import loads as load_wkt
+        extent = load_wkt(extent)
+    minx, miny, maxx, maxy = extent.bounds
+    centroid = extent.centroid
+    return (
+        (centroid.x, centroid.y),
+        (minx, miny),
+        (minx, maxy),
+        (maxx, miny),
+        (maxx, maxy),
+    )
+
+
+def _vertical_conversion_error(src_srs, target_srs, sample_points_3857):
+    """Return why PROJ cannot convert a source at the tile, or None."""
+    from pyproj import Transformer
+    from pyproj.exceptions import CRSError, ProjError
+
+    try:
+        transformer = Transformer.from_crs(
+            src_srs, target_srs, always_xy=True, allow_ballpark=False)
+        for x, y in sample_points_3857:
+            if src_srs == 'EPSG:4979':
+                lon, lat = Transformer.from_crs(
+                    'EPSG:3857', 'EPSG:4326', always_xy=True).transform(x, y)
+                coords = transformer.transform(lon, lat, 0.0)
+            else:
+                coords = transformer.transform(x, y, 0.0)
+            if not all(math.isfinite(value) for value in coords):
+                return RuntimeError(
+                    f"PROJ transformation from {src_srs} to {target_srs} "
+                    f"returned non-finite coordinates at {(x, y)}")
+    except (CRSError, ProjError) as e:
+        return e
+    return None
+
+
+def require_vertical_conversion(src_srs, target_srs, dataset_name,
+                                sample_points_3857):
+    """Reject a vertical conversion PROJ can only do as a ballpark no-op.
+
+    PROJ can still return a transform for two vertical CRSs when the required
+    grid is absent or no real transformation exists; it silently applies a
+    ballpark (zero or approximate) vertical shift. That would label heights
+    with the target datum while leaving them unchanged, so fail loudly instead.
+    Also transform representative points across the tile because PROJ may defer
+    operation selection (or report missing coverage as non-finite output)
+    until transformation; sampling the bounds also exposes edge loss.
+    """
+    error = _vertical_conversion_error(src_srs, target_srs, sample_points_3857)
+    if error is not None:
+        raise RuntimeError(
+            f"Dataset {dataset_name!r} cannot be converted from {src_srs} to "
+            f"{target_srs} without a ballpark (no-op or approximate) vertical "
+            "transformation. Install the PROJ grid files with "
+            f"download_proj_grids.py. ({error})")
+
+
+def _checked_source_epsg(name, record):
+    """Return the source vertical EPSG, refusing a silent target fallback."""
+    src_epsg = record.get('src_epsg')
+    if src_epsg is None and record.get('kind') != 'ellipsoidal':
+        raise ValueError(
+            f"Dataset {name!r} has no source vertical EPSG and is not "
+            "ellipsoidal; refusing to treat its heights as already being in "
+            "the target datum")
+    return src_epsg
+
+
+def _source_vertical_srs(name, record):
+    """SRS passed to the vertical check for a source's height conversion."""
+    if record.get('kind') == 'ellipsoidal' or record.get('src_epsg') == 3855:
+        # Ellipsoidal and EGM2008 sources convert through 3D geographic.
+        return 'EPSG:4979'
+    src_epsg = _checked_source_epsg(name, record)
+    return f"EPSG:3857+{src_epsg}"
+
+
+def _unverified_vertical_reason(record):
+    """Return why a record's vertical datum cannot be trusted, or None."""
+    unverified = []
+    if record.get('assume'):
+        note = record.get('note')
+        unverified.append(
+            "vertical datum is assumed" + (f" ({note})" if note else ""))
+    if record.get('mixed'):
+        unverified.append("dataset reports mixed vertical datums")
+    return "; ".join(unverified)
+
+
+def _convertible_dataset_indices(names, records, target_epsg, tile_logger,
+                                 sample_points_3857, require_any=True):
+    """Drop sources whose vertical datum PROJ cannot convert to the target.
+
+    A tile can overlap a local-tidal-datum survey and a dataset mislabeled or
+    measured in another datum with no real transformation between them (for
+    example NAVD88 and PRVD02). Failing every branch leaves the user with an
+    error tile; skip the unconvertible source with a warning and render the
+    sources that can be compared. If none can be converted, keep failing
+    loudly instead of producing an empty or mislabeled tile unless
+    ``require_any`` is false so the caller can retry another target datum.
+    """
+    target_srs = f"EPSG:3857+{target_epsg}"
+    kept = []
+    skipped = []
+    for i, (name, record) in enumerate(zip(names, records)):
+        reason = _unverified_vertical_reason(record)
+        if reason:
+            tile_logger.warning(
+                f"Skipping dataset {name}: {reason}; refusing to label "
+                "unverified or mixed-datum heights as a single target datum.")
+            skipped.append((name, None, record, reason))
+            continue
+        src_srs = _source_vertical_srs(name, record)
+        if src_srs == target_srs:
+            kept.append(i)
+            continue
+        error = None
+        if record.get('src_epsg') == 3855:
+            error = _vertical_conversion_error(
+                "EPSG:3857+3855", "EPSG:4979", sample_points_3857)
+        if error is None:
+            error = _vertical_conversion_error(
+                src_srs, target_srs, sample_points_3857)
+        if error is None:
+            kept.append(i)
+            continue
+        tile_logger.warning(
+            f"Skipping dataset {name}: no non-ballpark vertical conversion "
+            f"from {src_srs} to {target_srs} for this tile ({error})")
+        skipped.append((name, src_srs, record, None))
+    if not kept and require_any:
+        if not skipped:
+            raise RuntimeError(
+                "No datasets were available to convert to vertical datum "
+                f"EPSG:{target_epsg}; refusing to render an empty tile.")
+        name, src_srs, record, reason = skipped[0]
+        if reason is not None:
+            raise RuntimeError(
+                f"Dataset {name!r} cannot be converted to vertical datum "
+                f"EPSG:{target_epsg}: {reason}. Refusing to render heights "
+                "whose vertical datum is unverified or mixed.")
+        if record.get('src_epsg') == 3855:
+            require_vertical_conversion(
+                "EPSG:3857+3855", "EPSG:4979", name, sample_points_3857)
+        require_vertical_conversion(
+            src_srs, target_srs, name, sample_points_3857)
+    return kept
+
+
+def require_proj_grids():
+    """Fail at startup if the PROJ grid files for height conversion are absent.
+
+    When a required grid is missing PROJ silently leaves Z unchanged instead of
+    failing, but the reprojection still writes the target datum, so the tiles
+    would be labelled with a datum their heights don't use. The Docker image
+    ships the grids via download_proj_grids.py; this check stops a direct run
+    (or a bad deployment) rather than serving silently wrong heights. An
+    explicitly empty PROJ_DATA is treated as an unconfigured grid directory
+    rather than falling back to PROJ_LIB.
+    """
+    from download_proj_grids import PROJ_GRIDS, missing_grids
+    # A nonempty PROJ_DATA takes precedence over PROJ_LIB, while an explicitly
+    # empty PROJ_DATA suppresses PROJ_LIB and makes PROJ use its compiled-in
+    # paths. Treat empty PROJ_DATA as no configured grid directory and fail
+    # closed instead of silently using whichever system directory exists.
+    if 'PROJ_DATA' in os.environ:
+        search_path = os.environ['PROJ_DATA']
+    elif 'PROJ_LIB' in os.environ:
+        search_path = os.environ['PROJ_LIB']
+    else:
+        try:
+            import pyproj.datadir
+            search_path = pyproj.datadir.get_data_dir()
+        except Exception as exc:
+            raise RuntimeError(
+                "PROJ grid files required to convert 3DEP heights are missing: "
+                "could not resolve the default PROJ data directory. Set a "
+                "nonempty PROJ_DATA (or PROJ_LIB when PROJ_DATA is unset) or "
+                "run download_proj_grids.py --proj-dir <dir>.") from exc
+    # PROJ searches every directory in the path, so a grid is missing only when
+    # it is absent from all of them.
+    proj_dirs = [d for d in search_path.split(os.pathsep) if d]
+    if not proj_dirs:
+        raise RuntimeError(
+            "PROJ grid files required to convert 3DEP heights are missing: "
+            "PROJ_DATA/PROJ_LIB did not resolve to any directory. Set a "
+            "nonempty PROJ_DATA (or PROJ_LIB when PROJ_DATA is unset) or run "
+            "download_proj_grids.py --proj-dir <dir>.")
+    if not any(os.path.exists(os.path.join(d, 'proj.db')) for d in proj_dirs):
+        raise RuntimeError(
+            "PROJ data directory %s does not contain proj.db. Point "
+            "PROJ_DATA at the environment's PROJ share directory (which holds "
+            "proj.db), or copy proj.db alongside the downloaded grids and run "
+            "download_proj_grids.py --proj-dir <dir>."
+            % os.pathsep.join(proj_dirs))
+    missing = set(PROJ_GRIDS)
+    for proj_dir in proj_dirs:
+        missing.intersection_update(missing_grids(proj_dir))
+    missing = [name for name in PROJ_GRIDS if name in missing]
+    if missing:
+        raise RuntimeError(
+            "PROJ grid files required to convert 3DEP heights are missing "
+            "from %s: %s. Run download_proj_grids.py --proj-dir <dir>."
+            % (os.pathsep.join(proj_dirs), ', '.join(missing)))
+
+
+require_proj_grids()
+
+
 def build_pdal_pipeline(extent_epsg3857, usgs_3dep_dataset_names,
                         pc_resolution, filterNoise=False, reclassify=False,
                         savePointCloud=True, outCRS=3857,
-                        pc_outName='filter_test', pc_outType='laz'):
+                        pc_outName='filter_test', pc_outType='laz',
+                        vertical_records=None, target_epsg=DEFAULT_VERTICAL_EPSG):
     """
     Build pdal pipeline for requesting, processing, and saving point cloud data. Each processing step is a 'stage'
     in the final pdal pipeline. Each stages is appended to the 'pointcloud_pipeline' object to produce the final pipeline.
@@ -309,17 +610,56 @@ def build_pdal_pipeline(extent_epsg3857, usgs_3dep_dataset_names,
                   pc_outName can be in value.
     pc_outType (str):  Desired file extension. Input must be either 'las' or 'laz'. If savePointcloud = False,
                   pc_outName can be in value. If a different file type is requested,the user will get error.
+    vertical_records (list[dict]): Vertical index record for each dataset in
+                  `usgs_3dep_dataset_names`, in the same order. If omitted,
+                  each dataset is looked up in the module-level
+                  `vertical_index.json` index.
+    target_epsg (int): Vertical EPSG code that every source is converted to
+                  (Web Mercator + this vertical datum). Defaults to NAVD88
+                  metres (5703). Territories pass their local tidal datum.
 
     Returns:
         pointcloud_pipeline (dict): Dictionary of processing stages in sequential order that define PDAL pipeline.
 
     Raises:
         Exception: If user passes in argument that is not 'las' or 'laz'.
+        RuntimeError: If a record has an assumed or mixed vertical datum,
+            or a non-ballpark vertical conversion cannot be validated.
     """
 
-    # this is the basic pipeline which only accesses the 3DEP data
-    readers = []
-    for name in usgs_3dep_dataset_names:
+    # Each dataset is read in its own vertical datum. The EPT files declare
+    # only the horizontal CRS (Web Mercator), so we attach the vertical CRS
+    # from vertical_index.json as an override, then convert each branch to the
+    # tile's target vertical datum before merging. The conversion has to happen
+    # per branch because one reprojection stage cannot serve sources that start
+    # in different vertical datums.
+    if vertical_records is None:
+        vertical_records = [get_vertical_record(name)
+                            for name in usgs_3dep_dataset_names]
+    if len(vertical_records) != len(usgs_3dep_dataset_names):
+        raise ValueError(
+            "vertical_records must align with usgs_3dep_dataset_names")
+
+    pipeline_stages = []
+    branch_tags = []
+    # SMRF's ground classification and the initial merge run in a metric
+    # Web Mercator pipeline. When reclassify is enabled and the caller wants
+    # another horizontal CRS, reproject once after classification instead of
+    # before it.
+    branch_out_crs = 3857 if reclassify else outCRS
+    branch_out_srs = f"EPSG:{branch_out_crs}+{target_epsg}"
+    final_out_srs = f"EPSG:{outCRS}+{target_epsg}"
+    sample_points_3857 = _sample_points_3857(extent_epsg3857)
+    for i, (name, record) in enumerate(zip(usgs_3dep_dataset_names,
+                                           vertical_records)):
+        src_epsg = _checked_source_epsg(name, record)
+        unverified_reason = _unverified_vertical_reason(record)
+        if unverified_reason:
+            raise RuntimeError(
+                f"Dataset {name!r} cannot be built into a vertical datum "
+                f"pipeline targeting EPSG:{target_epsg}: "
+                f"{unverified_reason}. Refusing to label unverified or "
+                "mixed-datum heights as one datum.")
         # dsg9qw31ql1tp.cloudfront.net is our own cloudfront distribution that
         # caches the USGS S3 bucket at
         # https://s3-us-west-2.amazonaws.com/usgs-lidar-public/{name}/ept.json
@@ -329,9 +669,79 @@ def build_pdal_pipeline(extent_epsg3857, usgs_3dep_dataset_names,
             "filename": str(url),
             "polygon": str(extent_epsg3857),
             "requests": 3,
-            "resolution": pc_resolution
+            "resolution": pc_resolution,
+            "tag": f"reader_{i}",
         }
-        readers.append(reader)
+        kind = record.get('kind')
+        # Ellipsoidal heights have no vertical EPSG of their own. EGM2008
+        # heights are also measured from the ellipsoid (via a global geoid
+        # model), and PROJ has no direct compound-to-compound operation for
+        # them, so both convert through 3D geographic (EPSG:4979). Datums like
+        # NAVD88 carry their own vertical CRS and convert directly.
+        via_ellipsoid = kind == 'ellipsoidal' or src_epsg == 3855
+        if kind == 'ellipsoidal':
+            # The EPT reader is told only the horizontal CRS; Z is ellipsoidal.
+            reader_srs = 'EPSG:3857'
+        else:
+            # A compound Web Mercator + vertical CRS so the reprojection stage
+            # knows what unit and datum Z is in.
+            reader_srs = f"EPSG:3857+{src_epsg}"
+        reader['override_srs'] = reader_srs
+        pipeline_stages.append(reader)
+
+        if via_ellipsoid:
+            if src_epsg == 3855:
+                require_vertical_conversion(
+                    reader_srs, "EPSG:4979", name, sample_points_3857)
+            require_vertical_conversion(
+                "EPSG:4979", branch_out_srs, name, sample_points_3857)
+            pipeline_stages.append({
+                "type": "filters.reprojection",
+                "in_srs": reader_srs,
+                "out_srs": "EPSG:4979",
+                "inputs": [f"reader_{i}"],
+                "tag": f"ellipsoid_{i}",
+                "error_on_failure": True,
+            })
+            pipeline_stages.append({
+                "type": "filters.reprojection",
+                "in_srs": "EPSG:4979",
+                "out_srs": branch_out_srs,
+                "inputs": [f"ellipsoid_{i}"],
+                "tag": f"reproj_{i}",
+                "error_on_failure": True,
+            })
+            branch_tags.append(f"reproj_{i}")
+        elif src_epsg != target_epsg or branch_out_crs != 3857:
+            # Reproject when the vertical datum differs, and also when the
+            # branch needs a horizontal CRS other than 3857 (e.g. 4326);
+            # skip only when both already match.
+            if src_epsg != target_epsg:
+                require_vertical_conversion(
+                    f"EPSG:3857+{src_epsg}", branch_out_srs, name,
+                    sample_points_3857)
+            pipeline_stages.append({
+                "type": "filters.reprojection",
+                "in_srs": f"EPSG:3857+{src_epsg}",
+                "out_srs": branch_out_srs,
+                "inputs": [f"reader_{i}"],
+                "tag": f"reproj_{i}",
+                "error_on_failure": True,
+            })
+            branch_tags.append(f"reproj_{i}")
+        else:
+            # Already in the target horizontal CRS and datum; the override
+            # label is enough.
+            branch_tags.append(f"reader_{i}")
+
+    if len(branch_tags) > 1:
+        # Merge the per-dataset branches back into one stream before the shared
+        # filters and the writer.
+        pipeline_stages.append({
+            "type": "filters.merge",
+            "inputs": branch_tags,
+            "tag": "merged",
+        })
 
     # Some 3DEP EPT sources omit the LAS Classification dimension. Both the
     # noise filter below and the DTM ground filter in make_DEM_pipeline filter
@@ -344,9 +754,9 @@ def build_pdal_pipeline(extent_epsg3857, usgs_3dep_dataset_names,
         "dimensions": "=>Classification"
     }
 
+    pipeline_stages.append(ensure_classification_stage)
     pointcloud_pipeline = {
-        "pipeline":
-        readers + [ensure_classification_stage]
+        "pipeline": pipeline_stages
     }
 
     if filterNoise == True:
@@ -391,12 +801,15 @@ def build_pdal_pipeline(extent_epsg3857, usgs_3dep_dataset_names,
         pointcloud_pipeline['pipeline'].append(classify_ground_stage)
         pointcloud_pipeline['pipeline'].append(reclass_stage)
 
-    reprojection_stage = {
-        "type": "filters.reprojection",
-        "out_srs": f"EPSG:{outCRS}"
-    }
-
-    pointcloud_pipeline['pipeline'].append(reprojection_stage)
+        if outCRS != 3857:
+            # Reproject once after SMRF so classification still runs in
+            # metric Web Mercator, and before the writer or DEM gridding.
+            pointcloud_pipeline['pipeline'].append({
+                "type": "filters.reprojection",
+                "in_srs": branch_out_srs,
+                "out_srs": final_out_srs,
+                "error_on_failure": True,
+            })
 
     if savePointCloud == True:
 
@@ -422,7 +835,8 @@ def build_pdal_pipeline(extent_epsg3857, usgs_3dep_dataset_names,
 def make_DEM_pipeline(extent_epsg3857, usgs_3dep_dataset_name, pc_resolution, dem_resolution,
                       filterNoise=True, reclassify=False, savePointCloud=False, outCRS=3857,
                       pc_outName='filter_test', pc_outType='laz', demType='dtm', gridMethod='idw',
-                      dem_outName='dem_test', dem_outExt='tif', driver="GTiff"):
+                      dem_outName='dem_test', dem_outExt='tif', driver="GTiff",
+                      vertical_records=None, target_epsg=DEFAULT_VERTICAL_EPSG):
     """
     Build pdal pipeline for creating a digital elevation model (DEM) product from the requested point cloud data. The
     user must specify whether a digital terrain (bare earth) model (DTM) or digital surface model (DSM) will be created,
@@ -471,6 +885,13 @@ def make_DEM_pipeline(extent_epsg3857, usgs_3dep_dataset_name, pc_resolution, de
         dem_outName (str): Desired name of DEM file on user's local file system.
         dem_outExt (str): DEM file extension. Default is TIF.
         driver (str): gdal code of the file format driver. Default is GTIFF. See other options at https://gdal.org/drivers/raster/index.html
+        vertical_records (list[dict]): Vertical index record for each dataset in
+                        `usgs_3dep_dataset_name`, in the same order. Passed
+                        through to `build_pdal_pipeline()`. If omitted, each
+                        dataset is looked up in `vertical_index.json`.
+        target_epsg (int): Vertical EPSG code that every source is converted to
+                        (Web Mercator + this vertical datum). Defaults to NAVD88
+                        metres (5703). Territories pass their local tidal datum.
 
     Returns:
         dem_pipeline (dict): Dictionary of processing stages in sequential order that define PDAL pipeline.
@@ -483,7 +904,8 @@ def make_DEM_pipeline(extent_epsg3857, usgs_3dep_dataset_name, pc_resolution, de
     dem_pipeline = build_pdal_pipeline(extent_epsg3857, usgs_3dep_dataset_name,
                                        pc_resolution, filterNoise, reclassify,
                                        savePointCloud, outCRS, pc_outName,
-                                       pc_outType)
+                                       pc_outType, vertical_records=vertical_records,
+                                       target_epsg=target_epsg)
 
     if demType == 'dsm':
         # Get the bounds of the AOI to ensure the raster covers the full tile
@@ -689,6 +1111,18 @@ else:
 logger.info('Done. 3DEP polygons downloaded and projected to Web Mercator '
             '(EPSG:3857)')
 
+# The generator reads the bundled vertical datum index at startup. The index
+# is part of the image, so every worker for an image revision uses the same
+# vertical datum snapshot. Regenerate it with build_vertical_index.py.
+try:
+    VERTICAL_INDEX = _load_vertical_index(VERTICAL_INDEX_FILE)
+except (OSError, ValueError, KeyError) as e:
+    raise RuntimeError(
+        f"Could not load the vertical datum index at {VERTICAL_INDEX_FILE}. "
+        "It is required to convert 3DEP heights to a common datum. "
+        "Regenerate it with build_vertical_index.py. "
+        f"({e.__class__.__name__}: {e})") from e
+
 """
 If **option 1** is chosen, running the next cell will load the shapefile and
 print `shapefile loaded. proceed to next cell`.
@@ -812,6 +1246,84 @@ def get_3dep_data(zoom, x, y, grid_method, tile_logger):
 
     AOI_EPSG3857_wkt = AOI_EPSG3857_expanded.wkt
 
+    # Every dataset in this tile is converted to one vertical datum before the
+    # point cloud and the DSM are built, so height values are comparable across
+    # the surveys that overlap the tile. Surveys measured from different zero
+    # points (NAVD88 metres, NAVD88 feet, local tidal datums, ...) would
+    # otherwise be offset by a constant, leaving a visible step where they meet.
+    vertical_records = [get_vertical_record(name)
+                        for name in usgs_3dep_datasets]
+    # Buffer-only surveys keep tile edges seamless, but their datum must not
+    # choose the tile's target when a source actually covers the requested
+    # area. A source touching only the boundary has zero intersection area and
+    # does not cover the tile. Fall back to the expanded AOI only when no
+    # source has positive requested-area coverage.
+    requested_matches = []
+    for i, poly in enumerate(intersecting_polys):
+        area = poly[2].intersection(AOI_EPSG3857_original).area
+        if area > 0:
+            requested_matches.append((i, area))
+    if requested_matches:
+        target_indices = [i for i, _area in requested_matches]
+        target_weights = [area for _i, area in requested_matches]
+    else:
+        target_indices = list(range(len(intersecting_polys)))
+        target_weights = [
+            poly[2].intersection(AOI_EPSG3857_expanded).area
+            for poly in intersecting_polys
+        ]
+    target_records = [vertical_records[i] for i in target_indices]
+    target_epsg = choose_target_epsg(target_records, target_weights)
+    sample_points_3857 = _sample_points_3857(AOI_EPSG3857_expanded)
+    keep = _convertible_dataset_indices(
+        usgs_3dep_datasets, vertical_records, target_epsg, tile_logger,
+        sample_points_3857,
+        require_any=target_epsg == DEFAULT_VERTICAL_EPSG)
+    if not keep and target_epsg != DEFAULT_VERTICAL_EPSG:
+        fallback_epsg = DEFAULT_VERTICAL_EPSG
+        keep = _convertible_dataset_indices(
+            usgs_3dep_datasets, vertical_records, fallback_epsg, tile_logger,
+            sample_points_3857)
+        tile_logger.warning(
+            f"No source can convert to the territory vertical datum "
+            f"EPSG:{target_epsg}; falling back to NAVD88 metres "
+            f"(EPSG:{fallback_epsg}) for this tile")
+        target_epsg = fallback_epsg
+    dropped_requested = []
+    for i, poly in enumerate(intersecting_polys):
+        if i in keep:
+            continue
+        clipped = poly[2].intersection(AOI_EPSG3857_original)
+        if clipped.area > 0:
+            dropped_requested.append(clipped)
+    if dropped_requested:
+        kept_requested = []
+        for i in keep:
+            clipped = intersecting_polys[i][2].intersection(
+                AOI_EPSG3857_original)
+            if clipped.area > 0:
+                kept_requested.append(clipped)
+        dropped_cover = unary_union(dropped_requested)
+        uncovered = dropped_cover.difference(unary_union(kept_requested))
+        if uncovered.area > 1e-6 * AOI_EPSG3857_original.area:
+            raise RuntimeError(
+                "Vertical conversion skipped a source covering part of the "
+                "requested tile, which would leave an uncovered patch. "
+                "Install the required PROJ grids or resolve the source "
+                "vertical datum before rendering this tile.")
+    usgs_3dep_datasets = [usgs_3dep_datasets[i] for i in keep]
+    vertical_records = [vertical_records[i] for i in keep]
+    number_pts_est = [number_pts_est[i] for i in keep]
+    intersecting_polys = [intersecting_polys[i] for i in keep]
+    if target_epsg != DEFAULT_VERTICAL_EPSG:
+        tile_logger.info(
+            "Converting remaining sources to the local vertical datum "
+            f"EPSG:{target_epsg} for this tile")
+    else:
+        tile_logger.info(
+            "Converting remaining sources to NAVD88 metres "
+            f"(EPSG:{DEFAULT_VERTICAL_EPSG})")
+
     # sum the estimates of the number of points from each 3DEP dataset within the AOI
     num_pts_est = sum(number_pts_est)
     # EPT stores the point cloud as an octree: `resolution` is the minimum voxel
@@ -855,7 +1367,8 @@ def get_3dep_data(zoom, x, y, grid_method, tile_logger):
             pc_pipeline = build_pdal_pipeline(
                 AOI_EPSG3857_wkt, usgs_3dep_datasets, pointcloud_resolution,
                 filterNoise=False, reclassify=reclassify, savePointCloud=True,
-                outCRS=3857, pc_outName=pc_filename[:-4], pc_outType='laz')
+                outCRS=3857, pc_outName=pc_filename[:-4], pc_outType='laz',
+                vertical_records=vertical_records, target_epsg=target_epsg)
 
             # Enable PDAL threading for point cloud processing
             # With 10GB Lambda memory, we have significant CPU resources available
@@ -919,7 +1432,8 @@ def get_3dep_data(zoom, x, y, grid_method, tile_logger):
             dsm_resolution, filterNoise=False, reclassify=reclassify, savePointCloud=False,
             outCRS=3857, pc_outName=pc_filename[:-4], pc_outType='laz',
             demType='dsm', gridMethod=grid_method,
-            dem_outName=dsm_filename[:-4], dem_outExt='tif', driver="GTiff")
+            dem_outName=dsm_filename[:-4], dem_outExt='tif', driver="GTiff",
+            vertical_records=vertical_records, target_epsg=target_epsg)
     tile_logger.info("Executing DSM pipeline")
     with timed("DSM pipeline", tile_logger):
         # Ensure directory exists before writing DSM
@@ -1232,6 +1746,8 @@ def tile_exists_in_s3(key):
         return False
 
 
+
+
 def save_tile_to_s3(tile_data, key):
     """Save tile data to S3."""
     s3.put_object(
@@ -1373,6 +1889,8 @@ def lambda_handler(event, context):
 # ---------------------------------------------------------------------------
 # Metadata embedding utilities
 # ---------------------------------------------------------------------------
+
+
 
 
 def embed_metadata_jpg(jpg_path: str, metadata: dict, tile_logger):
