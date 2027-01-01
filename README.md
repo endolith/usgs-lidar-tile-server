@@ -165,6 +165,10 @@ Tiles are generated in **EPSG:3857 (Web Mercator / Pseudo-Mercator)** projection
 ```text
 ├── lidar_tile_generator.py  # Main Lambda function
 ├── local_tile_server.py     # Local Flask server for live iD testing
+├── vertical_index.json       # Vertical datum/unit of every 3DEP dataset
+├── build_vertical_index.py   # Builds a vertical index from a survey
+├── survey_vertical_crs.py    # Surveys EPT metadata for each dataset's datum
+├── download_proj_grids.py    # Fetches the PROJ geoid/VERTCON grid files
 ├── Dockerfile                # Container definition
 ├── docker-compose.yml        # Interactive shell setup
 ├── environment.yml           # Conda environment dependencies
@@ -180,7 +184,18 @@ Tiles are generated in **EPSG:3857 (Web Mercator / Pseudo-Mercator)** projection
 - `S3_BUCKET_NAME`: S3 bucket for tile caching
 - `CLOUDFRONT_DOMAIN`: CloudFront distribution domain for no-data tile redirects
 - `GDAL_DATA`: GDAL data path (set automatically in container)
-- `PROJ_LIB`: PROJ library path (set automatically in container)
+- `PROJ_LIB`: PROJ library path (set automatically in container); used as the grid search path only when `PROJ_DATA` is unset
+- `PROJ_DATA`: PROJ data directory containing `proj.db` and the height-conversion grids; usually the environment's `share/proj` directory. For a separate grid directory, copy `proj.db` into it as well. If you use a path-separated list, put a directory containing `proj.db` first. When nonempty it takes precedence over `PROJ_LIB`. Setting it to an empty value suppresses `PROJ_LIB`, and startup treats that as an unconfigured PROJ directory rather than falling back.
+
+### Vertical Datums
+
+The 3DEP surveys measure heights from different zero points (NAVD88, NGVD29, local tidal datums, or the ellipsoid). The EPT point clouds this server reads always store heights in metres, but the datum is still different from dataset to dataset, so overlapping surveys can show a constant step where they meet.
+
+The bundled `vertical_index.json` records the datum and unit of every 3DEP dataset. It is a snapshot: when USGS adds datasets or changes datum metadata, regenerate it with `build_vertical_index.py` (and rebuild the Docker image if you use one). Datasets missing from the snapshot are assumed to be NAVD88 metres and logged per tile.
+
+Before building a tile, the generator converts every source in that tile to a single datum: NAVD88 metres (`EPSG:5703`) on the US mainland and Alaska, or the local tidal datum in US territories (for example NMVD03 for the Northern Marianas). The datum is chosen by the area of the requested tile each source covers, so a buffer-only survey cannot set the tile's datum. If one source has no real (non-ballpark) vertical transformation to the tile's target datum, the generator skips it only when the remaining sources still cover that part of the tile; if skipping it would leave an uncovered patch, generation fails instead of publishing a partial tile. If no source can convert to a territorial datum, the generator retries in NAVD88 metres and fails if no source can convert there either.
+
+The conversion uses PROJ geoid, EGM2008 and VERTCON grid models. `download_proj_grids.py` fetches those grids at image build time (about 110 MB); they must be present at runtime alongside PROJ's `proj.db`. If a grid is missing PROJ silently leaves the height unchanged, so startup fails when `proj.db` or any required grid is absent from the resolved PROJ directories.
 
 ### Lambda Settings
 
