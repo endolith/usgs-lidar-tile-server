@@ -2,7 +2,7 @@ name: lidar-test
 channels:
   - conda-forge
 dependencies:
-  - python>=3.11,<3.14
+  - python>=3.11.10,<3.14
   - gdal
   - geopandas
   - mercantile

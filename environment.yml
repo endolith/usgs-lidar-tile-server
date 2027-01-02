@@ -2,7 +2,7 @@ name: lidar
 channels:
   - conda-forge
 dependencies:
-  - python=3.11
+  - python>=3.11.10,<3.12
   - gdal=3.6.2
   - geopandas=0.14.4
   - mercantile=1.2.1
