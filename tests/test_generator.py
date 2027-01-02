@@ -1,7 +1,9 @@
 import base64
+import io
 import json
 import logging
 import os
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -14,16 +16,6 @@ TILE_URL_CASES = json.loads(
     (Path(__file__).parent / "tile_url_cases.json").read_text()
 )
 PYTHON_TILE_URL_CASES = [case for case in TILE_URL_CASES if "python" in case]
-
-
-def path_parameters(url):
-    segments = url.removeprefix("/").split("/")
-    return dict(zip(("grid_method", "zoom", "x", "y"), segments))
-
-
-def event_from_url(url):
-    return {"pathParameters": path_parameters(url)}
-
 
 
 def vertical_record(**overrides):
@@ -39,6 +31,15 @@ def vertical_record(**overrides):
     }
     record.update(overrides)
     return record
+
+
+def path_parameters(url):
+    segments = url.removeprefix("/").split("/")
+    return dict(zip(("grid_method", "zoom", "x", "y"), segments))
+
+
+def event_from_url(url):
+    return {"pathParameters": path_parameters(url)}
 
 
 def test_gcs_to_proj_converts_to_web_mercator(generator):
@@ -348,76 +349,6 @@ def test_make_dem_pipeline_rejects_unknown_dem_type(generator):
             vertical_records=[vertical_record()],
         )
 
-
-@pytest.mark.parametrize(
-    "case",
-    PYTHON_TILE_URL_CASES,
-    ids=[case["name"] for case in PYTHON_TILE_URL_CASES],
-)
-def test_lambda_handler_handles_shared_tile_urls(
-    generator, monkeypatch, tmp_path, case
-):
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("CLOUDFRONT_DOMAIN", "example.cloudfront.net")
-    monkeypatch.setattr(generator, "save_tile_to_s3", lambda *args: None)
-
-    expected = case["python"]
-    fake_tile_bytes = b"fake jpeg tile"
-    if expected.get("cached"):
-        params = path_parameters(case["url"])
-        tile_filename = generator.get_tile_filename(
-            params["grid_method"],
-            int(params["zoom"]),
-            int(params["x"]),
-            int(params["y"].rsplit(".", 1)[0]),
-        )
-        tile_path = Path(tile_filename)
-        tile_path.parent.mkdir(parents=True, exist_ok=True)
-        tile_path.write_bytes(fake_tile_bytes)
-
-    response = generator.lambda_handler(event_from_url(case["url"]), None)
-
-    assert response["statusCode"] == expected["statusCode"]
-    if "bodyContains" in expected:
-        assert expected["bodyContains"] in response["body"]
-    if "location" in expected:
-        assert response["headers"]["Location"] == expected["location"]
-    if "cacheControl" in expected:
-        assert response["headers"]["Cache-Control"] == expected["cacheControl"]
-    if expected.get("bodyShape") == "base64-tile":
-        assert response["isBase64Encoded"] is True
-        assert response["headers"]["Content-Type"] == "image/jpeg"
-        assert response["headers"]["Content-Encoding"] == "base64"
-        assert base64.b64decode(response["body"]) == fake_tile_bytes
-
-
-def test_lambda_handler_redirects_uncached_tile_with_no_data(
-    generator, monkeypatch, tmp_path
-):
-    """An uncached tile with no LIDAR coverage redirects to no_data.jpg.
-
-    The shared URL cases that expect a redirect either stop before generation
-    (unsupported zoom, malformed path) or serve a cached tile, so deleting the
-    handler's no-data branch after get_3dep_data reports nothing would leave
-    the suite green. This pins that path.
-    """
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("CLOUDFRONT_DOMAIN", "example.cloudfront.net")
-    monkeypatch.setattr(
-        generator, "get_3dep_data", lambda *args, **kwargs: (None, {})
-    )
-
-    response = generator.lambda_handler(
-        event_from_url("/min/18/131072/87176.jpg"), None
-    )
-
-    assert response["statusCode"] == 302
-    assert response["headers"]["Location"] == (
-        "https://example.cloudfront.net/no_data.jpg"
-    )
-    assert response["headers"]["Cache-Control"] == "public, max-age=86400"
-    assert response["body"] == ""
-    assert not (tmp_path / "min").exists()
 
 
 def make_disk_dsm(generator, tmp_path, values):
@@ -906,6 +837,26 @@ def test_find_proj_db_supports_path_separated_directories(tmp_path):
     assert find_proj_db(data_dir) == second / "proj.db"
 
 
+def test_metadata_comment_includes_vertical_epsg(generator):
+    """Published tile statistics name the actual vertical reference."""
+    n_datasets, comment = generator._format_metadata_comment({
+        "sources": [{
+            "name": "dataset-a",
+            "num_points": 1000,
+            "density_pts_m2": 1.2,
+        }],
+        "density_pts_m2": 1.2,
+        "z_range": [10.0, 20.0],
+        "z_median": 15.0,
+        "vertical_epsg": 6641,
+        "grid_method": "mean",
+    })
+
+    assert n_datasets == 1
+    assert "- Vertical CRS: EPSG:6641" in comment
+    assert "- Elevation Range:" in comment
+
+
 def test_get_3dep_data_falls_back_when_territory_target_is_unusable(
         generator, monkeypatch, tmp_path, caplog):
     """A failed territory target retries in NAVD88 when a source is usable."""
@@ -1131,6 +1082,1221 @@ def test_load_vertical_index_accepts_ellipsoidal_without_source_epsg(
     assert generator._load_vertical_index(index_path) == datasets
 
 
+class FakeS3:
+    def __init__(self, body=None, age=None, get_error=None, put_error=None,
+                 etag='"test-etag"', get_bodies=None, get_ages=None):
+        self.body = body
+        self.body_sequence = list(get_bodies) if get_bodies is not None else None
+        self.age_sequence = list(get_ages) if get_ages is not None else None
+        self.last_modified = (
+            datetime.now(timezone.utc) - age if age is not None else None)
+        self.get_error = get_error
+        self.put_error = put_error
+        self.etag = etag
+        self.get_calls = 0
+        self.put_calls = []
+
+    def get_object(self, **kwargs):
+        self.get_calls += 1
+        if self.get_error is not None:
+            raise self.get_error
+        body = self.body
+        if self.body_sequence is not None:
+            body = self.body_sequence.pop(0)
+        if self.age_sequence is not None:
+            age = self.age_sequence.pop(0)
+            self.last_modified = (
+                datetime.now(timezone.utc) - age
+                if age is not None else None)
+        return {
+            "Body": io.BytesIO(body),
+            "LastModified": self.last_modified,
+            "ETag": self.etag,
+        }
+
+    def put_object(self, **kwargs):
+        self.put_calls.append(kwargs)
+        if self.put_error is not None:
+            raise self.put_error
+        return {"ETag": '"uploaded-etag"'}
+
+
+class PublicationS3:
+    def __init__(self, head_etag, catalog):
+        self.head_etag = head_etag
+        self.catalog = catalog
+        self.head_calls = []
+        self.get_calls = 0
+        self.put_calls = []
+
+    def head_object(self, **kwargs):
+        self.head_calls.append(kwargs)
+        return {"ETag": self.head_etag}
+
+    def get_object(self, **kwargs):
+        self.get_calls += 1
+        return {
+            "Body": io.BytesIO(json.dumps(self.catalog).encode()),
+            "LastModified": datetime.now(timezone.utc),
+            "ETag": self.head_etag,
+        }
+
+    def put_object(self, **kwargs):
+        self.put_calls.append(kwargs)
+        return {"ETag": '"tile-etag"'}
+
+
+SURVEY_ROW = {
+    "name": "dataset-a",
+    "status": "ok",
+    "vert_datum_epsg": "5103",
+    "vertical_name": "NAVD88 height",
+    "vert_datum": "North American Vertical Datum 1988",
+    "wkt": 'VERT_CS["NAVD88 height",UNIT["metre",1.0]]',
+    "vertical_classes": ["NAVD88"],
+}
+
+
+def stub_survey(monkeypatch, calls=None):
+    import survey_vertical_crs
+
+    def fake_survey(names, workers=16, timeout=None):
+        if calls is not None:
+            calls.append((list(names), workers))
+        return [dict(SURVEY_ROW, name=name) for name in names]
+
+    monkeypatch.setattr(survey_vertical_crs, "survey_names", fake_survey)
+
+
+def test_lambda_vertical_index_uses_fresh_s3_cache(generator, monkeypatch):
+    """A fresh S3 cache avoids an EPT survey and upload."""
+    index = {"datasets": {"dataset-a": vertical_record(target_epsg=6644)}}
+    fake = FakeS3(body=json.dumps(index).encode(), age=timedelta(hours=1))
+    monkeypatch.setattr(generator, "s3", fake)
+    monkeypatch.setattr(
+        "survey_vertical_crs.survey_names",
+        lambda *args, **kwargs: pytest.fail("survey should not run"))
+
+    assert generator._load_lambda_vertical_index(["dataset-a"]) == index["datasets"]
+    assert fake.get_calls == 1
+    assert fake.put_calls == []
+    assert generator.VERTICAL_INDEX_ACCEPTED is True
+    assert generator.VERTICAL_INDEX_ETAG == '"test-etag"'
+
+
+@pytest.mark.parametrize("case", ["stale", "missing", "corrupt", "invalid"])
+def test_lambda_vertical_index_rebuilds_when_s3_unusable(
+        generator, monkeypatch, case):
+    """Unusable caches rebuild locally; only valid/missing caches are replaced."""
+    calls = []
+    stub_survey(monkeypatch, calls)
+    if case == "stale":
+        fresh_body = json.dumps(
+            {"datasets": {"dataset-a": vertical_record()}}).encode()
+        fake = FakeS3(body=fresh_body, age=timedelta(hours=25))
+    elif case == "missing":
+        fake = FakeS3(get_error=OSError("404"))
+    elif case == "corrupt":
+        fake = FakeS3(body=b"{not json", age=timedelta(hours=1))
+    else:
+        fake = FakeS3(body=b'{"datasets": null}', age=timedelta(hours=1))
+    monkeypatch.setattr(generator, "s3", fake)
+
+    datasets = generator._load_lambda_vertical_index(["dataset-a"])
+    assert datasets["dataset-a"]["target_epsg"] == 5703
+    assert datasets["dataset-a"]["kind"] == "navd88"
+    assert calls == [(["dataset-a"], 16)]
+    if case in {"corrupt", "invalid"}:
+        assert generator.VERTICAL_INDEX_ACCEPTED is False
+        assert fake.put_calls == []
+        return
+    assert generator.VERTICAL_INDEX_ACCEPTED is True
+    assert len(fake.put_calls) == 1
+    put = fake.put_calls[0]
+    assert put["Key"] == "cache/vertical_index.json"
+    if case == "missing":
+        assert put["IfNoneMatch"] == "*"
+        assert "IfMatch" not in put
+    else:
+        assert put["IfMatch"] == '"test-etag"'
+        assert "IfNoneMatch" not in put
+    assert json.loads(put["Body"])["datasets"] == datasets
+
+
+def test_lambda_vertical_index_does_not_overwrite_unreadable_object(
+        generator, monkeypatch, caplog):
+    """An ETag from an unreadable restored object cannot authorize a rewrite."""
+    stub_survey(monkeypatch)
+    fake = FakeS3(
+        body=b"", age=timedelta(hours=1), etag='"restored-etag"')
+
+    class FailingBody:
+        def read(self):
+            raise OSError("stream interrupted")
+
+    def get_object(**kwargs):
+        fake.get_calls += 1
+        return {
+            "Body": FailingBody(),
+            "LastModified": fake.last_modified,
+            "ETag": fake.etag,
+        }
+
+    fake.get_object = get_object
+    monkeypatch.setattr(generator, "s3", fake)
+
+    with caplog.at_level(logging.WARNING):
+        datasets = generator._load_lambda_vertical_index(["dataset-a"])
+
+    assert datasets["dataset-a"]["kind"] == "navd88"
+    assert generator.VERTICAL_INDEX_ACCEPTED is False
+    assert fake.put_calls == []
+    assert "without overwriting it" in caplog.text
+
+
+def test_lambda_vertical_index_uses_bundled_records_missing_from_stale_s3(
+        generator, monkeypatch):
+    """A stale S3 catalog does not hide newer bundled known mappings."""
+    name = "NV_LasVegasValley_2010"
+    bundled = generator._load_vertical_index(generator.VERTICAL_INDEX_FILE)
+    gap_name = next(
+        name for name, record in bundled.items()
+        if not record["assume"] and name != "NV_LasVegasValley_2010")
+    stale = {
+        "datasets": {name: vertical_record(kind="ngvd29", note="s3-known")}
+    }
+    fake = FakeS3(
+        body=json.dumps(stale).encode(), age=timedelta(hours=25))
+    monkeypatch.setattr(generator, "s3", fake)
+
+    def unknown_row(dataset_name):
+        return {
+            "name": dataset_name,
+            "status": "ok",
+            "vert_datum_epsg": "",
+            "vertical_name": "",
+            "vert_datum": "",
+            "wkt": "",
+            "vertical_classes": [],
+        }
+
+    rows = [unknown_row(name), unknown_row(gap_name)]
+    monkeypatch.setattr(
+        "survey_vertical_crs.survey_names",
+        lambda names, workers=16, timeout=None: rows,
+    )
+
+    datasets = generator._load_lambda_vertical_index([name, gap_name])
+
+    assert datasets[name]["kind"] == "ngvd29"
+    assert datasets[name]["note"] == "s3-known"
+    assert datasets[gap_name] == bundled[gap_name]
+    assert generator.VERTICAL_INDEX_ACCEPTED is True
+
+
+def test_lambda_vertical_index_preserves_known_records_from_baseline(
+        generator, monkeypatch):
+    """Rebuilds preserve known records from stale S3 or bundled data.
+
+    A successful metadata response without usable WKT is classified as an
+    assumed NAVD88 datum, so the Lambda rebuild must pass a prior catalog as
+    the preservation baseline instead of silently replacing known entries.
+    """
+    row = {
+        "name": "dataset-a",
+        "status": "ok",
+        "vert_datum_epsg": "",
+        "vertical_name": "",
+        "vert_datum": "",
+        "wkt": "",
+        "vertical_classes": [],
+    }
+    known = {
+        "dataset-a": {
+            "kind": "ellipsoidal",
+            "unit": "m",
+            "src_epsg": None,
+            "assume": False,
+            "mixed": False,
+            "note": "ellipsoidal heights; needs a geoid model",
+            "target_epsg": 5703,
+        }
+    }
+    stale = FakeS3(
+        body=json.dumps({"datasets": known}).encode(),
+        age=timedelta(hours=25),
+    )
+    monkeypatch.setattr(generator, "s3", stale)
+    monkeypatch.setattr(
+        "survey_vertical_crs.survey_names",
+        lambda names, workers=16, timeout=None: [dict(row, name=name) for name in names],
+    )
+
+    datasets = generator._load_lambda_vertical_index(["dataset-a"])
+
+    assert datasets["dataset-a"]["kind"] == "ellipsoidal"
+    assert datasets["dataset-a"]["assume"] is False
+
+
+def test_lambda_vertical_index_falls_back_to_bundled_baseline(
+        generator, monkeypatch):
+    """Corrupt S3 cache still preserves known records from the bundled index."""
+    name = "NV_LasVegasValley_2010"
+    row = {
+        "name": name,
+        "status": "ok",
+        "vert_datum_epsg": "",
+        "vertical_name": "",
+        "vert_datum": "",
+        "wkt": "",
+        "vertical_classes": [],
+    }
+    fake = FakeS3(body=b"{not json", age=timedelta(hours=1))
+    monkeypatch.setattr(generator, "s3", fake)
+    monkeypatch.setattr(
+        "survey_vertical_crs.survey_names",
+        lambda names, workers=16, timeout=None: [dict(row, name=name)],
+    )
+
+    datasets = generator._load_lambda_vertical_index([name])
+
+    assert datasets[name]["kind"] == "ellipsoidal"
+    assert datasets[name]["assume"] is False
+
+
+def test_lambda_vertical_index_unexpected_cache_error_propagates(
+        generator, monkeypatch):
+    """Programming errors are not disguised as an absent S3 cache."""
+    fake = FakeS3(get_error=RuntimeError("programming bug"))
+    monkeypatch.setattr(generator, "s3", fake)
+
+    with pytest.raises(RuntimeError, match="programming bug"):
+        generator._load_lambda_vertical_index(["dataset-a"])
+
+
+def test_lambda_vertical_index_serves_known_baseline_when_survey_fails(
+        generator, monkeypatch, caplog):
+    """A failed lookup falls back to known records without publishing a rebuild."""
+    import survey_vertical_crs
+
+    known = {
+        "dataset-a": {
+            "kind": "ellipsoidal",
+            "unit": "m",
+            "src_epsg": None,
+            "assume": False,
+            "mixed": False,
+            "note": "ellipsoidal heights; needs a geoid model",
+            "target_epsg": 5703,
+        }
+    }
+    fake = FakeS3(
+        body=json.dumps({"datasets": known}).encode(),
+        age=timedelta(hours=25),
+    )
+    monkeypatch.setattr(generator, "s3", fake)
+    monkeypatch.setattr(
+        "survey_vertical_crs.survey_names",
+        lambda names, workers=16, timeout=None: [{
+            "name": name,
+            "status": "error",
+            "error": "metadata timed out",
+        } for name in names],
+    )
+
+    with caplog.at_level(logging.WARNING):
+        datasets = generator._load_lambda_vertical_index(["dataset-a"])
+
+    assert datasets["dataset-a"] == known["dataset-a"]
+    assert fake.put_calls == []
+    assert generator.VERTICAL_INDEX_ACCEPTED is False
+    assert "serving a rebuilt catalog" in caplog.text
+
+
+def test_lambda_vertical_index_passes_configured_survey_deadline(
+        generator, monkeypatch):
+    """The inventory survey receives a bounded, configurable total deadline."""
+    import survey_vertical_crs
+
+    monkeypatch.setenv("VERTICAL_INDEX_SURVEY_TIMEOUT_SECONDS", "7.5")
+    monkeypatch.setattr(generator, "s3", FakeS3(get_error=OSError("404")))
+    captured = {}
+
+    def fake_survey(names, workers=16, timeout=None):
+        captured["timeout"] = timeout
+        return [dict(SURVEY_ROW, name=name) for name in names]
+
+    monkeypatch.setattr(survey_vertical_crs, "survey_names", fake_survey)
+
+    generator._load_lambda_vertical_index(["dataset-a"])
+
+    assert captured["timeout"] == 7.5
+
+
+@pytest.mark.parametrize("raw", ["0", "-1", "not-a-number", "nan"])
+def test_lambda_vertical_index_rejects_invalid_survey_deadline(
+        generator, monkeypatch, raw):
+    """Invalid deadline configuration fails before starting the survey."""
+    import survey_vertical_crs
+
+    monkeypatch.setenv("VERTICAL_INDEX_SURVEY_TIMEOUT_SECONDS", raw)
+    monkeypatch.setattr(generator, "s3", FakeS3(get_error=OSError("404")))
+    monkeypatch.setattr(
+        survey_vertical_crs, "survey_names",
+        lambda *args, **kwargs: pytest.fail("survey should not run"))
+
+    with pytest.raises(
+            RuntimeError,
+            match="VERTICAL_INDEX_SURVEY_TIMEOUT_SECONDS must be a positive"):
+        generator._load_lambda_vertical_index(["dataset-a"])
+
+
+def test_lambda_vertical_index_serves_known_baseline_when_survey_times_out(
+        generator, monkeypatch, caplog):
+    """A timed-out survey row uses known mappings without publishing."""
+    import survey_vertical_crs
+
+    known = {
+        "dataset-a": {
+            "kind": "ellipsoidal",
+            "unit": "m",
+            "src_epsg": None,
+            "assume": False,
+            "mixed": False,
+            "note": "ellipsoidal heights; needs a geoid model",
+            "target_epsg": 5703,
+        }
+    }
+    fake = FakeS3(
+        body=json.dumps({"datasets": known}).encode(),
+        age=timedelta(hours=25),
+    )
+    monkeypatch.setattr(generator, "s3", fake)
+    monkeypatch.setattr(
+        "survey_vertical_crs.survey_names",
+        lambda names, workers=16, timeout=None: [{
+            "name": name,
+            "status": "timeout",
+            "error": "vertical CRS survey exceeded 30s deadline",
+        } for name in names],
+    )
+
+    with caplog.at_level(logging.WARNING):
+        datasets = generator._load_lambda_vertical_index(["dataset-a"])
+
+    assert datasets["dataset-a"] == known["dataset-a"]
+    assert fake.put_calls == []
+    assert generator.VERTICAL_INDEX_ACCEPTED is False
+    assert "serving a rebuilt catalog" in caplog.text
+
+
+def test_lambda_vertical_index_keeps_successful_rows_with_failed_baseline(
+        generator, monkeypatch):
+    """A known fallback for one failed row does not discard new winners."""
+    import survey_vertical_crs
+
+    known = {
+        "dataset-a": {
+            "kind": "ellipsoidal",
+            "unit": "m",
+            "src_epsg": None,
+            "assume": False,
+            "mixed": False,
+            "note": "ellipsoidal heights; needs a geoid model",
+            "target_epsg": 5703,
+        }
+    }
+    fake = FakeS3(
+        body=json.dumps({"datasets": known}).encode(),
+        age=timedelta(hours=25),
+    )
+    monkeypatch.setattr(generator, "s3", fake)
+    rows = [
+        {"name": "dataset-a", "status": "error", "error": "timed out"},
+        {"name": "dataset-b", "status": "ok", "vert_datum_epsg": "5103",
+         "vertical_name": "NAVD88 height", "vert_datum": "NAVD88",
+         "wkt": 'VERT_CS["NAVD88 height",UNIT["metre",1.0]]',
+         "vertical_classes": ["NAVD88"]},
+    ]
+    monkeypatch.setattr(
+        "survey_vertical_crs.survey_names",
+        lambda names, workers=16, timeout=None: rows,
+    )
+
+    datasets = generator._load_lambda_vertical_index(
+        ["dataset-a", "dataset-b"])
+
+    assert datasets["dataset-a"]["kind"] == "ellipsoidal"
+    assert datasets["dataset-b"]["kind"] == "navd88"
+    assert fake.put_calls == []
+    assert generator.VERTICAL_INDEX_ACCEPTED is False
+
+
+def test_lambda_vertical_index_continues_when_upload_fails(
+        generator, monkeypatch, caplog):
+    """A failed cache upload warns but still serves the rebuilt index."""
+    stub_survey(monkeypatch)
+    fake = FakeS3(
+        get_error=OSError("404"), put_error=RuntimeError("denied"))
+    monkeypatch.setattr(generator, "s3", fake)
+
+    with caplog.at_level(logging.WARNING):
+        datasets = generator._load_lambda_vertical_index(["dataset-a"])
+    assert datasets["dataset-a"]["kind"] == "navd88"
+    assert generator.VERTICAL_INDEX_ACCEPTED is False
+    assert "Failed to upload vertical index to S3" in caplog.text
+
+
+def test_lambda_vertical_index_reconciles_uncertain_upload(
+        generator, monkeypatch, caplog):
+    """A transport failure after a committed PUT adopts the fresh S3 catalog."""
+    stub_survey(monkeypatch)
+    accepted = {
+        "datasets": {"dataset-a": vertical_record(
+            kind="prvd02", src_epsg=6641, target_epsg=5703)}
+    }
+    fake = FakeS3(
+        get_error=OSError("404"), put_error=TimeoutError("response lost"))
+    original_get = fake.get_object
+
+    def initial_missing_then_readback(**kwargs):
+        if not fake.put_calls:
+            return original_get(**kwargs)
+        fake.get_calls += 1
+        return {
+            "Body": io.BytesIO(json.dumps(accepted).encode()),
+            "LastModified": datetime.now(timezone.utc),
+            "ETag": '"new"',
+        }
+
+    fake.get_object = initial_missing_then_readback
+    monkeypatch.setattr(generator, "s3", fake)
+
+    with caplog.at_level(logging.WARNING):
+        datasets = generator._load_lambda_vertical_index(["dataset-a"])
+
+    assert datasets == accepted["datasets"]
+    assert generator.VERTICAL_INDEX_ACCEPTED is True
+    assert len(fake.put_calls) == 1
+    assert "upload result was uncertain" in caplog.text
+
+
+def test_lambda_vertical_index_adopts_accepted_catalog_on_conflict(
+        generator, monkeypatch):
+    """A worker that loses a conditional upload uses the accepted catalog."""
+    from botocore.exceptions import ClientError
+
+    stub_survey(monkeypatch)
+    stale = json.dumps(
+        {"datasets": {"dataset-a": vertical_record()}}).encode()
+    accepted = {
+        "datasets": {"dataset-a": vertical_record(
+            kind="prvd02", src_epsg=6641, target_epsg=5703)}
+    }
+    fake = FakeS3(
+        age=timedelta(hours=25),
+        get_bodies=[stale, json.dumps(accepted).encode()],
+        get_ages=[timedelta(hours=25), timedelta(hours=1)],
+        put_error=ClientError(
+            {"Error": {"Code": "PreconditionFailed"},
+             "ResponseMetadata": {"HTTPStatusCode": 412}}, "PutObject"))
+    monkeypatch.setattr(generator, "s3", fake)
+
+    datasets = generator._load_lambda_vertical_index(["dataset-a"])
+
+    assert datasets == accepted["datasets"]
+    assert fake.get_calls == 2
+    assert len(fake.put_calls) == 1
+    assert generator.VERTICAL_INDEX_ACCEPTED is True
+    assert generator.VERTICAL_INDEX_ETAG == '"test-etag"'
+
+
+def test_lambda_vertical_index_withholds_publication_for_stale_conflict(
+        generator, monkeypatch, caplog):
+    """A stale conflict winner does not become the accepted catalog."""
+    from botocore.exceptions import ClientError
+
+    stub_survey(monkeypatch)
+    stale = {"datasets": {"dataset-a": vertical_record(
+        kind="ellipsoidal", src_epsg=None, note="stale")}}
+    fake = FakeS3(
+        body=json.dumps(stale).encode(), age=timedelta(hours=25),
+        put_error=ClientError(
+            {"Error": {"Code": "PreconditionFailed"},
+             "ResponseMetadata": {"HTTPStatusCode": 412}}, "PutObject"))
+    original_get = fake.get_object
+
+    def first_fail_then_get(**kwargs):
+        if fake.get_calls == 0:
+            fake.get_calls += 1
+            raise OSError("initial read failed")
+        return original_get(**kwargs)
+
+    fake.get_object = first_fail_then_get
+    monkeypatch.setattr(generator, "s3", fake)
+
+    with caplog.at_level(logging.WARNING):
+        datasets = generator._load_lambda_vertical_index(["dataset-a"])
+
+    assert datasets["dataset-a"]["kind"] == "navd88"
+    assert generator.VERTICAL_INDEX_ACCEPTED is False
+    assert fake.get_calls == 2
+    assert "existing S3 catalog is stale" in caplog.text
+
+
+def test_lambda_vertical_index_fails_if_conflict_reload_fails(
+        generator, monkeypatch):
+    """A losing worker does not serve its own catalog if reload fails."""
+    from botocore.exceptions import ClientError
+
+    stub_survey(monkeypatch)
+    stale = json.dumps(
+        {"datasets": {"dataset-a": vertical_record()}}).encode()
+    fake = FakeS3(
+        body=stale, age=timedelta(hours=25),
+        put_error=ClientError(
+            {"Error": {"Code": "PreconditionFailed"},
+             "ResponseMetadata": {"HTTPStatusCode": 412}}, "PutObject"))
+    original_get = fake.get_object
+
+    def get_then_fail(**kwargs):
+        if fake.get_calls == 0:
+            return original_get(**kwargs)
+        fake.get_calls += 1
+        raise OSError("read denied")
+
+    fake.get_object = get_then_fail
+    monkeypatch.setattr(generator, "s3", fake)
+
+    with pytest.raises(RuntimeError, match="accepted catalog could not be loaded"):
+        generator._load_lambda_vertical_index(["dataset-a"])
+
+
+def test_lambda_vertical_index_survey_failure_is_fatal(generator, monkeypatch):
+    """An exception during the survey stops startup without uploading."""
+    import survey_vertical_crs
+
+    fake = FakeS3(get_error=OSError("404"))
+    monkeypatch.setattr(generator, "s3", fake)
+
+    def fail(names, workers=16, timeout=None):
+        raise RuntimeError("survey offline")
+
+    monkeypatch.setattr(survey_vertical_crs, "survey_names", fail)
+    with pytest.raises(RuntimeError, match="survey offline"):
+        generator._load_lambda_vertical_index(["dataset-a"])
+    assert fake.put_calls == []
+
+
+def test_lambda_vertical_index_unverified_survey_row_is_fatal(
+        generator, monkeypatch):
+    """Successful retrieval without usable datum fails without a known baseline."""
+    import survey_vertical_crs
+
+    fake = FakeS3(get_error=OSError("404"))
+    monkeypatch.setattr(generator, "s3", fake)
+    row = {
+        "name": "dataset-a",
+        "status": "ok",
+        "vert_datum_epsg": "",
+        "vertical_name": "",
+        "vert_datum": "",
+        "wkt": "",
+        "vertical_classes": ["NO_WKT"],
+    }
+    monkeypatch.setattr(
+        "survey_vertical_crs.survey_names",
+        lambda names, workers=16, timeout=None: [dict(row, name=name)
+                                                 for name in names],
+    )
+
+    with pytest.raises(
+            RuntimeError,
+            match="did not verify a datum.*dataset-a.*unverified datum"):
+        generator._load_lambda_vertical_index(["dataset-a"])
+    assert fake.put_calls == []
+    assert generator.VERTICAL_INDEX_ACCEPTED is False
+
+
+def test_lambda_vertical_index_unverified_row_does_not_use_assumed_baseline(
+        generator, monkeypatch):
+    """An assumed baseline is not an established datum for an unverified row."""
+    import survey_vertical_crs
+
+    assumed = {"datasets": {"dataset-a": vertical_record(
+        kind="unknown", src_epsg=5703, assume=True,
+        note="datum unknown")}}
+    fake = FakeS3(
+        body=json.dumps(assumed).encode(), age=timedelta(hours=25))
+    monkeypatch.setattr(generator, "s3", fake)
+    row = {
+        "name": "dataset-a",
+        "status": "ok",
+        "vert_datum_epsg": "",
+        "vertical_name": "",
+        "vert_datum": "",
+        "wkt": "",
+        "vertical_classes": [],
+    }
+    monkeypatch.setattr(
+        "survey_vertical_crs.survey_names",
+        lambda names, workers=16, timeout=None: [dict(row, name=name)
+                                                 for name in names],
+    )
+
+    with pytest.raises(
+            RuntimeError,
+            match="did not verify a datum.*dataset-a.*unverified datum"):
+        generator._load_lambda_vertical_index(["dataset-a"])
+    assert fake.put_calls == []
+    assert generator.VERTICAL_INDEX_ACCEPTED is False
+
+
+def test_lambda_vertical_index_failed_survey_row_is_fatal(
+        generator, monkeypatch):
+    """A non-ok survey row fails startup instead of caching an assumed datum."""
+    import survey_vertical_crs
+
+    fake = FakeS3(get_error=OSError("404"))
+    monkeypatch.setattr(generator, "s3", fake)
+
+    def failed_row(names, workers=16, timeout=None):
+        return [{
+            "name": name,
+            "status": "error",
+            "error": "TimeoutError('metadata timed out')",
+        } for name in names]
+
+    monkeypatch.setattr(survey_vertical_crs, "survey_names", failed_row)
+    with pytest.raises(
+            RuntimeError,
+            match="Vertical CRS survey failed for 1 dataset.*dataset-a.*error"):
+        generator._load_lambda_vertical_index(["dataset-a"])
+    assert fake.put_calls == []
+
+
+
+@pytest.mark.parametrize(
+    "case",
+    PYTHON_TILE_URL_CASES,
+    ids=[case["name"] for case in PYTHON_TILE_URL_CASES],
+)
+def test_lambda_handler_handles_shared_tile_urls(
+    generator, monkeypatch, tmp_path, case
+):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("CLOUDFRONT_DOMAIN", "example.cloudfront.net")
+    monkeypatch.setattr(generator, "save_tile_to_s3", lambda *args: None)
+    monkeypatch.setattr(generator, "VERTICAL_INDEX_ACCEPTED", True)
+    monkeypatch.setattr(
+        generator, "s3", PublicationS3('"same-etag"', {"datasets": {}}))
+    monkeypatch.setattr(generator, "VERTICAL_INDEX_ETAG", '"same-etag"')
+
+    expected = case["python"]
+    fake_tile_bytes = b"fake jpeg tile"
+    if expected.get("cached"):
+        params = path_parameters(case["url"])
+        tile_filename = generator.get_tile_filename(
+            params["grid_method"],
+            int(params["zoom"]),
+            int(params["x"]),
+            int(params["y"].rsplit(".", 1)[0]),
+        )
+        tile_path = Path(tile_filename)
+        tile_path.parent.mkdir(parents=True, exist_ok=True)
+        tile_path.write_bytes(fake_tile_bytes)
+        generator._mark_artifact_vertical_index(tile_filename)
+
+    response = generator.lambda_handler(event_from_url(case["url"]), None)
+
+    assert response["statusCode"] == expected["statusCode"]
+    if "bodyContains" in expected:
+        assert expected["bodyContains"] in response["body"]
+    if "location" in expected:
+        assert response["headers"]["Location"] == expected["location"]
+    if "cacheControl" in expected:
+        assert response["headers"]["Cache-Control"] == expected["cacheControl"]
+    if expected.get("bodyShape") == "base64-tile":
+        assert response["isBase64Encoded"] is True
+        assert response["headers"]["Content-Type"] == "image/jpeg"
+        assert response["headers"]["Content-Encoding"] == "base64"
+        assert base64.b64decode(response["body"]) == fake_tile_bytes
+
+
+def test_lambda_handler_withholds_tile_publication_for_unaccepted_index(
+        generator, monkeypatch, tmp_path):
+    """A runtime-only catalog must not overwrite shared canonical tiles."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(generator, "VERTICAL_INDEX_ACCEPTED", False)
+    monkeypatch.setattr(
+        generator, "generate_tile",
+        lambda *args: (b"tile bytes", "image/jpeg", 200))
+    saved = []
+    monkeypatch.setattr(
+        generator, "save_tile_to_s3",
+        lambda data, key: saved.append((data, key)))
+
+    response = generator.lambda_handler(
+        event_from_url("/mean/18/77030/97566.jpg"), None)
+
+    assert response["statusCode"] == 200
+    assert response["headers"]["Cache-Control"] == "no-store"
+    assert saved == []
+    assert base64.b64decode(response["body"]) == b"tile bytes"
+
+
+def test_lambda_handler_publishes_when_catalog_etag_matches(
+        generator, monkeypatch):
+    """A worker may publish while S3 still names its loaded catalog."""
+    fake = PublicationS3('"same-etag"', {"datasets": {}})
+    monkeypatch.setattr(generator, "s3", fake)
+    monkeypatch.setattr(generator, "VERTICAL_INDEX_ACCEPTED", True)
+    monkeypatch.setattr(generator, "VERTICAL_INDEX_ETAG", '"same-etag"')
+    monkeypatch.setattr(
+        generator, "generate_tile",
+        lambda *args: (b"new tile", "image/jpeg", 200))
+
+    response = generator.lambda_handler(
+        event_from_url("/mean/18/77030/97566.jpg"), None)
+
+    assert response["statusCode"] == 200
+    assert response["headers"]["Cache-Control"] == "public, max-age=86400"
+    assert fake.get_calls == 0
+    assert len(fake.put_calls) == 1
+    assert fake.put_calls[0]["Key"] == "mean/18/77030/97566.jpg"
+    assert fake.put_calls[0]["Body"] == b"new tile"
+
+
+def test_lambda_handler_fences_warm_worker_after_catalog_refresh(
+        generator, monkeypatch, caplog):
+    """A refreshed S3 catalog withholds an older worker's tile and reloads it."""
+    old_index = {
+        "dataset-a": vertical_record()
+    }
+    new_index = {
+        "dataset-a": vertical_record(
+            kind="prvd02", src_epsg=6641, target_epsg=5703)
+    }
+    fake = PublicationS3('"new-etag"', {"datasets": new_index})
+    monkeypatch.setattr(generator, "s3", fake)
+    monkeypatch.setattr(generator, "VERTICAL_INDEX", old_index)
+    monkeypatch.setattr(generator, "VERTICAL_INDEX_ACCEPTED", True)
+    monkeypatch.setattr(generator, "VERTICAL_INDEX_ETAG", '"old-etag"')
+    monkeypatch.setattr(
+        generator, "generate_tile",
+        lambda *args: (b"old tile", "image/jpeg", 200))
+
+    with caplog.at_level(logging.INFO):
+        response = generator.lambda_handler(
+            event_from_url("/mean/18/77030/97566.jpg"), None)
+
+    assert response["statusCode"] == 200
+    assert response["headers"]["Cache-Control"] == "no-store"
+    assert fake.put_calls == []
+    assert fake.head_calls == [{
+        "Bucket": generator.BUCKET_NAME,
+        "Key": generator.VERTICAL_INDEX_CACHE_KEY,
+    }]
+    assert fake.get_calls == 1
+    assert generator.VERTICAL_INDEX == new_index
+    assert generator.VERTICAL_INDEX_ETAG == '"new-etag"'
+    assert "Accepted vertical catalog changed in S3" in caplog.text
+    assert "Reloaded accepted vertical catalog from S3" in caplog.text
+
+
+def test_lambda_handler_fences_when_catalog_reload_fails(
+        generator, monkeypatch, caplog):
+    """A changed catalog that cannot be adopted still withholds publication."""
+    old_index = {"dataset-a": vertical_record()}
+    fake = PublicationS3('"new-etag"', {"datasets": {}})
+
+    def fail_read(**kwargs):
+        fake.get_calls += 1
+        raise OSError("read denied")
+
+    fake.get_object = fail_read
+    monkeypatch.setattr(generator, "s3", fake)
+    monkeypatch.setattr(generator, "VERTICAL_INDEX", old_index)
+    monkeypatch.setattr(generator, "VERTICAL_INDEX_ACCEPTED", True)
+    monkeypatch.setattr(generator, "VERTICAL_INDEX_ETAG", '"old-etag"')
+    monkeypatch.setattr(
+        generator, "generate_tile",
+        lambda *args: (b"old tile", "image/jpeg", 200))
+
+    with caplog.at_level(logging.WARNING):
+        response = generator.lambda_handler(
+            event_from_url("/mean/18/77030/97566.jpg"), None)
+
+    assert response["headers"]["Cache-Control"] == "no-store"
+    assert fake.put_calls == []
+    assert fake.get_calls == 1
+    assert generator.VERTICAL_INDEX == old_index
+    assert generator.VERTICAL_INDEX_ETAG == '"old-etag"'
+    assert "Could not reload the new accepted vertical catalog" in caplog.text
+
+
+def test_lambda_handler_withholds_cache_for_unaccepted_no_data(
+        generator, monkeypatch, tmp_path):
+    """A runtime-only catalog cannot publicly cache a no-data redirect."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("CLOUDFRONT_DOMAIN", "example.cloudfront.net")
+    monkeypatch.setattr(generator, "VERTICAL_INDEX_ACCEPTED", False)
+    monkeypatch.setattr(
+        generator, "get_3dep_data", lambda *args, **kwargs: (None, {}))
+
+    response = generator.lambda_handler(
+        event_from_url("/min/18/131072/87176.jpg"), None)
+
+    assert response["statusCode"] == 302
+    assert response["headers"]["Cache-Control"] == "no-store"
+
+
+def test_lambda_handler_fences_no_data_redirect_after_catalog_refresh(
+        generator, monkeypatch, tmp_path):
+    """A warm worker must not cache a no-data redirect under an old catalog."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("CLOUDFRONT_DOMAIN", "example.cloudfront.net")
+    old_index = {"dataset-a": vertical_record()}
+    new_index = {
+        "dataset-a": vertical_record(
+            kind="prvd02", src_epsg=6641, target_epsg=5703)
+    }
+    fake = PublicationS3('"new-etag"', {"datasets": new_index})
+    monkeypatch.setattr(generator, "s3", fake)
+    monkeypatch.setattr(generator, "VERTICAL_INDEX", old_index)
+    monkeypatch.setattr(generator, "VERTICAL_INDEX_ACCEPTED", True)
+    monkeypatch.setattr(generator, "VERTICAL_INDEX_ETAG", '"old-etag"')
+    monkeypatch.setattr(
+        generator, "generate_tile",
+        lambda *args: (None, "NO_DATA", 200))
+
+    response = generator.lambda_handler(
+        event_from_url("/min/18/131072/87176.jpg"), None)
+
+    assert response["statusCode"] == 302
+    assert response["headers"]["Cache-Control"] == "no-store"
+    assert fake.put_calls == []
+    assert fake.get_calls == 1
+    assert generator.VERTICAL_INDEX == new_index
+    assert generator.VERTICAL_INDEX_ETAG == '"new-etag"'
+
+
+@pytest.mark.parametrize("accepted", [True, False])
+@pytest.mark.parametrize("case", ["validation", "unsupported_zoom", "exception"])
+def test_lambda_handler_error_cache_headers(
+        generator, monkeypatch, tmp_path, accepted, case):
+    """Error responses use no-store only when the catalog is unaccepted."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(generator, "VERTICAL_INDEX_ACCEPTED", accepted)
+    if case == "validation":
+        url = "/mean/18/77030/not-a-number.jpg"
+    else:
+        url = "/mean/18/77030/97566.jpg"
+        if case == "unsupported_zoom":
+            monkeypatch.setattr(
+                generator, "generate_tile",
+                lambda *args: (None, "Zoom level not supported", 400))
+        else:
+            def fail_tile(*args):
+                raise RuntimeError("boom")
+
+            monkeypatch.setattr(generator, "generate_tile", fail_tile)
+
+    response = generator.lambda_handler(event_from_url(url), None)
+
+    assert response["headers"]["Content-Type"] == "text/plain"
+    if accepted:
+        assert "Cache-Control" not in response["headers"]
+    else:
+        assert response["headers"]["Cache-Control"] == "no-store"
+
+
+def test_lambda_handler_redirects_uncached_tile_with_no_data(
+    generator, monkeypatch, tmp_path
+):
+    """An uncached tile with no LIDAR coverage redirects to no_data.jpg.
+
+    The shared URL cases that expect a redirect either stop before generation
+    (unsupported zoom, malformed path) or serve a cached tile, so deleting the
+    handler's no-data branch after get_3dep_data reports nothing would leave
+    the suite green. This pins that path.
+    """
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("CLOUDFRONT_DOMAIN", "example.cloudfront.net")
+    monkeypatch.setattr(generator, "VERTICAL_INDEX_ACCEPTED", True)
+    monkeypatch.setattr(
+        generator, "s3", PublicationS3('"same-etag"', {"datasets": {}}))
+    monkeypatch.setattr(generator, "VERTICAL_INDEX_ETAG", '"same-etag"')
+    monkeypatch.setattr(
+        generator, "get_3dep_data", lambda *args, **kwargs: (None, {})
+    )
+
+    response = generator.lambda_handler(
+        event_from_url("/min/18/131072/87176.jpg"), None
+    )
+
+    assert response["statusCode"] == 302
+    assert response["headers"]["Location"] == (
+        "https://example.cloudfront.net/no_data.jpg"
+    )
+    assert response["headers"]["Cache-Control"] == "public, max-age=86400"
+    assert response["body"] == ""
+    assert not (tmp_path / "min").exists()
+
+
+
+def test_generate_tile_removes_unannotated_jpeg_on_metadata_failure(
+        generator, monkeypatch, tmp_path):
+    """A JPEG is not left at the reusable path if EXIF embedding fails."""
+    import numpy as np
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(
+        generator, "get_3dep_data",
+        lambda *args: (np.ones((2, 2)), {"sources": []}))
+    monkeypatch.setattr(generator, "process_dsm", lambda *args: np.ones((2, 2)))
+
+    def fake_save(high_pass_dsm, zoom, x, y, grid_method, tile_logger,
+                  tile_size=256, filename=None):
+        Path(filename).parent.mkdir(parents=True, exist_ok=True)
+        Path(filename).write_bytes(b"jpeg")
+        return filename
+
+    monkeypatch.setattr(generator, "save_tile_jpg", fake_save)
+    monkeypatch.setattr(
+        generator, "embed_metadata_jpg",
+        lambda *args: (_ for _ in ()).throw(RuntimeError("EXIF failure")))
+
+    with pytest.raises(RuntimeError, match="EXIF failure"):
+        generator.generate_tile("mean", 18, 77030, 97566)
+
+    final_path = Path(generator.get_tile_filename("mean", 18, 77030, 97566))
+    assert not final_path.exists()
+    assert list(final_path.parent.glob("*.tmp-*")) == []
+
+
+def test_generate_tile_reuses_cached_jpeg_for_same_vertical_index(
+        generator, monkeypatch, tmp_path):
+    """A marked tile from the loaded catalog is still served from cache."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(generator, "VERTICAL_INDEX", {
+        "dataset-a": vertical_record(),
+    })
+    tile_path = Path(generator.get_tile_filename("mean", 18, 77030, 97566))
+    tile_path.parent.mkdir(parents=True, exist_ok=True)
+    tile_path.write_bytes(b"cached tile")
+    generator._mark_artifact_vertical_index(str(tile_path))
+    monkeypatch.setattr(
+        generator, "get_3dep_data",
+        lambda *args: pytest.fail("cached tile should not regenerate"))
+
+    data, content_type, status = generator.generate_tile(
+        "mean", 18, 77030, 97566)
+
+    assert (data, content_type, status) == (
+        b"cached tile", "image/jpeg", 200)
+
+
+def test_generate_tile_discards_jpeg_from_different_vertical_index(
+        generator, monkeypatch, tmp_path):
+    """A tile from a different catalog must not be reused or republished."""
+    import numpy as np
+
+    monkeypatch.chdir(tmp_path)
+    tile_path = Path(generator.get_tile_filename("mean", 18, 77030, 97566))
+    tile_path.parent.mkdir(parents=True, exist_ok=True)
+    tile_path.write_bytes(b"stale tile")
+    monkeypatch.setattr(generator, "VERTICAL_INDEX", {
+        "dataset-a": vertical_record(),
+    })
+    generator._mark_artifact_vertical_index(str(tile_path))
+    assert generator._artifact_matches_vertical_index(str(tile_path))
+    monkeypatch.setattr(generator, "VERTICAL_INDEX", {
+        "dataset-a": vertical_record(),
+        "dataset-b": vertical_record(),
+    })
+    regenerated = []
+
+    def fake_get_3dep_data(*args):
+        regenerated.append(True)
+        return np.ones((2, 2)), {"sources": []}
+
+    def fake_save(high_pass_dsm, zoom, x, y, grid_method, tile_logger,
+                  tile_size=256, filename=None):
+        Path(filename).write_bytes(b"fresh tile")
+        return filename
+
+    monkeypatch.setattr(generator, "get_3dep_data", fake_get_3dep_data)
+    monkeypatch.setattr(
+        generator, "process_dsm", lambda *args: np.ones((2, 2)))
+    monkeypatch.setattr(generator, "save_tile_jpg", fake_save)
+    monkeypatch.setattr(generator, "embed_metadata_jpg", lambda *args: None)
+
+    data, content_type, status = generator.generate_tile(
+        "mean", 18, 77030, 97566)
+
+    assert (data, content_type, status) == (b"fresh tile", "image/jpeg", 200)
+    assert regenerated == [True]
+    assert tile_path.read_bytes() == b"fresh tile"
+    assert generator._artifact_matches_vertical_index(str(tile_path))
+
+
+def test_get_3dep_data_discards_pointcloud_from_different_vertical_index(
+        generator, monkeypatch, tmp_path):
+    """A cached point cloud built under another catalog is regenerated."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("AWS_LAMBDA_FUNCTION_NAME", raising=False)
+    tile = generator.tile_to_aoi(18, 77030, 97566, expand_factor=1)
+    dataset_geom = box(*tile.bounds)
+    monkeypatch.setattr(generator, "names", ["dataset-a"])
+    monkeypatch.setattr(
+        generator, "geometries_GCS", [box(-74, 40, -73, 41)])
+    monkeypatch.setattr(
+        generator, "geometries_EPSG3857", [dataset_geom])
+    monkeypatch.setattr(generator, "urls", ["dataset-a"])
+    monkeypatch.setattr(generator, "num_points", [1000])
+    monkeypatch.setattr(
+        generator, "get_vertical_record", lambda name: vertical_record())
+    monkeypatch.setattr(
+        generator, "_vertical_conversion_error", lambda *args: None)
+
+    pc_path = Path("pointclouds/18/77030/97566.laz")
+    pc_path.parent.mkdir(parents=True, exist_ok=True)
+    pc_path.write_bytes(b"stale points")
+    monkeypatch.setattr(generator, "VERTICAL_INDEX", {
+        "dataset-a": vertical_record(),
+    })
+    generator._mark_artifact_vertical_index(str(pc_path))
+    monkeypatch.setattr(generator, "VERTICAL_INDEX", {
+        "dataset-a": vertical_record(),
+        "dataset-b": vertical_record(),
+    })
+    build_calls = []
+
+    def stop_after_build(*args, **kwargs):
+        build_calls.append(kwargs.get("pc_outName"))
+        raise RuntimeError("stop after pointcloud pipeline build")
+
+    monkeypatch.setattr(generator, "build_pdal_pipeline", stop_after_build)
+
+    with pytest.raises(RuntimeError, match="stop after pointcloud"):
+        generator.get_3dep_data(
+            18, 77030, 97566, "mean", logging.getLogger("test"))
+
+    assert build_calls == ["./pointclouds/18/77030/97566"]
+    assert not pc_path.exists()
+
+
+def test_get_3dep_data_renders_dsm_when_stale_pointcloud_is_locked(
+        generator, monkeypatch, tmp_path, caplog):
+    """A cache migration failure must not block a DSM built from EPT."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("AWS_LAMBDA_FUNCTION_NAME", raising=False)
+    tile = generator.tile_to_aoi(18, 77030, 97566, expand_factor=1)
+    dataset_geom = box(*tile.bounds)
+    monkeypatch.setattr(generator, "names", ["dataset-a"])
+    monkeypatch.setattr(
+        generator, "geometries_GCS", [box(-74, 40, -73, 41)])
+    monkeypatch.setattr(
+        generator, "geometries_EPSG3857", [dataset_geom])
+    monkeypatch.setattr(generator, "urls", ["dataset-a"])
+    monkeypatch.setattr(generator, "num_points", [1000])
+    monkeypatch.setattr(
+        generator, "get_vertical_record", lambda name: vertical_record())
+    monkeypatch.setattr(
+        generator, "_vertical_conversion_error", lambda *args: None)
+
+    pc_path = Path("pointclouds/18/77030/97566.laz")
+    pc_path.parent.mkdir(parents=True, exist_ok=True)
+    pc_path.write_bytes(b"stale points")
+    monkeypatch.setattr(generator, "VERTICAL_INDEX", {
+        "dataset-a": vertical_record(),
+    })
+    generator._mark_artifact_vertical_index(str(pc_path))
+    monkeypatch.setattr(generator, "VERTICAL_INDEX", {
+        "dataset-a": vertical_record(),
+        "dataset-b": vertical_record(),
+    })
+
+    real_remove = generator.os.remove
+
+    def refuse_pc_removal(path):
+        if Path(path).resolve() == pc_path.resolve():
+            raise PermissionError("read-only cache")
+        return real_remove(path)
+
+    monkeypatch.setattr(generator.os, "remove", refuse_pc_removal)
+    build_calls = []
+
+    def fake_build(*args, **kwargs):
+        build_calls.append((args, kwargs))
+        return {"pipeline": []}
+
+    def stop_at_dsm(*args, **kwargs):
+        raise RuntimeError("stop after DSM pipeline creation")
+
+    monkeypatch.setattr(generator, "build_pdal_pipeline", fake_build)
+    monkeypatch.setattr(generator.pdal, "Pipeline", stop_at_dsm)
+
+    with pytest.raises(RuntimeError, match="stop after DSM pipeline"):
+        generator.get_3dep_data(
+            18, 77030, 97566, "mean", logging.getLogger("test"))
+
+    assert [args[5] for args, _ in build_calls] == [False]
+    assert pc_path.read_bytes() == b"stale points"
+    assert "Could not discard cached artifact" in caplog.text
+    assert "skipping the point-cloud cache" in caplog.text
+
+
+def test_get_3dep_data_renders_dsm_when_pointcloud_write_fails(
+        generator, monkeypatch, tmp_path, caplog):
+    """Failing to replace a discarded LAZ must not block DSM rendering."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("AWS_LAMBDA_FUNCTION_NAME", raising=False)
+    tile = generator.tile_to_aoi(18, 77030, 97566, expand_factor=1)
+    dataset_geom = box(*tile.bounds)
+    monkeypatch.setattr(generator, "names", ["dataset-a"])
+    monkeypatch.setattr(
+        generator, "geometries_GCS", [box(-74, 40, -73, 41)])
+    monkeypatch.setattr(
+        generator, "geometries_EPSG3857", [dataset_geom])
+    monkeypatch.setattr(generator, "urls", ["dataset-a"])
+    monkeypatch.setattr(generator, "num_points", [1000])
+    monkeypatch.setattr(
+        generator, "get_vertical_record", lambda name: vertical_record())
+    monkeypatch.setattr(
+        generator, "_vertical_conversion_error", lambda *args: None)
+    monkeypatch.setattr(generator, "VERTICAL_INDEX", {
+        "dataset-a": vertical_record(),
+    })
+
+    pc_path = Path("pointclouds/18/77030/97566.laz")
+    pc_path.parent.mkdir(parents=True, exist_ok=True)
+    pc_path.write_bytes(b"unmarked stale points")
+    monkeypatch.setattr(generator, "build_pdal_pipeline",
+                        lambda *args, **kwargs: {"pipeline": []})
+    pipeline_calls = []
+
+    def fail_pc_then_stop_at_dsm(payload):
+        pipeline_calls.append(json.loads(payload))
+        if len(pipeline_calls) == 1:
+            pc_path.write_bytes(b"partial LAZ output")
+            raise RuntimeError("disk full writing LAZ")
+        raise RuntimeError("stop after DSM pipeline creation")
+
+    monkeypatch.setattr(generator.pdal, "Pipeline",
+                        fail_pc_then_stop_at_dsm)
+
+    with pytest.raises(RuntimeError, match="stop after DSM pipeline"):
+        generator.get_3dep_data(
+            18, 77030, 97566, "mean", logging.getLogger("test"))
+
+    assert len(pipeline_calls) == 2
+    assert not pc_path.exists()
+    assert "Could not refresh cached point cloud" in caplog.text
+    assert "disk full writing LAZ" in caplog.text
+
+
 def test_require_proj_grids_uses_only_proj_data_when_set(
         generator, monkeypatch, tmp_path):
     """PROJ_DATA controls grid lookup and an empty value is fatal."""
@@ -1186,7 +2352,6 @@ def test_require_proj_grids_falls_back_to_proj_lib_only_when_proj_data_unset(
     monkeypatch.setenv("PROJ_DATA", "")
     with pytest.raises(RuntimeError):
         generator.require_proj_grids()
-
 
 def test_choose_target_epsg_weights_sources_by_covered_area(generator):
     """A small territory sliver must not outvote the survey covering the tile."""
@@ -1254,21 +2419,3 @@ def test_get_3dep_data_fails_when_conversion_drops_requested_coverage(
     assert "Skipping dataset requested-unconvertible" in caplog.text
 
 
-def test_metadata_comment_includes_vertical_epsg(generator):
-    """Published tile statistics name the actual vertical reference."""
-    n_datasets, comment = generator._format_metadata_comment({
-        "sources": [{
-            "name": "dataset-a",
-            "num_points": 1000,
-            "density_pts_m2": 1.2,
-        }],
-        "density_pts_m2": 1.2,
-        "z_range": [10.0, 20.0],
-        "z_median": 15.0,
-        "vertical_epsg": 6641,
-        "grid_method": "mean",
-    })
-
-    assert n_datasets == 1
-    assert "- Vertical CRS: EPSG:6641" in comment
-    assert "- Elevation Range:" in comment
