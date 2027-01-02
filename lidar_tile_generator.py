@@ -154,6 +154,14 @@ BUCKET_NAME = os.environ.get('S3_BUCKET_NAME', 'endolith-usgs-lidar-tiles')
 
 # Configuration constants
 TILE_EXPANSION_FACTOR = 0.2  # 20% expansion for seamless tiles (adjust as needed)
+# Local robust height filter for point-cloud artifacts (birds, reflection
+# artifacts, and below-ground noise). Each point is compared with the median
+# height of points within OUTLIER_RADIUS_M horizontally, so the reference follows
+# terrain, roofs, and dense canopy. Tested on issue #11/#63 tiles and a clean
+# control tile: a 1 m window and 30 m deviation removed the known artifacts
+# without removing legitimate terrain, buildings, or vegetation.
+OUTLIER_RADIUS_M = 1.0
+MAX_LOCAL_HEIGHT_DEVIATION_M = 30
 
 # Common headers for tile responses
 # Cache for 24 hours during development
@@ -279,7 +287,8 @@ def ground_area_m2(poly):
 def build_pdal_pipeline(extent_epsg3857, usgs_3dep_dataset_names,
                         pc_resolution, filterNoise=False, reclassify=False,
                         savePointCloud=True, outCRS=3857,
-                        pc_outName='filter_test', pc_outType='laz'):
+                        pc_outName='filter_test', pc_outType='laz',
+                        filterOutliers=False):
     """
     Build pdal pipeline for requesting, processing, and saving point cloud data. Each processing step is a 'stage'
     in the final pdal pipeline. Each stages is appended to the 'pointcloud_pipeline' object to produce the final pipeline.
@@ -301,6 +310,8 @@ def build_pdal_pipeline(extent_epsg3857, usgs_3dep_dataset_names,
                             Therefore the result may be a bit more precise than requested.
 
     filterNoise (bool): Option to remove points from USGS Class 7 (Low Noise) and Class 18 (High Noise).
+    filterOutliers (bool): Option to remove local height outliers using a
+                              robust horizontal median-height reference. Default == False.
     reclassify (bool): Option to remove USGS classes and run SMRF to classify ground points only. Default == False.
     savePointCloud (bool): Option to save (or not) the point cloud data. If savePointCloud == False,
            the pc_outName and pc_outType parameters are not used and can be any value.
@@ -348,6 +359,26 @@ def build_pdal_pipeline(extent_epsg3857, usgs_3dep_dataset_names,
         "pipeline":
         readers + [ensure_classification_stage]
     }
+
+    if filterOutliers:
+        # Compare each point with the median height of its horizontal
+        # neighbourhood. A local median follows terrain, roofs, and dense
+        # canopy while rejecting sparse birds and reflection artifacts; unlike
+        # classification-based filters it also works on EPT sources with no
+        # USGS classes.
+        pointcloud_pipeline['pipeline'].append({
+            "type": "filters.zsmooth",
+            "radius": OUTLIER_RADIUS_M,
+            "medianpercent": 50,
+            "dim": "Zsmoothed"
+        })
+        pointcloud_pipeline['pipeline'].append({
+            "type": "filters.expression",
+            "expression": (
+                f"(Z - Zsmoothed) > -{MAX_LOCAL_HEIGHT_DEVIATION_M} && "
+                f"(Z - Zsmoothed) < {MAX_LOCAL_HEIGHT_DEVIATION_M}"
+            )
+        })
 
     if filterNoise == True:
 
@@ -422,7 +453,8 @@ def build_pdal_pipeline(extent_epsg3857, usgs_3dep_dataset_names,
 def make_DEM_pipeline(extent_epsg3857, usgs_3dep_dataset_name, pc_resolution, dem_resolution,
                       filterNoise=True, reclassify=False, savePointCloud=False, outCRS=3857,
                       pc_outName='filter_test', pc_outType='laz', demType='dtm', gridMethod='idw',
-                      dem_outName='dem_test', dem_outExt='tif', driver="GTiff"):
+                      dem_outName='dem_test', dem_outExt='tif', driver="GTiff",
+                      filterOutliers=False):
     """
     Build pdal pipeline for creating a digital elevation model (DEM) product from the requested point cloud data. The
     user must specify whether a digital terrain (bare earth) model (DTM) or digital surface model (DSM) will be created,
@@ -456,6 +488,8 @@ def make_DEM_pipeline(extent_epsg3857, usgs_3dep_dataset_name, pc_resolution, de
 
         dem_resolution (float): Desired grid size (in meters) for output raster DEM
         filterNoise (bool): Option to remove points from USGS Class 7 (Low Noise) and Class 18 (High Noise).
+        filterOutliers (bool): Option to remove local height outliers using a
+                                 robust horizontal median-height reference. Default == False.
         reclassify (bool): Option to remove USGS classes and run SMRF to classify ground points only. Default == False.
         savePointCloud (bool): Option to save (or not) the point cloud data. If savePointCloud == False, the pc_outName
                                and pc_outType parameters are not used and can be any value.
@@ -483,7 +517,7 @@ def make_DEM_pipeline(extent_epsg3857, usgs_3dep_dataset_name, pc_resolution, de
     dem_pipeline = build_pdal_pipeline(extent_epsg3857, usgs_3dep_dataset_name,
                                        pc_resolution, filterNoise, reclassify,
                                        savePointCloud, outCRS, pc_outName,
-                                       pc_outType)
+                                       pc_outType, filterOutliers=filterOutliers)
 
     if demType == 'dsm':
         # Get the bounds of the AOI to ensure the raster covers the full tile
@@ -768,6 +802,7 @@ def get_3dep_data(zoom, x, y, grid_method, tile_logger):
     tile_logger.info("get_3dep_data started")
 
     reclassify = False
+    filterOutliers = True
 
     # Get expanded AOI for data fetching (to avoid edge effects in filtering)
     # We'll fetch data from a larger area, then crop back to the original tile
@@ -855,15 +890,18 @@ def get_3dep_data(zoom, x, y, grid_method, tile_logger):
             pc_pipeline = build_pdal_pipeline(
                 AOI_EPSG3857_wkt, usgs_3dep_datasets, pointcloud_resolution,
                 filterNoise=False, reclassify=reclassify, savePointCloud=True,
-                outCRS=3857, pc_outName=pc_filename[:-4], pc_outType='laz')
+                outCRS=3857, pc_outName=pc_filename[:-4], pc_outType='laz',
+                filterOutliers=filterOutliers)
 
             # Enable PDAL threading for point cloud processing
             # With 10GB Lambda memory, we have significant CPU resources available
             # This will parallelize filters, reprojection, and other PDAL operations
             pc_pipeline['threads'] = 8  # Use 8 threads for point cloud processing
 
-    # SMRF reclassification needs every point in memory, so those runs use
-    # execute(); otherwise execute_streaming() keeps memory use bounded.
+    # Reclassification and local-outlier filtering need every point in memory,
+    # so those runs use execute(); otherwise execute_streaming() keeps memory
+    # use bounded.
+    in_memory_pipeline = reclassify or filterOutliers
     tile_logger.info("Executing pointcloud pipeline")
     with timed("Point cloud pipeline", tile_logger):
         if not os.path.exists(pc_filename):
@@ -873,12 +911,16 @@ def get_3dep_data(zoom, x, y, grid_method, tile_logger):
 
             # Execute the pipeline
             pipeline_execution_start = time.time()
-            if reclassify:
+            if in_memory_pipeline:
                 pipeline.execute()
             else:
                 pipeline.execute_streaming(chunk_size=1000000)
             pipeline_execution_time = time.time() - pipeline_execution_start
             tile_logger.info(f"PDAL pipeline execution: {pipeline_execution_time:.3f}s")
+
+            # Release the completed executor and its point views before the
+            # DSM pipeline loads another full-resolution point cloud.
+            del pipeline
 
             # Check file size to estimate data transfer and point count
             try:
@@ -919,7 +961,8 @@ def get_3dep_data(zoom, x, y, grid_method, tile_logger):
             dsm_resolution, filterNoise=False, reclassify=reclassify, savePointCloud=False,
             outCRS=3857, pc_outName=pc_filename[:-4], pc_outType='laz',
             demType='dsm', gridMethod=grid_method,
-            dem_outName=dsm_filename[:-4], dem_outExt='tif', driver="GTiff")
+            dem_outName=dsm_filename[:-4], dem_outExt='tif', driver="GTiff",
+            filterOutliers=filterOutliers)
     tile_logger.info("Executing DSM pipeline")
     with timed("DSM pipeline", tile_logger):
         # Ensure directory exists before writing DSM
@@ -934,10 +977,13 @@ def get_3dep_data(zoom, x, y, grid_method, tile_logger):
 
         # Execute the DSM pipeline
         with timed("DSM pipeline execution", tile_logger):
-            if reclassify:
+            if in_memory_pipeline:
                 dsm_pipeline_obj.execute()
             else:
                 dsm_pipeline_obj.execute_streaming(chunk_size=1000000)
+
+        # The raster diagnostics below read the written file, not this object.
+        del dsm_pipeline_obj
 
         # Check DSM file size and properties
         try:

@@ -145,6 +145,37 @@ def test_build_pdal_pipeline_adds_optional_filters_and_writer(generator):
     assert any(stage.get("type") == "filters.smrf" for stage in stages)
 
 
+def test_build_pdal_pipeline_adds_local_outlier_filter(generator):
+    pipeline = generator.build_pdal_pipeline(
+        EXTENT_3857,
+        ["dataset-a"],
+        0.5,
+        filterNoise=False,
+        reclassify=False,
+        savePointCloud=False,
+        filterOutliers=True,
+    )
+
+    stages = pipeline["pipeline"]
+    stage_types = [stage["type"] for stage in stages]
+    assert stage_types.index("filters.zsmooth") < stage_types.index(
+        "filters.expression"
+    )
+    assert stage_types.index("filters.expression") < stage_types.index(
+        "filters.reprojection"
+    )
+    assert stages[stage_types.index("filters.zsmooth")] == {
+        "type": "filters.zsmooth",
+        "radius": 1.0,
+        "medianpercent": 50,
+        "dim": "Zsmoothed",
+    }
+    assert stages[stage_types.index("filters.expression")] == {
+        "type": "filters.expression",
+        "expression": "(Z - Zsmoothed) > -30 && (Z - Zsmoothed) < 30",
+    }
+
+
 def test_build_pdal_pipeline_rejects_unknown_writer_type(generator):
     with pytest.raises(Exception, match="las.*laz"):
         generator.build_pdal_pipeline(
@@ -211,6 +242,28 @@ def test_make_dem_pipeline_dtm_adds_ground_filter(generator):
         for stage in stages
     )
     assert stages[-1]["type"] == "writers.gdal"
+
+
+def test_make_dem_pipeline_forwards_local_outlier_filter(generator):
+    pipeline = generator.make_DEM_pipeline(
+        EXTENT_3857,
+        ["dataset-a"],
+        pc_resolution=0.0,
+        dem_resolution=0.5,
+        filterNoise=False,
+        savePointCloud=False,
+        demType="dsm",
+        gridMethod="min",
+        dem_outName="tile",
+        dem_outExt="tif",
+        filterOutliers=True,
+    )
+
+    assert any(
+        stage.get("type") == "filters.zsmooth"
+        and stage.get("dim") == "Zsmoothed"
+        for stage in pipeline["pipeline"]
+    )
 
 
 def test_make_dem_pipeline_rejects_unknown_dem_type(generator):
