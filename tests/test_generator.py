@@ -379,3 +379,75 @@ def test_process_dsm_high_passes_elevation_methods(generator, tmp_path):
     expected = direct_normalization(generator, dsm, 18, 77030, 97566)
 
     assert not np.allclose(result, expected)
+
+
+def test_process_dsm_spikes_do_not_wash_out_terrain_contrast(generator, tmp_path):
+    """Disk-backed spikes leave terrain contrast similar to a clean tile."""
+    import logging
+
+    import numpy as np
+
+    rows, cols = np.mgrid[0:100, 0:100]
+    terrain = (100.0 + 2.0 * np.sin(rows / 6.0) + 1.5 * np.cos(cols / 7.0)
+               + 0.02 * rows + 0.01 * cols)
+    clean_dir = tmp_path / "clean"
+    spiked_dir = tmp_path / "spiked"
+    clean_dir.mkdir()
+    spiked_dir.mkdir()
+    clean_dsm = make_disk_dsm(generator, clean_dir, terrain)
+    spiked_values = terrain.copy()
+    for row, col in [(45, 45), (45, 50), (50, 45), (50, 50)]:
+        spiked_values[row, col] = 1e5
+    spiked_dsm = make_disk_dsm(generator, spiked_dir, spiked_values)
+    logger = logging.getLogger("test")
+
+    clean = generator.process_dsm(
+        clean_dsm, "min", 18, 77030, 97566, logger
+    )
+    spiked = generator.process_dsm(
+        spiked_dsm, "min", 18, 77030, 97566, logger
+    )
+
+    assert np.isfinite(spiked).all()
+    assert spiked.min() >= 0.0
+    assert spiked.max() <= 1.0
+    clean_std = np.std(clean[10:-10, 10:-10])
+    spiked_std = np.std(spiked[10:-10, 10:-10])
+    assert spiked_std == pytest.approx(clean_std, rel=0.1)
+
+
+def test_process_dsm_constant_surface_renders_mid_gray(generator, tmp_path):
+    """A constant DSM skips division by zero and stays uniform at 0.5."""
+    import logging
+
+    import numpy as np
+
+    dsm = make_disk_dsm(generator, tmp_path, np.full((100, 100), 50.0))
+
+    result = generator.process_dsm(
+        dsm, "min", 18, 77030, 97566, logging.getLogger("test")
+    )
+
+    assert np.isfinite(result).all()
+    assert np.allclose(result, 0.5)
+
+
+def test_process_dsm_equal_percentile_bounds_clip_extreme_return(
+    generator, tmp_path
+):
+    """One extreme return on a flat surface is clipped when p_lo == p_hi."""
+    import logging
+
+    import numpy as np
+
+    values = np.zeros((420, 420), dtype=float)
+    values[210, 210] = -1000.0
+    dsm = make_disk_dsm(generator, tmp_path, values)
+
+    result = generator.process_dsm(
+        dsm, "min", 18, 77030, 97566, logging.getLogger("test")
+    )
+
+    assert result.shape == (300, 300)
+    assert np.isfinite(result).all()
+    assert np.allclose(result, 0.5)
