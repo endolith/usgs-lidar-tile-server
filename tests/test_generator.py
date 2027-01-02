@@ -379,3 +379,20 @@ def test_process_dsm_high_passes_elevation_methods(generator, tmp_path):
     expected = direct_normalization(generator, dsm, 18, 77030, 97566)
 
     assert not np.allclose(result, expected)
+
+
+def test_process_dsm_flat_tile_renders_mid_gray(generator, tmp_path):
+    """A perfectly flat tile must not divide by zero and become NaN."""
+    import logging
+
+    import numpy as np
+
+    dsm = make_disk_dsm(generator, tmp_path, np.full((80, 80), 123.4))
+
+    result = generator.process_dsm(
+        dsm, "min", 18, 77030, 97566, logging.getLogger("test_flat_tile")
+    )
+
+    assert result.size > 0
+    assert np.isfinite(result).all()
+    assert np.allclose(result, 0.5)
