@@ -1,22 +1,61 @@
+# Compose rejects an unset variable, but cannot compare its value. Guard both
+# services so the production bucket cannot be used accidentally.
+x-test-bucket-guard: &test-bucket-guard
+  - /bin/bash
+  - -c
+  - |
+    # Use the handler's own normalization so Unicode whitespace cannot turn a
+    # test-bucket value into the production bucket after this check.
+    bucket="$$(python3 -c 'import os; print(os.environ.get("S3_BUCKET_NAME", "").strip())')"
+    if [ -z "$$bucket" ] || [ "$${bucket,,}" = "endolith-usgs-lidar-tiles" ]; then
+      echo "ERROR: S3_BUCKET_NAME must name a non-production test bucket." >&2
+      exit 1
+    fi
+    export S3_BUCKET_NAME="$$bucket"
+    if [ -n "$${LAMBDA_RIE:-}" ]; then
+      if [ ! -x "$$LAMBDA_RIE" ]; then
+        echo "ERROR: LAMBDA_RIE does not point to an executable RIE binary." >&2
+        exit 1
+      fi
+      exec "$$LAMBDA_RIE" "$$@"
+    fi
+    exec "$$@"
+  - --
+
 services:
   # Test the Lambda function locally
   lambda:
     build: .
+    entrypoint: *test-bucket-guard
+    # Compose ignores the image CMD when entrypoint is set, so repeat Dockerfile's CMD.
+    command:
+      - /bin/bash
+      - -c
+      - source /opt/conda/etc/profile.d/conda.sh && conda activate lidar && python -m awslambdaric lidar_tile_generator.lambda_handler
     ports:
-      - "9000:8080"
+      # Bind the emulator to loopback so other hosts cannot invoke the handler.
+      - "127.0.0.1:9000:8080"
     environment:
       - AWS_LAMBDA_FUNCTION_NAME=test
-      - S3_BUCKET_NAME=endolith-usgs-lidar-tiles
-      # CLOUDFRONT_DOMAIN must be set for local testing
-      - CLOUDFRONT_DOMAIN=${CLOUDFRONT_DOMAIN:-}
+      - LAMBDA_RIE=/aws-lambda/aws-lambda-rie
+      - S3_BUCKET_NAME=${S3_BUCKET_NAME:?Set S3_BUCKET_NAME to a non-production test bucket}
+      # The no-data smoke test redirects through CLOUDFRONT_DOMAIN.
+      - CLOUDFRONT_DOMAIN=${CLOUDFRONT_DOMAIN:?Set CLOUDFRONT_DOMAIN for no-data redirects}
+      # Use credentials scoped to the test bucket instead of mounted host keys.
+      - AWS_ACCESS_KEY_ID=${AWS_ACCESS_KEY_ID:?Set test-bucket-scoped AWS credentials before starting Compose}
+      - AWS_SECRET_ACCESS_KEY=${AWS_SECRET_ACCESS_KEY:?Set test-bucket-scoped AWS credentials before starting Compose}
+      - AWS_SESSION_TOKEN=${AWS_SESSION_TOKEN:-}
     volumes:
       - ./test_events:/var/task/test_events
+      # RIE is installed by the local-testing setup (README.md); mount it read-only.
+      - ${USERPROFILE:-${HOME}}/.aws-lambda-rie:/aws-lambda:ro
 
   # Interactive shell for debugging
   shell:
     build: .
+    entrypoint: *test-bucket-guard
     environment:
-      - S3_BUCKET_NAME=endolith-usgs-lidar-tiles
+      - S3_BUCKET_NAME=${S3_BUCKET_NAME:?Set S3_BUCKET_NAME to a non-production test bucket}
       # CLOUDFRONT_DOMAIN must be set for local testing
       - CLOUDFRONT_DOMAIN=${CLOUDFRONT_DOMAIN:-}
     volumes:

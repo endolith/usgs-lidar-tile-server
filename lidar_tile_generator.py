@@ -150,7 +150,21 @@ logger = logging.getLogger(__name__)
 
 # S3 setup for Lambda
 s3 = boto3.client('s3')
-BUCKET_NAME = os.environ.get('S3_BUCKET_NAME', 'endolith-usgs-lidar-tiles')
+
+
+def require_bucket_name():
+    """Return the required S3 bucket name from the environment.
+
+    A missing value must fail fast instead of falling back to the production
+    bucket, which could silently write test tiles into production.
+    """
+    bucket_name = os.environ.get('S3_BUCKET_NAME', '').strip()
+    if not bucket_name:
+        raise RuntimeError('S3_BUCKET_NAME environment variable must be set')
+    return bucket_name
+
+
+BUCKET_NAME = require_bucket_name()
 
 # Configuration constants
 TILE_EXPANSION_FACTOR = 0.2  # 20% expansion for seamless tiles (adjust as needed)
