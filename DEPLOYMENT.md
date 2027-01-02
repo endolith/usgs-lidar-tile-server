@@ -47,8 +47,10 @@ Invalid tile URL handling (CloudFront Function) is configured in **Step 6**.
 2. **Build the image**:
 
    ```bash
-   docker build --platform linux/amd64 --provenance=false -t lidar-tile-generator .
+   docker build --platform linux/amd64 --provenance=false --build-arg SERVER_VERSION="$(git rev-parse --short HEAD)" -t lidar-tile-generator .
    ```
+
+   Pass the current commit as `SERVER_VERSION` so the image label and tile EXIF metadata record the generator version.
 
    **Note**: Use `docker build` (not `docker buildx build`) for consistency with local testing.
 
@@ -114,7 +116,7 @@ Invalid tile URL handling (CloudFront Function) is configured in **Step 6**.
 
 Source: `tileRequestValidator.js` in this repo.
 
-**Behavior:** Malformed tile paths and unsupported zoom levels → **404** (JSON body). Bare grid-method paths (`/min`, `/min/`, `/max`, …) → **302** to `/`. Supported zoom levels: **18** and **19**.
+**Behavior:** Malformed tile paths and unsupported zoom levels → **404** (JSON body). Bare grid-method paths (`/min`, `/min/`, `/max`, …) → **302** to `/`. Supported zoom levels: **0** through **22**. The Lambda handler independently enforces the grid-method allowlist (**404**), supported zoom range (**400**), and 3DEP coverage (**302** to `/no_data.jpg`) for API Gateway calls that bypass CloudFront.
 
 **Setup:**
 
@@ -123,7 +125,7 @@ Source: `tileRequestValidator.js` in this repo.
 3. Paste `tileRequestValidator.js`, **Save** → **Publish**
 4. After the distribution exists (**Step 8**): **Behaviors** → edit the behavior → **Function associations** → **Viewer request** → select this function
 
-**API Gateway GET** should use **Authorization: `NONE`** (Step 7). Callers using the API Gateway **execute-api** hostname hit API Gateway directly and **do not** run this CloudFront Function; only requests through the CloudFront domain get URL validation here.
+**API Gateway GET** should use **Authorization: `NONE`** (Step 7). Callers using the API Gateway **execute-api** hostname hit API Gateway directly and **do not** run this CloudFront Function; Lambda still validates the grid method, zoom range, and 3DEP coverage, while malformed path handling in the CloudFront Function applies only to requests through the CloudFront domain.
 
 ## Step 7: Create API Gateway
 
@@ -182,7 +184,22 @@ Source: `tileRequestValidator.js` in this repo.
 3. **Viewer protocol policy**: `HTTP and HTTPS`
 4. **Cache policy**: `Managed-CachingOptimized`
 
-## Step 9: Test the Deployment
+## Step 9: Refresh Existing Public Tiles
+
+The Lambda handler writes public tiles to S3 with `IfNoneMatch='*'`, so it never overwrites an existing key. CloudFront invalidation alone only clears edge copies; the next cache miss fetches the old S3 object again. Before relying on a change to zoom handling or tile rendering, delete the affected public tile paths from S3, then create a CloudFront invalidation for the same paths.
+
+For example, to replace every public tile for the `min` grid method:
+
+```bash
+aws s3 rm "s3://endolith-usgs-lidar-tiles/min/" --recursive
+aws cloudfront create-invalidation \
+  --distribution-id YOUR_DISTRIBUTION_ID \
+  --paths "/min/*"
+```
+
+Delete only the grid methods and zoom levels whose rendering changed. The `v2` prefix applies only to local and Lambda caches, not public S3 keys.
+
+## Step 10: Test the Deployment
 
 ### Local Testing Setup
 
@@ -209,6 +226,6 @@ Before deploying, test locally using the Runtime Interface Emulator:
 Use your CloudFront domain. Examples:
 
 - Valid: `https://your-cloudfront-domain.cloudfront.net/min/19/77030/97566.jpg`
-- Invalid zoom (404 at edge): `https://your-cloudfront-domain.cloudfront.net/min/17/77030/97566.jpg`
+- Invalid zoom (404 at edge; 400 from API Gateway directly): `https://your-cloudfront-domain.cloudfront.net/min/23/77030/97566.jpg`
 
 Tile URL format: `https://your-cloudfront-domain.cloudfront.net/{grid_method}/{zoom}/{x}/{y}.jpg`

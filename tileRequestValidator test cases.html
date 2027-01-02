@@ -208,19 +208,19 @@
     </div>
 
     <div class="card">
-        <h2>🚫 Unsupported zoom levels – should return 404 (NOT 403)</h2>
+        <h2>🔍 Zoom validation – 0–22 supported, invalid or out-of-range rejected</h2>
         <div class="test-group">
-            <h3>Zoom 17 (below minimum)</h3>
+            <h3>Zoom 0–22 supported – low zooms should not return 404</h3>
             <div class="links">
-                <a class="test-link" href="https://dwd5050r2ul4y.cloudfront.net/min/17/77154/98583.jpg" target="_blank">/min/17/77154/98583.jpg</a>
-                <a class="test-link" href="https://dwd5050r2ul4y.cloudfront.net/max/17/77154/98583.jpg" target="_blank">/max/17/77154/98583.jpg</a>
+                <a class="test-link" href="https://dwd5050r2ul4y.cloudfront.net/min/0/0/0.jpg" target="_blank">/min/0/0/0.jpg</a>
+                <a class="test-link" href="https://dwd5050r2ul4y.cloudfront.net/max/13/1542/1971.jpg" target="_blank">/max/13/1542/1971.jpg</a>
             </div>
         </div>
         <div class="test-group">
-            <h3>Zoom 20 (above maximum)</h3>
+            <h3>Zoom 23 (above maximum)</h3>
             <div class="links">
-                <a class="test-link" href="https://dwd5050r2ul4y.cloudfront.net/min/20/77154/98583.jpg" target="_blank">/min/20/77154/98583.jpg</a>
-                <a class="test-link" href="https://dwd5050r2ul4y.cloudfront.net/stdev/20/77154/98583.jpg" target="_blank">/stdev/20/77154/98583.jpg</a>
+                <a class="test-link" href="https://dwd5050r2ul4y.cloudfront.net/min/23/77154/98583.jpg" target="_blank">/min/23/77154/98583.jpg</a>
+                <a class="test-link" href="https://dwd5050r2ul4y.cloudfront.net/stdev/23/77154/98583.jpg" target="_blank">/stdev/23/77154/98583.jpg</a>
             </div>
         </div>
         <div class="test-group">

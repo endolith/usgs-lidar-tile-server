@@ -55,7 +55,7 @@ This generates tiles directly without Docker, testing the complete pipeline with
 ### Output
 
 - Creates `direct_test_tile_{method}.jpg` files for each grid method
-- Saves tiles to `./{method}/18/77154/98583.jpg` directories
+- Saves tiles to `./v2/{method}/18/77154/98583.jpg` directories
 - Tests Statue of Liberty area (zoom 18, tile 77154/98583)
 
 ### Option 2: Local Flask Server for iD Editor
@@ -111,7 +111,7 @@ Invoke-WebRequest -OutFile "$env:USERPROFILE\.aws-lambda-rie\aws-lambda-rie" htt
 #### Step 2: Build the container
 
 ```bash
-docker build --platform linux/amd64 --provenance=false -t lidar-tile-generator .
+docker build --platform linux/amd64 --provenance=false --build-arg SERVER_VERSION="$(git rev-parse --short HEAD)" -t lidar-tile-generator .
 ```
 
 #### Step 3: Run with RIE (IMPORTANT: --entrypoint must come BEFORE image name)
@@ -349,7 +349,7 @@ docker-compose run shell
 
 1. **Test Lambda function**: Run the docker run command above + `python test_lambda_local.py`
 2. **Edit code**: Modify `lidar_tile_generator.py`
-3. **Rebuild**: `docker build -t lidar-tile-generator .` (if needed)
+3. **Rebuild**: `docker build --build-arg SERVER_VERSION="$(git rev-parse --short HEAD)" -t lidar-tile-generator .` (if needed)
 4. **Test again**: Run the docker run command + `python test_lambda_local.py`
 5. **Debug**: `docker-compose run shell` for interactive debugging
 
