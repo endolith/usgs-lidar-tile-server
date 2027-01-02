@@ -43,6 +43,7 @@ python test_multiple_methods.py
 ```
 
 This generates tiles directly without Docker, testing the complete pipeline with real LIDAR data.
+The script exits with a nonzero status if any grid method fails or returns no tile data.
 
 ### What it tests
 

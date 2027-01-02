@@ -26,7 +26,7 @@ This repo is a Python AWS Lambda service that downloads USGS 3DEP LiDAR point cl
 
 ## Quick commands
 
-Delete cached test tiles before rerunning `test_multiple_methods.py`. Otherwise it returns the previously saved JPEG from `./<method>/18/77154/98583.jpg` and still prints `Tile saved as ...`, which can look like fresh output. Stop if cache cleanup fails, but allow the test to run when no cached tiles exist. The script also exits 0 when a method prints `❌ No tile data returned`, so inspect the output for every method rather than relying on the exit status. `get_tile_filename` switches the cache to `/tmp` when `AWS_LAMBDA_FUNCTION_NAME` is set, so these commands unset it while running the test.
+Delete cached test tiles before rerunning `test_multiple_methods.py`. Otherwise it returns the previously saved JPEG from `./<method>/18/77154/98583.jpg` and still prints `Tile saved as ...`, which can look like fresh output. Stop if cache cleanup fails, but allow the test to run when no cached tiles exist. `get_tile_filename` switches the cache to `/tmp` when `AWS_LAMBDA_FUNCTION_NAME` is set, so these commands unset it while running the test.
 
 ```bash
 # POSIX shell: direct Python test (conda env with GDAL/PDAL, AWS credentials configured)
