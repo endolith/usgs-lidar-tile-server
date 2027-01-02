@@ -36,6 +36,10 @@ REM --provenance=false tells Docker not to add extra metadata that Lambda doesn'
 REM -t lidar-tile-generator tags the image with our name
 REM --build-arg SERVER_VERSION=%GIT_COMMIT% passes the git commit hash as build argument
 docker build --platform linux/amd64 --provenance=false --build-arg SERVER_VERSION=%GIT_COMMIT% -t lidar-tile-generator .
+if errorlevel 1 (
+    echo Docker build failed. Stopping.
+    exit /b 1
+)
 
 echo.
 echo Step 5: Starting Lambda container with RIE...
@@ -59,6 +63,10 @@ REM
 REM IMPORTANT: Replace the AWS credentials and CloudFront domain with your actual values
 REM You can also set these as environment variables and use %AWS_ACCESS_KEY_ID% etc.
 docker run -d --name lidar-tile-generator-container -v "%USERPROFILE%\.aws-lambda-rie:/aws-lambda" -p 9000:8080 --entrypoint /aws-lambda/aws-lambda-rie -e AWS_ACCESS_KEY_ID=%AWS_ACCESS_KEY_ID% -e AWS_SECRET_ACCESS_KEY=%AWS_SECRET_ACCESS_KEY% -e AWS_DEFAULT_REGION=us-east-2 -e CLOUDFRONT_DOMAIN=%CLOUDFRONT_DOMAIN% lidar-tile-generator conda run --no-capture-output -n lidar python -m awslambdaric lidar_tile_generator.lambda_handler
+if errorlevel 1 (
+    echo Docker run failed. Stopping.
+    exit /b 1
+)
 
 echo.
 echo Step 6: Waiting for container to start...
@@ -76,9 +84,8 @@ echo Step 8: Showing container logs...
 REM Show full container logs for complete timing information
 echo.
 echo ====================================================================
-echo NOTE: You may see PDAL warnings about 'draco' plugin not found.
-echo These warnings are harmless - draco is an optional compression
-echo plugin that PDAL can use but isn't required for our tile generation.
+echo NOTE: The Docker image removes PDAL's optional 'draco' plugin during
+echo the build, so these logs should not contain draco load errors.
 echo ====================================================================
 echo.
 docker logs lidar-tile-generator-container
